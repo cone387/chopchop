@@ -61,7 +61,54 @@ export class PostgresReminderStore {
     private readonly defaultIntervalMinutes: number
   ) {}
 
+  async getUserSettings(userId: string): Promise<{ defaultReminderIntervalMinutes: number; uiPreferences?: string; uiLayoutOrder?: string; uiViewConfig?: string }> {
+    const res = await this.pool.query<{ settings_json: string }>(
+      `SELECT settings_json FROM user_ui_settings WHERE user_id = $1`,
+      [userId]
+    )
+    const fallback = { defaultReminderIntervalMinutes: this.defaultIntervalMinutes }
+    if (!res.rows[0]?.settings_json) return fallback
+    try {
+      const parsed = JSON.parse(res.rows[0].settings_json) as Record<string, unknown>
+      const interval = Number(parsed.defaultReminderIntervalMinutes)
+      return {
+        defaultReminderIntervalMinutes: Number.isSafeInteger(interval) && interval >= 1 && interval <= 1440 ? interval : this.defaultIntervalMinutes,
+        ...(typeof parsed.uiPreferences === 'string' ? { uiPreferences: parsed.uiPreferences } : {}),
+        ...(typeof parsed.uiLayoutOrder === 'string' ? { uiLayoutOrder: parsed.uiLayoutOrder } : {}),
+        ...(typeof parsed.uiViewConfig === 'string' ? { uiViewConfig: parsed.uiViewConfig } : {})
+      }
+    } catch {
+      return fallback
+    }
+  }
+
+  async updateUserSettings(
+    userId: string,
+    patch: { defaultReminderIntervalMinutes?: number; uiPreferences?: string; uiLayoutOrder?: string; uiViewConfig?: string },
+    now = Date.now()
+  ): Promise<{ defaultReminderIntervalMinutes: number; uiPreferences?: string; uiLayoutOrder?: string; uiViewConfig?: string }> {
+    const current = await this.getUserSettings(userId)
+    const next = {
+      ...current,
+      ...(patch.defaultReminderIntervalMinutes !== undefined
+        ? { defaultReminderIntervalMinutes: validateReminderIntervalMinutes(patch.defaultReminderIntervalMinutes) }
+        : {}),
+      ...(patch.uiPreferences !== undefined ? { uiPreferences: patch.uiPreferences } : {}),
+      ...(patch.uiLayoutOrder !== undefined ? { uiLayoutOrder: patch.uiLayoutOrder } : {}),
+      ...(patch.uiViewConfig !== undefined ? { uiViewConfig: patch.uiViewConfig } : {})
+    }
+    await this.pool.query(
+      `INSERT INTO user_ui_settings (user_id, settings_json, updated_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id) DO UPDATE SET settings_json = EXCLUDED.settings_json, updated_at = EXCLUDED.updated_at`,
+      [userId, JSON.stringify(next), now]
+    )
+    return next
+  }
+
   async createFromClaimed(userId: string, entries: ClaimedReminder[], now = Date.now()): Promise<PersistentReminder[]> {
+    const userSettings = await this.getUserSettings(userId)
+    const interval = userSettings.defaultReminderIntervalMinutes
     const created: PersistentReminder[] = []
     for (const entry of entries) {
       const id = randomUUID()
@@ -85,7 +132,7 @@ export class PostgresReminderStore {
           entry.task.priority,
           entry.task.dueAt,
           entry.reminderAt,
-          this.defaultIntervalMinutes,
+          interval,
           now
         ]
       )

@@ -1,5 +1,6 @@
 appId: com.chewy.chopchop
 productName: ChopChop
+electronVersion: "35.7.5"
 directories:
   buildResources: resources
   output: dist

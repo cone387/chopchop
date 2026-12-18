@@ -1,16 +1,20 @@
 import { useState } from 'react'
-import type { AuthUser } from '@chopchop/shared'
+import type { AuthUser, UserCloudSettings } from '@chopchop/shared'
 import type { DesktopConfig, PaletteMode } from '../../../preload/index.d'
 import ChopChopLogo from './ChopChopLogo'
 import { chopchopClient } from '../api/client'
+import { playGentleReminderChime } from '../utils/sound'
 
 type SettingsTab = 'appearance' | 'reminders' | 'desktop' | 'data' | 'account' | 'about'
 
 interface Props {
   config: DesktopConfig
+  cloudSettings: UserCloudSettings
   user: AuthUser
   wsConnected: boolean
   onUpdateConfig(patch: Partial<DesktopConfig>): Promise<void>
+  onUpdateCloudSettings(patch: Partial<UserCloudSettings>): Promise<void>
+  onSyncUiPrefsToCloud(): Promise<void>
   onReconnectWs(): void
   onLogout(): Promise<void>
   onBack(): void
@@ -35,9 +39,12 @@ const PALETTES: { id: PaletteMode; label: string; swatch: string }[] = [
 
 export default function SettingsPage({
   config,
+  cloudSettings,
   user,
   wsConnected,
   onUpdateConfig,
+  onUpdateCloudSettings,
+  onSyncUiPrefsToCloud,
   onReconnectWs,
   onLogout,
   onBack
@@ -46,6 +53,9 @@ export default function SettingsPage({
   const [backupNotice, setBackupNotice] = useState('')
   const [backupError, setBackupError] = useState('')
   const [backupBusy, setBackupBusy] = useState(false)
+  const [toggleKeyInput, setToggleKeyInput] = useState(config.shortcuts.toggleWindow)
+  const [newTaskKeyInput, setNewTaskKeyInput] = useState(config.shortcuts.newTask)
+  const [shortcutSaved, setShortcutSaved] = useState(false)
 
   const displayName = user.name || user.preferredUsername || user.email || user.id
   const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U'
@@ -211,8 +221,47 @@ export default function SettingsPage({
 
                 <div className="cc-setting-row">
                   <div>
+                    <div className="cc-setting-title">柔和提醒音效</div>
+                    <div className="cc-setting-desc">提醒触发时播放一声克制的双音提示音（默认关闭）。</div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <button type="button" className="cc-top-btn" onClick={() => playGentleReminderChime()}>
+                      试听
+                    </button>
+                    <label className="cc-switch">
+                      <input
+                        type="checkbox"
+                        checked={config.soundEnabled}
+                        onChange={e => void onUpdateConfig({ soundEnabled: e.target.checked })}
+                      />
+                      <span className="cc-switch-track" />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">云端默认持续提醒间隔</div>
+                    <div className="cc-setting-desc">新到期的提醒未处理时，每隔多久在所有端再次提醒（云端生效，单条提醒可在抽屉内单独调整）。</div>
+                  </div>
+                  <select
+                    className="cc-setting-select"
+                    value={cloudSettings.defaultReminderIntervalMinutes}
+                    onChange={e => void onUpdateCloudSettings({ defaultReminderIntervalMinutes: Number(e.target.value) })}
+                  >
+                    <option value={3}>每 3 分钟</option>
+                    <option value={5}>每 5 分钟</option>
+                    <option value={10}>每 10 分钟</option>
+                    <option value={15}>每 15 分钟</option>
+                    <option value={30}>每 30 分钟</option>
+                    <option value={60}>每 1 小时</option>
+                  </select>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
                     <div className="cc-setting-title">快捷延后默认时长</div>
-                    <div className="cc-setting-desc">提醒条上快捷延后按钮的默认时长。</div>
+                    <div className="cc-setting-desc">提醒抽屉中快捷延后按钮的默认时长。</div>
                   </div>
                   <select
                     className="cc-setting-select"
@@ -280,17 +329,45 @@ export default function SettingsPage({
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">全局唤起快捷键</div>
-                    <div className="cc-setting-desc">在任意应用中一键显示或隐藏 ChopChop 窗口。</div>
+                    <div className="cc-setting-desc">在任意应用中一键显示或隐藏 ChopChop 窗口（如 Alt+C、Ctrl+Shift+T）。</div>
                   </div>
-                  <kbd className="cc-kbd">Alt + C</kbd>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="text"
+                      className="cc-shortcut-input"
+                      value={toggleKeyInput}
+                      onChange={e => { setToggleKeyInput(e.target.value); setShortcutSaved(false) }}
+                    />
+                  </div>
                 </div>
 
                 <div className="cc-setting-row">
                   <div>
-                    <div className="cc-setting-title">快速新建任务</div>
-                    <div className="cc-setting-desc">全局或窗口内随时一键唤起并打开「新建任务」弹窗。</div>
+                    <div className="cc-setting-title">快速新建任务快捷键</div>
+                    <div className="cc-setting-desc">全局或窗口内随时一键唤起并打开「新建任务」弹窗（如 Alt+N）。</div>
                   </div>
-                  <kbd className="cc-kbd">Alt + N</kbd>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="text"
+                      className="cc-shortcut-input"
+                      value={newTaskKeyInput}
+                      onChange={e => { setNewTaskKeyInput(e.target.value); setShortcutSaved(false) }}
+                    />
+                    <button
+                      type="button"
+                      className="cc-top-btn"
+                      onClick={() => {
+                        void onUpdateConfig({
+                          shortcuts: {
+                            toggleWindow: toggleKeyInput.trim() || 'Alt+C',
+                            newTask: newTaskKeyInput.trim() || 'Alt+N'
+                          }
+                        }).then(() => setShortcutSaved(true))
+                      }}
+                    >
+                      {shortcutSaved ? '已生效' : '保存'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="cc-setting-row">
@@ -312,6 +389,29 @@ export default function SettingsPage({
               </header>
 
               <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">同步视图与排序偏好到云端</div>
+                    <div className="cc-setting-desc">将本机的列表/看板分组、排序和侧栏配置同步到云端，换电脑登录自动恢复。</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="cc-top-btn"
+                    disabled={backupBusy}
+                    onClick={() => {
+                      setBackupBusy(true)
+                      setBackupNotice('')
+                      setBackupError('')
+                      void onSyncUiPrefsToCloud()
+                        .then(() => setBackupNotice('视图与排序偏好已同步至云端。'))
+                        .catch(err => setBackupError(err instanceof Error ? err.message : '同步失败。'))
+                        .finally(() => setBackupBusy(false))
+                    }}
+                  >
+                    立即同步
+                  </button>
+                </div>
+
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">导出 JSON 备份</div>

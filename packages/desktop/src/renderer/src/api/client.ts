@@ -13,7 +13,8 @@ import type {
   TasksReminderEvent,
   TaskUISettings,
   TaskUpdateInput,
-  TaskViewInput
+  TaskViewInput,
+  UserCloudSettings
 } from '@chopchop/shared'
 
 export interface ChopChopClientState {
@@ -31,6 +32,7 @@ export class ChopChopClient {
   private serverUrl = 'https://chop.cone387.top'
   private token: string | null = null
   private ws: WebSocket | null = null
+  private hasConnectedOnce = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
@@ -38,7 +40,9 @@ export class ChopChopClient {
   private readonly reminderListeners = new Set<ReminderEventListener>()
   private readonly openPanelListeners = new Set<OpenPanelListener>()
   private readonly persistentReminderListeners = new Set<PersistentReminderListener>()
+  private readonly alertListeners = new Set<(reminder: PersistentReminder) => void>()
   private readonly wsStatusListeners = new Set<WsStatusListener>()
+  private readonly reconnectListeners = new Set<() => void>()
   private readonly pendingBackups = new Map<string, string>()
 
   configure(state: ChopChopClientState) {
@@ -111,9 +115,30 @@ export class ChopChopClient {
     return this.request('/api/reminders/ack-all', { method: 'POST' })
   }
 
+  async getCloudSettings(): Promise<UserCloudSettings> {
+    return this.request('/api/settings')
+  }
+
+  async updateCloudSettings(patch: Partial<UserCloudSettings>): Promise<UserCloudSettings> {
+    return this.request('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    })
+  }
+
   onPersistentReminders(listener: PersistentReminderListener): () => void {
     this.persistentReminderListeners.add(listener)
     return () => this.persistentReminderListeners.delete(listener)
+  }
+
+  onReminderAlert(listener: (reminder: PersistentReminder) => void): () => void {
+    this.alertListeners.add(listener)
+    return () => this.alertListeners.delete(listener)
+  }
+
+  onReconnected(listener: () => void): () => void {
+    this.reconnectListeners.add(listener)
+    return () => this.reconnectListeners.delete(listener)
   }
 
   onWsStatus(listener: WsStatusListener): () => void {
@@ -160,7 +185,13 @@ export class ChopChopClient {
     this.ws = ws
 
     ws.onopen = () => {
+      const isReconnect = this.hasConnectedOnce
+      this.hasConnectedOnce = true
       for (const fn of this.wsStatusListeners) fn(true)
+      if (isReconnect) {
+        for (const fn of this.changedListeners) fn()
+        for (const fn of this.reconnectListeners) fn()
+      }
     }
 
     ws.onmessage = event => {
@@ -183,6 +214,7 @@ export class ChopChopClient {
             body,
             taskId: msg.reminder.taskId
           })
+          for (const fn of this.alertListeners) fn(msg.reminder)
           for (const fn of this.reminderListeners) {
             fn({
               task: {

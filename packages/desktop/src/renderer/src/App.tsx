@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AuthUser, PersistentReminder, PersistentReminderAction } from '@chopchop/shared'
+import type { AuthUser, PersistentReminder, PersistentReminderAction, UserCloudSettings } from '@chopchop/shared'
 import type { DesktopConfig, PaletteMode } from '../../preload/index.d'
 import ConfirmProvider from './components/common/ConfirmProvider'
 import TasksView from './components/Tasks/TasksView'
@@ -8,6 +8,7 @@ import LoginScreen from './components/LoginScreen'
 import ChopChopLogo from './components/ChopChopLogo'
 import SettingsPage from './components/SettingsPage'
 import { chopchopClient, installElectronTasksShim } from './api/client'
+import { playGentleReminderChime } from './utils/sound'
 import './App.css'
 
 installElectronTasksShim()
@@ -19,9 +20,11 @@ const FALLBACK_CONFIG: DesktopConfig = {
   palette: 'default',
   notificationsEnabled: false,
   trayFlashEnabled: true,
+  soundEnabled: false,
   closeToTray: true,
   launchAtLogin: false,
-  defaultSnoozeMinutes: 15
+  defaultSnoozeMinutes: 15,
+  shortcuts: { toggleWindow: 'Alt+C', newTask: 'Alt+N' }
 }
 
 function applyAppearance(theme: DesktopConfig['theme'], palette: PaletteMode) {
@@ -38,6 +41,9 @@ function applyAppearance(theme: DesktopConfig['theme'], palette: PaletteMode) {
 export default function App() {
   const [booting, setBooting] = useState(true)
   const [config, setConfig] = useState<DesktopConfig>(FALLBACK_CONFIG)
+  const [cloudSettings, setCloudSettings] = useState<UserCloudSettings>({ defaultReminderIntervalMinutes: 5 })
+  const soundEnabledRef = useRef(false)
+  soundEnabledRef.current = config.soundEnabled
   const [user, setUser] = useState<AuthUser | null>(null)
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
@@ -62,6 +68,24 @@ export default function App() {
     }
   }, [])
 
+  const loadCloudSettings = useCallback(async () => {
+    try {
+      const s = await chopchopClient.getCloudSettings()
+      setCloudSettings(s)
+      if (s.uiPreferences && !localStorage.getItem('chopchop:task-view-preferences:v1')) {
+        localStorage.setItem('chopchop:task-view-preferences:v1', s.uiPreferences)
+      }
+      if (s.uiLayoutOrder && !localStorage.getItem('chopchop:task-layout-order:v1')) {
+        localStorage.setItem('chopchop:task-layout-order:v1', s.uiLayoutOrder)
+      }
+      if (s.uiViewConfig && !localStorage.getItem('chopchop:task-view-config:v1')) {
+        localStorage.setItem('chopchop:task-view-config:v1', s.uiViewConfig)
+      }
+    } catch {
+      // ignore transient errors
+    }
+  }, [])
+
   const bootstrapSession = useCallback(async (url: string, token: string | null) => {
     chopchopClient.configure({ serverUrl: url, token })
     try {
@@ -70,7 +94,7 @@ export default function App() {
         setUser(me.user)
         setAuthError('')
         chopchopClient.connectWs()
-        await loadReminders()
+        await Promise.all([loadReminders(), loadCloudSettings()])
       } else {
         setUser(null)
         chopchopClient.disconnectWs()
@@ -81,7 +105,7 @@ export default function App() {
     } finally {
       setBooting(false)
     }
-  }, [loadReminders])
+  }, [loadReminders, loadCloudSettings])
 
   useEffect(() => {
     let active = true
@@ -103,6 +127,12 @@ export default function App() {
   useEffect(() => {
     const unsubWs = chopchopClient.onWsStatus(setWsConnected)
     const unsubRem = chopchopClient.onPersistentReminders(list => setReminders(list))
+    const unsubAlert = chopchopClient.onReminderAlert(() => {
+      if (soundEnabledRef.current) playGentleReminderChime()
+    })
+    const unsubReconnect = chopchopClient.onReconnected(() => {
+      void loadReminders()
+    })
     const unsubFocus = window.chopchopDesktop?.onFocusTask(taskId => {
       setActivePage('tasks')
       setTaskOpenRequest({ id: Date.now(), taskId })
@@ -119,12 +149,14 @@ export default function App() {
     return () => {
       unsubWs()
       unsubRem()
+      unsubAlert()
+      unsubReconnect()
       unsubFocus?.()
       unsubOpenReminders?.()
       unsubNewTask?.()
       unsubMax?.()
     }
-  }, [])
+  }, [loadReminders])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -203,6 +235,19 @@ export default function App() {
     setReminders([])
     setUser(null)
   }
+
+  const handleUpdateCloudSettings = useCallback(async (patch: Partial<UserCloudSettings>) => {
+    const updated = await chopchopClient.updateCloudSettings(patch)
+    setCloudSettings(updated)
+  }, [])
+
+  const handleSyncUiPrefsToCloud = useCallback(async () => {
+    await handleUpdateCloudSettings({
+      uiPreferences: localStorage.getItem('chopchop:task-view-preferences:v1') || '{}',
+      uiLayoutOrder: localStorage.getItem('chopchop:task-layout-order:v1') || '{}',
+      uiViewConfig: localStorage.getItem('chopchop:task-view-config:v1') || '{}'
+    })
+  }, [handleUpdateCloudSettings])
 
   const handleActReminder = async (id: string, revision: number, action: PersistentReminderAction, minutes?: number) => {
     await chopchopClient.actOnReminder(id, { action, revision, minutes })
@@ -435,9 +480,12 @@ export default function App() {
           {activePage === 'settings' && (
             <SettingsPage
               config={config}
+              cloudSettings={cloudSettings}
               user={user}
               wsConnected={wsConnected}
               onUpdateConfig={handleUpdateConfig}
+              onUpdateCloudSettings={handleUpdateCloudSettings}
+              onSyncUiPrefsToCloud={handleSyncUiPrefsToCloud}
               onReconnectWs={() => chopchopClient.connectWs()}
               onLogout={handleLogout}
               onBack={() => setActivePage('tasks')}

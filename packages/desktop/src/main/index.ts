@@ -14,6 +14,11 @@ export interface WindowBounds {
   maximized?: boolean
 }
 
+export interface DesktopShortcuts {
+  toggleWindow: string
+  newTask: string
+}
+
 export interface DesktopConfig {
   serverUrl: string
   deviceToken: string | null
@@ -21,10 +26,17 @@ export interface DesktopConfig {
   palette: PaletteMode
   notificationsEnabled: boolean
   trayFlashEnabled: boolean
+  soundEnabled: boolean
   closeToTray: boolean
   launchAtLogin: boolean
   defaultSnoozeMinutes: number
+  shortcuts: DesktopShortcuts
   windowBounds?: WindowBounds
+}
+
+const DEFAULT_SHORTCUTS: DesktopShortcuts = {
+  toggleWindow: process.platform === 'win32' ? 'Alt+C' : 'CommandOrControl+Shift+T',
+  newTask: process.platform === 'win32' ? 'Alt+N' : 'CommandOrControl+Shift+N'
 }
 
 const DEFAULT_CONFIG: DesktopConfig = {
@@ -34,9 +46,11 @@ const DEFAULT_CONFIG: DesktopConfig = {
   palette: 'default',
   notificationsEnabled: false,
   trayFlashEnabled: true,
+  soundEnabled: false,
   closeToTray: true,
   launchAtLogin: false,
-  defaultSnoozeMinutes: 15
+  defaultSnoozeMinutes: 15,
+  shortcuts: DEFAULT_SHORTCUTS
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -97,9 +111,18 @@ function loadDesktopConfig(): DesktopConfig {
       palette: parsed.palette === 'blue' || parsed.palette === 'green' || parsed.palette === 'orange' || parsed.palette === 'pink' ? parsed.palette : 'default',
       notificationsEnabled: typeof parsed.notificationsEnabled === 'boolean' ? parsed.notificationsEnabled : false,
       trayFlashEnabled: typeof parsed.trayFlashEnabled === 'boolean' ? parsed.trayFlashEnabled : true,
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : false,
       closeToTray: typeof parsed.closeToTray === 'boolean' ? parsed.closeToTray : true,
       launchAtLogin: typeof parsed.launchAtLogin === 'boolean' ? parsed.launchAtLogin : false,
       defaultSnoozeMinutes: typeof parsed.defaultSnoozeMinutes === 'number' && parsed.defaultSnoozeMinutes >= 1 ? parsed.defaultSnoozeMinutes : 15,
+      shortcuts: {
+        toggleWindow: typeof parsed.shortcuts?.toggleWindow === 'string' && parsed.shortcuts.toggleWindow.trim()
+          ? parsed.shortcuts.toggleWindow.trim()
+          : DEFAULT_SHORTCUTS.toggleWindow,
+        newTask: typeof parsed.shortcuts?.newTask === 'string' && parsed.shortcuts.newTask.trim()
+          ? parsed.shortcuts.newTask.trim()
+          : DEFAULT_SHORTCUTS.newTask
+      },
       ...(parsed.windowBounds && typeof parsed.windowBounds.width === 'number' && typeof parsed.windowBounds.height === 'number'
         ? { windowBounds: parsed.windowBounds }
         : {})
@@ -109,8 +132,36 @@ function loadDesktopConfig(): DesktopConfig {
   }
 }
 
+function registerGlobalShortcuts(shortcuts: DesktopShortcuts) {
+  globalShortcut.unregisterAll()
+  if (shortcuts.toggleWindow) {
+    try {
+      globalShortcut.register(shortcuts.toggleWindow, () => {
+        if (mainWindow?.isVisible() && mainWindow.isFocused()) {
+          mainWindow.hide()
+        } else {
+          showMainWindow()
+        }
+      })
+    } catch { /* ignore invalid accelerator */ }
+  }
+  if (shortcuts.newTask && shortcuts.newTask !== shortcuts.toggleWindow) {
+    try {
+      globalShortcut.register(shortcuts.newTask, () => {
+        showMainWindow()
+        mainWindow?.webContents.send('desktop:new-task')
+      })
+    } catch { /* ignore invalid accelerator */ }
+  }
+}
+
 function saveDesktopConfig(patch: Partial<DesktopConfig>): DesktopConfig {
-  const next = { ...loadDesktopConfig(), ...patch }
+  const prev = loadDesktopConfig()
+  const next: DesktopConfig = {
+    ...prev,
+    ...patch,
+    shortcuts: patch.shortcuts ? { ...prev.shortcuts, ...patch.shortcuts } : prev.shortcuts
+  }
   if (next.serverUrl) next.serverUrl = next.serverUrl.trim().replace(/\/+$/, '')
   mkdirSync(app.getPath('userData'), { recursive: true })
   writeFileSync(configPath(), JSON.stringify(next, null, 2), 'utf8')
@@ -119,6 +170,9 @@ function saveDesktopConfig(patch: Partial<DesktopConfig>): DesktopConfig {
   }
   if (patch.trayFlashEnabled === false) {
     flasher?.stop()
+  }
+  if (patch.shortcuts) {
+    registerGlobalShortcuts(next.shortcuts)
   }
   return next
 }
@@ -396,22 +450,7 @@ if (!gotLock) {
 
     setupTray()
     createWindow()
-
-    const shortcut = process.platform === 'win32' ? 'Alt+C' : 'CommandOrControl+Shift+T'
-    globalShortcut.register(shortcut, () => {
-      if (mainWindow?.isVisible() && mainWindow.isFocused()) {
-        mainWindow.hide()
-      } else {
-        showMainWindow()
-      }
-    })
-
-    if (process.platform === 'win32') {
-      globalShortcut.register('Alt+N', () => {
-        showMainWindow()
-        mainWindow?.webContents.send('desktop:new-task')
-      })
-    }
+    registerGlobalShortcuts(loadDesktopConfig().shortcuts)
   })
 
   app.on('will-quit', () => {

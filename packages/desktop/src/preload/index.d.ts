@@ -2,6 +2,11 @@ import type { TasksAPI } from '@chopchop/shared'
 
 export type PaletteMode = 'default' | 'blue' | 'green' | 'orange' | 'pink'
 
+export interface DesktopShortcuts {
+  toggleWindow: string
+  newTask: string
+}
+
 export interface DesktopConfig {
   serverUrl: string
   deviceToken: string | null
@@ -9,9 +14,11 @@ export interface DesktopConfig {
   palette: PaletteMode
   notificationsEnabled: boolean
   trayFlashEnabled: boolean
+  soundEnabled: boolean
   closeToTray: boolean
   launchAtLogin: boolean
   defaultSnoozeMinutes: number
+  shortcuts: DesktopShortcuts
 }
 
 export interface ChopChopDesktopBridge {

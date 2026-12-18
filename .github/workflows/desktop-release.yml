@@ -1,0 +1,45 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w @chopchop/shared
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run package:win -w @chopchop/desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chopchop-desktop-windows
+          path: packages/desktop/dist/*.exe
+
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build -w @chopchop/shared
+      - run: npm run package:mac -w @chopchop/desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chopchop-desktop-macos
+          path: packages/desktop/dist/*.dmg

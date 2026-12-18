@@ -44,6 +44,13 @@ export interface AuthUser {
   preferredUsername?: string
 }
 
+export interface UserCloudSettings {
+  defaultReminderIntervalMinutes: number
+  uiPreferences?: string
+  uiLayoutOrder?: string
+  uiViewConfig?: string
+}
+
 export type ServerWsEvent =
   | { type: 'connected'; userId: string; activeReminderCount: number }
   | { type: 'tasks:changed'; revisionAt: number }

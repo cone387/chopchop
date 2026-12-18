@@ -1187,7 +1187,7 @@ export class PostgresTaskStore {
         task_projects: stripUser(projects.rows),
         task_fields: stripUser(fields.rows),
         task_views: stripUser(views.rows),
-        tasks: stripUser(tasks.rows),
+        tasks: stripUser(tasks.rows).map(r => ({ ...r, recurrence_generated: r.recurrence_generated_at != null ? 1 : 0 })),
         task_trash: stripUser(trash.rows)
       }
     }

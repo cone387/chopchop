@@ -112,6 +112,18 @@ export default function ReminderDrawer({
         >
           知道了
         </button>
+        <select
+          className="cc-rem-interval-select"
+          aria-label="调整重复提醒间隔"
+          title="调整该提醒的重复间隔"
+          disabled={busyId === r.id}
+          value={r.intervalMinutes}
+          onChange={e => void runAction(r, 'interval', Number(e.target.value))}
+        >
+          {[3, 5, 10, 15, 30, 60].map(m => (
+            <option key={m} value={m}>每 {m} 分</option>
+          ))}
+        </select>
       </div>
     </div>
   )

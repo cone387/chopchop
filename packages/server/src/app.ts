@@ -379,6 +379,14 @@ export async function createChopChopApp(options: {
     return { settings }
   })
 
+  // ---- User Cloud Settings ----
+  app.get('/api/settings', { preHandler: requireAuth }, async req => {
+    return reminderStore.getUserSettings(req.authUser!.id)
+  })
+  app.put('/api/settings', { preHandler: requireAuth }, async req => {
+    return reminderStore.updateUserSettings(req.authUser!.id, req.body as Record<string, unknown>)
+  })
+
   // ---- Persistent Reminders ----
   app.get('/api/reminders', { preHandler: requireAuth }, async req => {
     const [reminders, activeCount] = await Promise.all([
