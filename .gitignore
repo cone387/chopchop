@@ -1,0 +1,14 @@
+node_modules/
+dist/
+out/
+build/
+coverage/
+.env
+.env.local
+.env.*.local
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+tmp/
+.tmp/

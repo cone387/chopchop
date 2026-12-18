@@ -1,0 +1,59 @@
+import { useEffect, useState } from 'react'
+
+export function ChopChopIconSvg({ size = 22, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect x="2" y="2" width="60" height="60" rx="15" fill="#E5484D" />
+      <path d="M21 44L31 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
+      <path d="M33 44L43 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export default function ChopChopLogo({ size = 22 }: { size?: number }) {
+  const [zoomed, setZoomed] = useState(false)
+
+  useEffect(() => {
+    if (!zoomed) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomed(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [zoomed])
+
+  return (
+    <>
+      <button
+        type="button"
+        className="cc-logo-trigger"
+        onClick={() => setZoomed(true)}
+        title="点击放大查看品牌图标"
+        aria-label="放大查看 ChopChop 品牌图标"
+      >
+        <ChopChopIconSvg size={size} />
+      </button>
+
+      {zoomed && (
+        <div className="cc-logo-lightbox" role="dialog" aria-modal="true" aria-label="ChopChop 品牌图标预览" onClick={() => setZoomed(false)}>
+          <div className="cc-logo-lightbox-card" onClick={e => e.stopPropagation()}>
+            <ChopChopIconSvg size={220} />
+            <div className="cc-logo-lightbox-title">ChopChop</div>
+            <div className="cc-logo-lightbox-sub">一个接一个，麻溜搞定。</div>
+            <button type="button" className="cc-top-btn" onClick={() => setZoomed(false)}>
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

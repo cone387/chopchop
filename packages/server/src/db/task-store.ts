@@ -1,0 +1,1315 @@
+import type { Pool, PoolClient } from 'pg'
+import { randomUUID } from 'node:crypto'
+import {
+  TASK_RECURRENCES,
+  DUE_RANGE_LABELS,
+  dashboardDays,
+  isOverdue,
+  matchesTaskKeyword,
+  matchesTaskSchedule,
+  matchesTaskView,
+  nextTaskOccurrence,
+  nextUnfiredReminderAt,
+  parseImportedRepeatRule,
+  remindersFiredSummary,
+  repeatRuleFor,
+  taskScheduleBounds,
+  validateReminders,
+  validateReminderTimes,
+  validateRepeatRule,
+  validateTaskChecklist,
+  validateTaskSource,
+  type DashboardRange,
+  type TaskChecklistItem,
+  type TaskCreateInput,
+  type TaskDueRange,
+  type TaskFieldOption,
+  type TaskGroup,
+  type TaskGroupingQuery,
+  type TaskListOptions,
+  type TaskListResult,
+  type TaskPriority,
+  type TaskProject,
+  type TaskRecord,
+  type TaskRecurrence,
+  type TaskReminder,
+  type TaskRepeatRule,
+  type TaskSelectField,
+  type TaskSelectFieldInput,
+  type TaskSelectFieldUpdateInput,
+  type TaskStatistics,
+  type TaskTrashEntry,
+  type TaskUISettings,
+  type TaskUpdateInput,
+  type TaskView,
+  type TaskViewInput
+} from '@chopchop/shared'
+
+export interface ClaimedReminder {
+  task: TaskRecord
+  itemId?: string
+  itemTitle?: string
+  reminderAt: number
+}
+
+export interface TaskBackup {
+  format: 'chouyu-tasks'
+  version: 1
+  schemaVersion: number
+  createdAt: number
+  settings: TaskUISettings
+  tables: {
+    task_groups: Record<string, string | number | null>[]
+    task_projects: Record<string, string | number | null>[]
+    task_fields: Record<string, string | number | null>[]
+    task_views: Record<string, string | number | null>[]
+    tasks: Record<string, string | number | null>[]
+    task_trash: Record<string, string | number | null>[]
+  }
+}
+
+const SCHEMA_VERSION = 14
+const PRIORITIES: TaskPriority[] = ['high', 'medium', 'low']
+const RECURRENCES: TaskRecurrence[] = TASK_RECURRENCES
+const DUE_RANGES = Object.keys(DUE_RANGE_LABELS) as TaskDueRange[]
+const MAX_OCCURRENCES_PER_PASS = 30
+
+const toNum = (v: unknown): number | null => {
+  if (v === null || v === undefined) return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+const assertTitle = (title: unknown): string => {
+  const value = typeof title === 'string' ? title.trim() : ''
+  if (!value) throw new Error('任务标题不能为空。')
+  if (value.length > 200) throw new Error('任务标题过长。')
+  return value
+}
+
+const assertProjectName = (name: unknown): string => {
+  const value = typeof name === 'string' ? name.trim() : ''
+  if (!value) throw new Error('项目名称不能为空。')
+  if (value.length > 100) throw new Error('项目名称过长。')
+  return value
+}
+
+const assertGroupName = (name: unknown): string => {
+  const value = typeof name === 'string' ? name.trim() : ''
+  if (!value) throw new Error('分组名称不能为空。')
+  if (value.length > 100) throw new Error('分组名称过长。')
+  return value
+}
+
+const assertPriority = (priority: unknown): TaskPriority => {
+  if (priority === undefined) return 'medium'
+  if (typeof priority === 'string' && PRIORITIES.includes(priority as TaskPriority)) return priority as TaskPriority
+  throw new Error('优先级无效。')
+}
+
+const assertRecurrence = (recurrence: unknown): TaskRecurrence => {
+  if (recurrence === undefined) return 'none'
+  if (typeof recurrence === 'string' && RECURRENCES.includes(recurrence as TaskRecurrence)) return recurrence as TaskRecurrence
+  throw new Error('重复规则无效。')
+}
+
+const assertViewName = (name: unknown): string => {
+  const value = typeof name === 'string' ? name.trim() : ''
+  if (!value) throw new Error('视图名称不能为空。')
+  if (value.length > 50) throw new Error('视图名称过长。')
+  return value
+}
+
+const assertFieldName = (name: unknown): string => {
+  const value = typeof name === 'string' ? name.trim() : ''
+  if (!value) throw new Error('字段名称不能为空。')
+  if (value.length > 50) throw new Error('字段名称过长。')
+  return value
+}
+
+const assertViewGroupId = (value: unknown): string | null => {
+  if (value == null || value === '') return null
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw new Error('视图分组无效。')
+  return value
+}
+
+const assertIdList = (value: unknown): string[] => {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new Error('项目选择无效。')
+  return [...new Set(value)]
+}
+
+const assertPriorityList = (value: unknown): TaskPriority[] => {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || value.some(item => !PRIORITIES.includes(item as TaskPriority))) throw new Error('优先级筛选无效。')
+  return [...new Set(value as TaskPriority[])]
+}
+
+const assertDueRange = (value: unknown): TaskDueRange => {
+  if (value === undefined || value === null) return 'any'
+  if (typeof value === 'string' && DUE_RANGES.includes(value as TaskDueRange)) return value as TaskDueRange
+  throw new Error('截止范围无效。')
+}
+
+const assertTimestamp = (value: unknown, label: string): number | null => {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${label}无效。`)
+  return Math.round(value)
+}
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+interface RawTaskRow {
+  user_id: string
+  id: string
+  title: string
+  note: string | null
+  project_id: string | null
+  priority: string
+  status: string
+  start_at: string | number | null
+  due_at: string | number | null
+  remind_at: string | number | null
+  remind_fired_at: string | number | null
+  next_remind_at: string | number | null
+  recurrence: string
+  repeat_rule: string | null
+  recurrence_series_id: string | null
+  recurrence_index: number
+  recurrence_anchor_at: string | number | null
+  recurrence_generated_at: string | number | null
+  reminders: string
+  checklist: string
+  source: string | null
+  custom_fields: string
+  created_at: string | number
+  updated_at: string | number
+  completed_at: string | number | null
+}
+
+function rowToTask(row: RawTaskRow): TaskRecord {
+  const reminders = parseJsonSafe<TaskReminder[]>(row.reminders, [])
+  const checklist = parseJsonSafe<TaskChecklistItem[]>(row.checklist, [])
+  const repeatRule = row.repeat_rule ? parseJsonSafe<TaskRepeatRule | null>(row.repeat_rule, null) : null
+  const customFields = parseJsonSafe<Record<string, string>>(row.custom_fields, {})
+  const source = row.source ? parseJsonSafe(row.source, null) : null
+  return {
+    id: row.id,
+    title: row.title,
+    note: row.note ?? '',
+    projectId: row.project_id,
+    priority: row.priority as TaskPriority,
+    status: row.status as 'open' | 'done',
+    startAt: toNum(row.start_at),
+    dueAt: toNum(row.due_at),
+    remindAt: toNum(row.remind_at),
+    remindFiredAt: toNum(row.remind_fired_at),
+    recurrence: row.recurrence as TaskRecurrence,
+    repeatRule,
+    ...(row.recurrence_series_id ? { recurrenceSeriesId: row.recurrence_series_id } : {}),
+    recurrenceIndex: Number(row.recurrence_index || 1),
+    reminders,
+    checklist,
+    source,
+    recurrenceAnchorAt: toNum(row.recurrence_anchor_at),
+    customFields,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    completedAt: toNum(row.completed_at)
+  }
+}
+
+function startOfLocalDay(at: number): number {
+  const d = new Date(at)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
+function buildRemindersForSave(
+  inputTimes: number[] | undefined,
+  legacyRemindAt: number | null | undefined,
+  existing: TaskReminder[]
+): TaskReminder[] {
+  if (inputTimes !== undefined) {
+    const times = validateReminderTimes(inputTimes)
+    const prevByAt = new Map(existing.map(r => [r.at, r.firedAt]))
+    return times.map(at => ({ at, firedAt: prevByAt.get(at) ?? null }))
+  }
+  if (legacyRemindAt !== undefined) {
+    if (legacyRemindAt === null) return []
+    const at = assertTimestamp(legacyRemindAt, '提醒时间')
+    if (at === null) return []
+    const prev = existing.find(r => r.at === at)
+    return [{ at, firedAt: prev?.firedAt ?? null }]
+  }
+  return existing
+}
+
+function computeDoneGroupKey(task: TaskRecord, grouping: TaskGroupingQuery, now: number, weekPeriod: 'week' | 'nextWeek'): string {
+  const day = (offset: number) => {
+    const d = new Date(now)
+    d.setHours(0, 0, 0, 0)
+    d.setDate(d.getDate() + offset)
+    return d.getTime()
+  }
+  switch (grouping.mode) {
+    case 'priority': return task.priority
+    case 'project': return task.projectId ?? ''
+    case 'status': return 'done'
+    case 'overdue': return 'other'
+    case 'field': return grouping.fieldId ? (task.customFields[grouping.fieldId] ?? '') : ''
+    case 'custom': {
+      const found = grouping.groups?.find(g => g.taskIds.includes(task.id))
+      return found ? found.id : ''
+    }
+    case 'due':
+      if (task.dueAt == null) return 'none'
+      if (task.dueAt < day(0)) return 'past'
+      if (task.dueAt < day(1)) return 'today'
+      if (task.dueAt < day(2)) return 'tomorrow'
+      return 'later'
+    case 'completed':
+      if (task.completedAt == null) return 'other'
+      if (task.completedAt >= day(0) && task.completedAt < day(1)) return 'today'
+      if (task.completedAt >= day(-1) && task.completedAt < day(0)) return 'yesterday'
+      if (task.completedAt >= day(-6) && task.completedAt < day(-1)) return 'recent'
+      return 'earlier'
+    case 'week': {
+      const [start, end] = taskScheduleBounds(weekPeriod, now)
+      if (task.completedAt != null && task.completedAt >= start && task.completedAt < end) {
+        const d = new Date(task.completedAt)
+        return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+      }
+      return 'other'
+    }
+    default: return ''
+  }
+}
+
+export class PostgresTaskStore {
+  constructor(private readonly pool: Pool) {}
+
+  private async withTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect()
+    try {
+      await client.query('BEGIN')
+      const result = await fn(client)
+      await client.query('COMMIT')
+      return result
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw err
+    } finally {
+      client.release()
+    }
+  }
+
+  async listActiveUsers(): Promise<string[]> {
+    const res = await this.pool.query<{ user_id: string }>(
+      `SELECT DISTINCT user_id FROM tasks WHERE status = 'open'`
+    )
+    return res.rows.map(r => r.user_id)
+  }
+
+  async list(userId: string, options: TaskListOptions = {}, now = Date.now()): Promise<TaskListResult> {
+    const includeArchived = Boolean(options.includeArchived)
+    const includeDone = Boolean(options.includeDone)
+    const doneLimit = Math.max(0, Math.min(2000, options.doneLimit ?? 50))
+
+    const archivedClause = includeArchived
+      ? ''
+      : `AND (t.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM task_projects p WHERE p.user_id = t.user_id AND p.id = t.project_id AND p.archived_at IS NOT NULL))`
+
+    const openRes = await this.pool.query<RawTaskRow>(
+      `SELECT t.* FROM tasks t WHERE t.user_id = $1 AND t.status = 'open' ${archivedClause} ORDER BY t.created_at DESC`,
+      [userId]
+    )
+    const open = openRes.rows.map(rowToTask)
+
+    const totalDoneRes = await this.pool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM tasks t WHERE t.user_id = $1 AND t.status = 'done' ${archivedClause}`,
+      [userId]
+    )
+    const totalDone = Number(totalDoneRes.rows[0]?.count ?? 0)
+
+    if (!includeDone) {
+      return {
+        open,
+        done: [],
+        totalDone,
+        matchedDone: 0,
+        doneViewCounts: {},
+        doneGroupCounts: {},
+        quarantinedAt: null
+      }
+    }
+
+    const doneRes = await this.pool.query<RawTaskRow>(
+      `SELECT t.* FROM tasks t WHERE t.user_id = $1 AND t.status = 'done' ${archivedClause} ORDER BY t.completed_at DESC NULLS LAST, t.updated_at DESC`,
+      [userId]
+    )
+    const allDone = doneRes.rows.map(rowToTask)
+
+    const views = await this.views(userId)
+    const sel = options.doneSelection ?? 'all'
+    const activeView = sel.startsWith('view:') ? views.find(v => v.id === sel.slice(5)) : undefined
+
+    const filtered = allDone.filter(task => {
+      if (options.doneQuery && !matchesTaskKeyword(task, options.doneQuery)) return false
+      if (activeView) {
+        if (!matchesTaskView(task, activeView, now)) return false
+      } else {
+        if (sel === 'today' || sel === 'week' || sel === 'nextWeek') {
+          if (!matchesTaskSchedule(task, sel, now)) return false
+        } else if (sel === 'unplanned') {
+          if (task.startAt != null || task.dueAt != null) return false
+        } else if (sel === 'overdue') {
+          if (!isOverdue(task, now)) return false
+        } else if (sel.startsWith('project:')) {
+          const pid = sel.slice(8)
+          if (pid === 'inbox' ? task.projectId !== null : task.projectId !== pid) return false
+        }
+        if (options.donePriorities?.length && !options.donePriorities.includes(task.priority)) return false
+        if (options.doneProjectIds?.length) {
+          const key = task.projectId ?? 'inbox'
+          if (!options.doneProjectIds.includes(key)) return false
+        }
+        if (options.doneDueRange && options.doneDueRange !== 'any') {
+          const fakeView: TaskView = {
+            id: '', name: '', projectIds: [], priorities: [], dueRange: options.doneDueRange, createdAt: 0, updatedAt: 0
+          }
+          if (!matchesTaskView(task, fakeView, now)) return false
+        }
+      }
+      return true
+    })
+
+    const doneGroupCounts: Record<string, number> = {}
+    if (options.doneGrouping) {
+      const weekPeriod = sel === 'nextWeek' ? 'nextWeek' : 'week'
+      for (const task of filtered) {
+        const key = computeDoneGroupKey(task, options.doneGrouping, now, weekPeriod)
+        doneGroupCounts[key] = (doneGroupCounts[key] ?? 0) + 1
+      }
+    }
+
+    return {
+      open,
+      done: filtered.slice(0, doneLimit),
+      totalDone,
+      matchedDone: filtered.length,
+      doneViewCounts: {},
+      doneGroupCounts,
+      quarantinedAt: null
+    }
+  }
+
+  async todayCount(userId: string, now = Date.now()): Promise<number> {
+    const res = await this.list(userId, { includeDone: false }, now)
+    return res.open.filter(t => matchesTaskSchedule(t, 'today', now) || isOverdue(t, now)).length
+  }
+
+  async statistics(userId: string, range: DashboardRange, now = Date.now()): Promise<TaskStatistics> {
+    const days = dashboardDays(range, now)
+    const from = days[0].from
+    const to = days[days.length - 1].to
+
+    const [openRes, doneRes, completedRes] = await Promise.all([
+      this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE user_id = $1 AND status = 'open'`, [userId]),
+      this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE user_id = $1 AND status = 'done'`, [userId]),
+      this.pool.query<{ completed_at: string }>(
+        `SELECT completed_at FROM tasks WHERE user_id = $1 AND status = 'done' AND completed_at >= $2 AND completed_at < $3`,
+        [userId, from, to]
+      )
+    ])
+
+    const counts = new Map<string, number>(days.map(d => [d.date, 0]))
+    for (const row of completedRes.rows) {
+      const ts = Number(row.completed_at)
+      const day = days.find(d => ts >= d.from && ts < d.to)
+      if (day) counts.set(day.date, (counts.get(day.date) ?? 0) + 1)
+    }
+
+    return {
+      open: Number(openRes.rows[0]?.count ?? 0),
+      done: Number(doneRes.rows[0]?.count ?? 0),
+      completed: completedRes.rows.length,
+      days: days.map(d => ({ date: d.date, completed: counts.get(d.date) ?? 0 }))
+    }
+  }
+
+  async get(userId: string, id: string): Promise<TaskRecord | null> {
+    const res = await this.pool.query<RawTaskRow>(
+      `SELECT * FROM tasks WHERE user_id = $1 AND id = $2`,
+      [userId, id]
+    )
+    return res.rows[0] ? rowToTask(res.rows[0]) : null
+  }
+
+  async create(userId: string, input: TaskCreateInput, now = Date.now()): Promise<TaskRecord> {
+    const id = randomUUID()
+    const title = assertTitle(input.title)
+    const note = typeof input.note === 'string' ? input.note : ''
+    const projectId = input.projectId ? String(input.projectId) : null
+    const priority = assertPriority(input.priority)
+    const startAt = assertTimestamp(input.startAt, '开始时间')
+    const dueAt = assertTimestamp(input.dueAt, '截止时间')
+    if (startAt != null && dueAt != null && startAt > dueAt) throw new Error('开始时间不能晚于截止时间。')
+
+    const recurrence = assertRecurrence(input.recurrence)
+    const repeatRule = validateRepeatRule(input.repeatRule ?? null)
+    const effectiveRule = repeatRuleFor(recurrence, repeatRule)
+    if (effectiveRule && dueAt == null) throw new Error('设置重复任务前请先设置截止时间。')
+
+    const reminders = buildRemindersForSave(input.reminderTimes, input.remindAt, [])
+    const checklist = validateTaskChecklist(input.checklist)
+    const source = validateTaskSource(input.source ?? null)
+    const customFields: Record<string, string> = {}
+    if (input.customFields && typeof input.customFields === 'object') {
+      for (const [k, v] of Object.entries(input.customFields)) {
+        if (typeof v === 'string' && v) customFields[k] = v
+      }
+    }
+
+    const remindAt = reminders[0]?.at ?? null
+    const remindFiredAt = remindersFiredSummary(reminders)
+    const nextRemindAt = nextUnfiredReminderAt(reminders, checklist)
+    const seriesId = effectiveRule ? randomUUID() : null
+
+    const res = await this.pool.query<RawTaskRow>(
+      `INSERT INTO tasks (
+        user_id, id, title, note, project_id, priority, status,
+        start_at, due_at, remind_at, remind_fired_at, next_remind_at,
+        recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at,
+        reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, 'open',
+        $7, $8, $9, $10, $11,
+        $12, $13, $14, 1, $15,
+        $16, $17, $18, $19, $20, $20, NULL
+      ) RETURNING *`,
+      [
+        userId, id, title, note, projectId, priority,
+        startAt, dueAt, remindAt, remindFiredAt, nextRemindAt,
+        recurrence, repeatRule ? JSON.stringify(repeatRule) : null, seriesId, dueAt,
+        JSON.stringify(reminders), JSON.stringify(checklist), source ? JSON.stringify(source) : null,
+        JSON.stringify(customFields), now
+      ]
+    )
+    return rowToTask(res.rows[0])
+  }
+
+  async update(userId: string, id: string, patch: TaskUpdateInput, now = Date.now()): Promise<TaskRecord> {
+    return this.withTx(async client => {
+      const existingRes = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+        [userId, id]
+      )
+      const row = existingRes.rows[0]
+      if (!row) throw new Error('任务不存在。')
+      const current = rowToTask(row)
+
+      if (patch.expectedUpdatedAt !== undefined && current.updatedAt !== patch.expectedUpdatedAt) {
+        throw new Error('任务已被其他端更新，请刷新后重试。')
+      }
+
+      const title = patch.title !== undefined ? assertTitle(patch.title) : current.title
+      const note = patch.note !== undefined ? (patch.note ?? '') : current.note
+      const projectId = patch.projectId !== undefined ? (patch.projectId || null) : current.projectId
+      const priority = patch.priority !== undefined ? assertPriority(patch.priority) : current.priority
+      const startAt = patch.startAt !== undefined ? assertTimestamp(patch.startAt, '开始时间') : (current.startAt ?? null)
+      const dueAt = patch.dueAt !== undefined ? assertTimestamp(patch.dueAt, '截止时间') : current.dueAt
+      if (startAt != null && dueAt != null && startAt > dueAt) throw new Error('开始时间不能晚于截止时间。')
+
+      const recurrence = patch.recurrence !== undefined ? assertRecurrence(patch.recurrence) : current.recurrence
+      const repeatRule = patch.repeatRule !== undefined ? validateRepeatRule(patch.repeatRule) : (current.repeatRule ?? null)
+      const effectiveRule = repeatRuleFor(recurrence, repeatRule)
+      if (effectiveRule && dueAt == null) throw new Error('设置重复任务前请先设置截止时间。')
+
+      const reminders = buildRemindersForSave(patch.reminderTimes, patch.remindAt, current.reminders ?? [])
+      const checklist = patch.checklist !== undefined ? validateTaskChecklist(patch.checklist) : (current.checklist ?? [])
+      const source = patch.source !== undefined ? validateTaskSource(patch.source) : (current.source ?? null)
+
+      const customFields = { ...current.customFields }
+      if (patch.customFields && typeof patch.customFields === 'object') {
+        for (const [k, v] of Object.entries(patch.customFields)) {
+          if (v === null || v === '') delete customFields[k]
+          else if (typeof v === 'string') customFields[k] = v
+        }
+      }
+
+      const remindAt = reminders[0]?.at ?? null
+      const remindFiredAt = remindersFiredSummary(reminders)
+      const nextRemindAt = current.status === 'open' ? nextUnfiredReminderAt(reminders, checklist) : null
+      const seriesId = effectiveRule ? (current.recurrenceSeriesId ?? randomUUID()) : current.recurrenceSeriesId ?? null
+      const anchorAt = dueAt != null && (patch.dueAt !== undefined || patch.recurrence !== undefined || patch.repeatRule !== undefined)
+        ? dueAt
+        : current.recurrenceAnchorAt
+
+      const updatedRes = await client.query<RawTaskRow>(
+        `UPDATE tasks SET
+          title = $3, note = $4, project_id = $5, priority = $6,
+          start_at = $7, due_at = $8, remind_at = $9, remind_fired_at = $10, next_remind_at = $11,
+          recurrence = $12, repeat_rule = $13, recurrence_series_id = $14, recurrence_anchor_at = $15,
+          reminders = $16, checklist = $17, source = $18, custom_fields = $19, updated_at = $20
+        WHERE user_id = $1 AND id = $2
+        RETURNING *`,
+        [
+          userId, id, title, note, projectId, priority,
+          startAt, dueAt, remindAt, remindFiredAt, nextRemindAt,
+          recurrence, repeatRule ? JSON.stringify(repeatRule) : null, seriesId, anchorAt,
+          JSON.stringify(reminders), JSON.stringify(checklist), source ? JSON.stringify(source) : null,
+          JSON.stringify(customFields), now
+        ]
+      )
+      return rowToTask(updatedRes.rows[0])
+    })
+  }
+
+  async setChecklistItemDone(userId: string, taskId: string, itemId: string, done: boolean, now = Date.now()): Promise<TaskRecord> {
+    return this.withTx(async client => {
+      const existingRes = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+        [userId, taskId]
+      )
+      const row = existingRes.rows[0]
+      if (!row) throw new Error('任务不存在。')
+      const current = rowToTask(row)
+      const checklist = [...(current.checklist ?? [])]
+      const index = checklist.findIndex(item => item.id === itemId)
+      if (index === -1) throw new Error('任务子项不存在。')
+      checklist[index] = { ...checklist[index], done: Boolean(done) }
+      const nextRemindAt = current.status === 'open' ? nextUnfiredReminderAt(current.reminders ?? [], checklist) : null
+      const updatedRes = await client.query<RawTaskRow>(
+        `UPDATE tasks SET checklist = $3, next_remind_at = $4, updated_at = $5 WHERE user_id = $1 AND id = $2 RETURNING *`,
+        [userId, taskId, JSON.stringify(checklist), nextRemindAt, now]
+      )
+      return rowToTask(updatedRes.rows[0])
+    })
+  }
+
+  private async spawnNextOccurrence(client: PoolClient, userId: string, row: RawTaskRow, baseTime: number, now: number): Promise<TaskRecord | null> {
+    const task = rowToTask(row)
+    const rule = repeatRuleFor(task.recurrence, task.repeatRule ?? null)
+    if (!rule || task.dueAt == null) return null
+    if (rule.count !== undefined && (task.recurrenceIndex ?? 1) >= rule.count) return null
+
+    const anchor = task.recurrenceAnchorAt ?? task.dueAt
+    const nextDue = nextTaskOccurrence(task.dueAt, task.recurrence, task.repeatRule ?? null, anchor, baseTime, task.recurrenceIndex ?? 1)
+    if (nextDue == null) return null
+    if (rule.until !== undefined && nextDue > rule.until) return null
+
+    const delta = nextDue - task.dueAt
+    const nextStart = task.startAt != null ? task.startAt + delta : null
+    const nextReminders: TaskReminder[] = (task.reminders ?? []).map(r => ({ at: r.at + delta, firedAt: null }))
+    const nextChecklist: TaskChecklistItem[] = (task.checklist ?? []).map(item => ({
+      ...item,
+      done: false,
+      ...(item.dueAt != null ? { dueAt: item.dueAt + delta } : {}),
+      ...(item.reminders?.length ? { reminders: item.reminders.map(r => ({ at: r.at + delta, firedAt: null })) } : {})
+    }))
+
+    const remindAt = nextReminders[0]?.at ?? null
+    const remindFiredAt = remindersFiredSummary(nextReminders)
+    const nextRemindAt = nextUnfiredReminderAt(nextReminders, nextChecklist)
+    const seriesId = task.recurrenceSeriesId ?? randomUUID()
+    const nextIndex = (task.recurrenceIndex ?? 1) + 1
+    const nextId = randomUUID()
+
+    await client.query(
+      `UPDATE tasks SET recurrence_generated_at = $3, recurrence_series_id = COALESCE(recurrence_series_id, $4) WHERE user_id = $1 AND id = $2`,
+      [userId, task.id, now, seriesId]
+    )
+
+    const inserted = await client.query<RawTaskRow>(
+      `INSERT INTO tasks (
+        user_id, id, title, note, project_id, priority, status,
+        start_at, due_at, remind_at, remind_fired_at, next_remind_at,
+        recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at,
+        reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, 'open',
+        $7, $8, $9, $10, $11,
+        $12, $13, $14, $15, $16,
+        $17, $18, $19, $20, $21, $21, NULL
+      ) RETURNING *`,
+      [
+        userId, nextId, task.title, task.note, task.projectId, task.priority,
+        nextStart, nextDue, remindAt, remindFiredAt, nextRemindAt,
+        task.recurrence, task.repeatRule ? JSON.stringify(task.repeatRule) : null, seriesId, nextIndex, anchor,
+        JSON.stringify(nextReminders), JSON.stringify(nextChecklist), task.source ? JSON.stringify(task.source) : null,
+        JSON.stringify(task.customFields), now
+      ]
+    )
+    return rowToTask(inserted.rows[0])
+  }
+
+  async complete(userId: string, id: string, now = Date.now()): Promise<{ completed: TaskRecord; next?: TaskRecord }> {
+    return this.withTx(async client => {
+      const res = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+        [userId, id]
+      )
+      const row = res.rows[0]
+      if (!row) throw new Error('任务不存在。')
+      const updated = await client.query<RawTaskRow>(
+        `UPDATE tasks SET status = 'done', completed_at = $3, next_remind_at = NULL, updated_at = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+        [userId, id, now]
+      )
+      const completed = rowToTask(updated.rows[0])
+      let next: TaskRecord | undefined
+      const rule = repeatRuleFor(completed.recurrence, completed.repeatRule ?? null)
+      if (rule?.basis === 'completed' && row.recurrence_generated_at == null) {
+        const spawned = await this.spawnNextOccurrence(client, userId, row, now, now)
+        if (spawned) next = spawned
+      }
+      return { completed, ...(next ? { next } : {}) }
+    })
+  }
+
+  async reopen(userId: string, id: string, now = Date.now()): Promise<TaskRecord> {
+    return this.withTx(async client => {
+      const res = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+        [userId, id]
+      )
+      const row = res.rows[0]
+      if (!row) throw new Error('任务不存在。')
+      const task = rowToTask(row)
+      const nextRemindAt = nextUnfiredReminderAt(task.reminders ?? [], task.checklist ?? [])
+      const updated = await client.query<RawTaskRow>(
+        `UPDATE tasks SET status = 'open', completed_at = NULL, next_remind_at = $3, updated_at = $4 WHERE user_id = $1 AND id = $2 RETURNING *`,
+        [userId, id, nextRemindAt, now]
+      )
+      return rowToTask(updated.rows[0])
+    })
+  }
+
+  async remove(userId: string, id: string, now = Date.now()): Promise<void> {
+    await this.withTx(async client => {
+      const res = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+        [userId, id]
+      )
+      const row = res.rows[0]
+      if (!row) return
+      const payload = { groups: [], projects: [], fields: [], tasks: [row] }
+      await client.query(
+        `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'task', $3, $4, 1, $5)`,
+        [userId, randomUUID(), row.title, now, JSON.stringify(payload)]
+      )
+      await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = $2`, [userId, id])
+    })
+  }
+
+  async completeOverdue(userId: string, seriesId: string, ids: string[], now = Date.now()): Promise<number> {
+    if (!ids.length) return 0
+    const res = await this.pool.query(
+      `UPDATE tasks SET status = 'done', completed_at = $3, next_remind_at = NULL, updated_at = $3
+       WHERE user_id = $1 AND recurrence_series_id = $2 AND id = ANY($4::text[]) AND status = 'open'`,
+      [userId, seriesId, now, ids]
+    )
+    return res.rowCount ?? 0
+  }
+
+  async deleteOverdue(userId: string, seriesId: string, ids: string[], now = Date.now()): Promise<number> {
+    if (!ids.length) return 0
+    return this.withTx(async client => {
+      const rowsRes = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND recurrence_series_id = $2 AND id = ANY($3::text[]) AND status = 'open' FOR UPDATE`,
+        [userId, seriesId, ids]
+      )
+      if (!rowsRes.rows.length) return 0
+      const payload = { groups: [], projects: [], fields: [], tasks: rowsRes.rows }
+      await client.query(
+        `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'task', $3, $4, $5, $6)`,
+        [userId, randomUUID(), `${rowsRes.rows[0].title}（逾期 ${rowsRes.rows.length} 期）`, now, rowsRes.rows.length, JSON.stringify(payload)]
+      )
+      const delRes = await client.query(
+        `DELETE FROM tasks WHERE user_id = $1 AND id = ANY($2::text[])`,
+        [userId, rowsRes.rows.map(r => r.id)]
+      )
+      return delRes.rowCount ?? 0
+    })
+  }
+
+  async generateScheduledOccurrences(userId: string, now = Date.now()): Promise<boolean> {
+    return this.withTx(async client => {
+      let changed = false
+      const res = await client.query<RawTaskRow>(
+        `SELECT t.* FROM tasks t
+         WHERE t.user_id = $1
+           AND t.status = 'open'
+           AND t.recurrence <> 'none'
+           AND t.recurrence_generated_at IS NULL
+           AND t.due_at IS NOT NULL
+           AND (t.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM task_projects p WHERE p.user_id = t.user_id AND p.id = t.project_id AND p.archived_at IS NOT NULL))
+         FOR UPDATE`,
+        [userId]
+      )
+      for (const initialRow of res.rows) {
+        let currentRow = initialRow
+        for (let step = 0; step < MAX_OCCURRENCES_PER_PASS; step++) {
+          const task = rowToTask(currentRow)
+          const rule = repeatRuleFor(task.recurrence, task.repeatRule ?? null)
+          if (!rule || rule.basis === 'completed' || task.dueAt == null) break
+          const anchor = task.recurrenceAnchorAt ?? task.dueAt
+          const nextDue = nextTaskOccurrence(task.dueAt, task.recurrence, task.repeatRule ?? null, anchor, task.dueAt, task.recurrenceIndex ?? 1)
+          if (nextDue == null) break
+          if (rule.until !== undefined && nextDue > rule.until) break
+          if (rule.count !== undefined && (task.recurrenceIndex ?? 1) >= rule.count) break
+
+          const delta = nextDue - task.dueAt
+          const earliestTrigger = Math.min(
+            startOfLocalDay(nextDue),
+            task.startAt != null ? task.startAt + delta : Infinity,
+            ...(task.reminders ?? []).map(r => r.at + delta),
+            ...(task.checklist ?? []).flatMap(c => (c.reminders ?? []).map(r => r.at + delta))
+          )
+          if (now < earliestTrigger) break
+
+          const spawned = await this.spawnNextOccurrence(client, userId, currentRow, task.dueAt, now)
+          if (!spawned) break
+          changed = true
+          const nextRes = await client.query<RawTaskRow>(
+            `SELECT * FROM tasks WHERE user_id = $1 AND id = $2`,
+            [userId, spawned.id]
+          )
+          if (!nextRes.rows[0]) break
+          currentRow = nextRes.rows[0]
+        }
+      }
+      return changed
+    })
+  }
+
+  async claimDueReminders(userId: string, now = Date.now()): Promise<ClaimedReminder[]> {
+    return this.withTx(async client => {
+      const res = await client.query<RawTaskRow>(
+        `SELECT t.* FROM tasks t
+         WHERE t.user_id = $1
+           AND t.status = 'open'
+           AND t.next_remind_at IS NOT NULL
+           AND t.next_remind_at <= $2
+           AND (t.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM task_projects p WHERE p.user_id = t.user_id AND p.id = t.project_id AND p.archived_at IS NOT NULL))
+         FOR UPDATE`,
+        [userId, now]
+      )
+      const claimed: ClaimedReminder[] = []
+      for (const row of res.rows) {
+        const task = rowToTask(row)
+        let dirty = false
+        const reminders = (task.reminders ?? []).map(r => {
+          if (r.firedAt == null && r.at <= now) {
+            dirty = true
+            claimed.push({ task, reminderAt: r.at })
+            return { ...r, firedAt: now }
+          }
+          return r
+        })
+        const checklist = (task.checklist ?? []).map(item => {
+          if (item.done || !item.reminders?.length) return item
+          let itemDirty = false
+          const updatedReminders = item.reminders.map(r => {
+            if (r.firedAt == null && r.at <= now) {
+              dirty = true
+              itemDirty = true
+              claimed.push({ task, itemId: item.id, itemTitle: item.title, reminderAt: r.at })
+              return { ...r, firedAt: now }
+            }
+            return r
+          })
+          return itemDirty ? { ...item, reminders: updatedReminders } : item
+        })
+        if (dirty) {
+          const remindAt = reminders[0]?.at ?? null
+          const remindFiredAt = remindersFiredSummary(reminders)
+          const nextRemindAt = nextUnfiredReminderAt(reminders, checklist)
+          await client.query(
+            `UPDATE tasks SET reminders = $3, checklist = $4, remind_at = $5, remind_fired_at = $6, next_remind_at = $7 WHERE user_id = $1 AND id = $2`,
+            [userId, task.id, JSON.stringify(reminders), JSON.stringify(checklist), remindAt, remindFiredAt, nextRemindAt]
+          )
+        }
+      }
+      return claimed
+    })
+  }
+
+  // ---- Projects ----
+
+  async projects(userId: string): Promise<TaskProject[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM task_projects WHERE user_id = $1 ORDER BY created_at ASC`,
+      [userId]
+    )
+    return res.rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      groupId: r.group_id ?? null,
+      isFavorite: Number(r.is_favorite) === 1,
+      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
+      createdAt: Number(r.created_at)
+    }))
+  }
+
+  async createProject(userId: string, name: string, groupId?: string | null, now = Date.now()): Promise<TaskProject> {
+    const cleanName = assertProjectName(name)
+    const id = randomUUID()
+    await this.pool.query(
+      `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, archived_at, created_at) VALUES ($1, $2, $3, $4, 0, NULL, $5)`,
+      [userId, id, cleanName, groupId || null, now]
+    )
+    return { id, name: cleanName, groupId: groupId || null, isFavorite: false, createdAt: now }
+  }
+
+  async renameProject(userId: string, id: string, name: string): Promise<TaskProject> {
+    const cleanName = assertProjectName(name)
+    const res = await this.pool.query(
+      `UPDATE task_projects SET name = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, cleanName]
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return {
+      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
+      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
+    }
+  }
+
+  async moveProject(userId: string, id: string, groupId: string | null): Promise<TaskProject> {
+    const res = await this.pool.query(
+      `UPDATE task_projects SET group_id = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, groupId || null]
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return {
+      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
+      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
+    }
+  }
+
+  async favoriteProject(userId: string, id: string, favorite: boolean): Promise<TaskProject> {
+    const res = await this.pool.query(
+      `UPDATE task_projects SET is_favorite = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, favorite ? 1 : 0]
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return {
+      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
+      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
+    }
+  }
+
+  async archiveProject(userId: string, id: string, archived: boolean, now = Date.now()): Promise<TaskProject> {
+    const res = await this.pool.query(
+      `UPDATE task_projects SET archived_at = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, archived ? now : null]
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return {
+      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
+      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
+    }
+  }
+
+  async deleteProject(userId: string, id: string, now = Date.now()): Promise<void> {
+    await this.withTx(async client => {
+      const projRes = await client.query(`SELECT * FROM task_projects WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, id])
+      const proj = projRes.rows[0]
+      if (!proj) return
+      const tasksRes = await client.query(`SELECT * FROM tasks WHERE user_id = $1 AND project_id = $2`, [userId, id])
+      const payload = { groups: [], projects: [proj], fields: [], tasks: tasksRes.rows }
+      await client.query(
+        `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'project', $3, $4, $5, $6)`,
+        [userId, randomUUID(), proj.name, now, tasksRes.rows.length, JSON.stringify(payload)]
+      )
+      await client.query(`DELETE FROM tasks WHERE user_id = $1 AND project_id = $2`, [userId, id])
+      await client.query(`DELETE FROM task_projects WHERE user_id = $1 AND id = $2`, [userId, id])
+    })
+  }
+
+  // ---- Groups ----
+
+  async groups(userId: string): Promise<TaskGroup[]> {
+    const res = await this.pool.query(`SELECT * FROM task_groups WHERE user_id = $1 ORDER BY created_at ASC`, [userId])
+    return res.rows.map(r => ({ id: r.id, name: r.name }))
+  }
+
+  async createGroup(userId: string, name: string, now = Date.now()): Promise<TaskGroup> {
+    const cleanName = assertGroupName(name)
+    const id = randomUUID()
+    await this.pool.query(`INSERT INTO task_groups (user_id, id, name, created_at) VALUES ($1, $2, $3, $4)`, [userId, id, cleanName, now])
+    return { id, name: cleanName }
+  }
+
+  async renameGroup(userId: string, id: string, name: string): Promise<TaskGroup> {
+    const cleanName = assertGroupName(name)
+    const res = await this.pool.query(`UPDATE task_groups SET name = $3 WHERE user_id = $1 AND id = $2 RETURNING *`, [userId, id, cleanName])
+    const r = res.rows[0]
+    if (!r) throw new Error('分组不存在。')
+    return { id: r.id, name: r.name }
+  }
+
+  async deleteGroup(userId: string, id: string, now = Date.now()): Promise<void> {
+    await this.withTx(async client => {
+      const grpRes = await client.query(`SELECT * FROM task_groups WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, id])
+      const grp = grpRes.rows[0]
+      if (!grp) return
+      const projsRes = await client.query(`SELECT id FROM task_projects WHERE user_id = $1 AND group_id = $2`, [userId, id])
+      const movedProjectIds = projsRes.rows.map(r => r.id)
+      const payload = { groups: [grp], projects: [], fields: [], tasks: [], movedProjectIds }
+      await client.query(
+        `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'group', $3, $4, 0, $5)`,
+        [userId, randomUUID(), grp.name, now, JSON.stringify(payload)]
+      )
+      await client.query(`UPDATE task_projects SET group_id = NULL WHERE user_id = $1 AND group_id = $2`, [userId, id])
+      await client.query(`UPDATE task_views SET group_id = NULL WHERE user_id = $1 AND group_id = $2`, [userId, id])
+      await client.query(`DELETE FROM task_groups WHERE user_id = $1 AND id = $2`, [userId, id])
+    })
+  }
+
+  // ---- Views ----
+
+  async views(userId: string): Promise<TaskView[]> {
+    const res = await this.pool.query(`SELECT * FROM task_views WHERE user_id = $1 ORDER BY created_at ASC`, [userId])
+    return res.rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      groupId: r.group_id ?? null,
+      projectIds: parseJsonSafe<string[]>(r.project_ids, []),
+      priorities: parseJsonSafe<TaskPriority[]>(r.priorities, []),
+      dueRange: r.due_range as TaskDueRange,
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at)
+    }))
+  }
+
+  async createView(userId: string, input: TaskViewInput, now = Date.now()): Promise<TaskView> {
+    const id = randomUUID()
+    const name = assertViewName(input.name)
+    const groupId = assertViewGroupId(input.groupId)
+    const projectIds = assertIdList(input.projectIds)
+    const priorities = assertPriorityList(input.priorities)
+    const dueRange = assertDueRange(input.dueRange)
+    await this.pool.query(
+      `INSERT INTO task_views (user_id, id, name, group_id, project_ids, priorities, due_range, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)`,
+      [userId, id, name, groupId, JSON.stringify(projectIds), JSON.stringify(priorities), dueRange, now]
+    )
+    return { id, name, groupId, projectIds, priorities, dueRange, createdAt: now, updatedAt: now }
+  }
+
+  async updateView(userId: string, id: string, patch: Partial<TaskViewInput>, now = Date.now()): Promise<TaskView> {
+    const existing = (await this.views(userId)).find(v => v.id === id)
+    if (!existing) throw new Error('视图不存在。')
+    const name = patch.name !== undefined ? assertViewName(patch.name) : existing.name
+    const groupId = patch.groupId !== undefined ? assertViewGroupId(patch.groupId) : (existing.groupId ?? null)
+    const projectIds = patch.projectIds !== undefined ? assertIdList(patch.projectIds) : existing.projectIds
+    const priorities = patch.priorities !== undefined ? assertPriorityList(patch.priorities) : existing.priorities
+    const dueRange = patch.dueRange !== undefined ? assertDueRange(patch.dueRange) : existing.dueRange
+    await this.pool.query(
+      `UPDATE task_views SET name = $3, group_id = $4, project_ids = $5, priorities = $6, due_range = $7, updated_at = $8 WHERE user_id = $1 AND id = $2`,
+      [userId, id, name, groupId, JSON.stringify(projectIds), JSON.stringify(priorities), dueRange, now]
+    )
+    return { id, name, groupId, projectIds, priorities, dueRange, createdAt: existing.createdAt, updatedAt: now }
+  }
+
+  async deleteView(userId: string, id: string): Promise<void> {
+    await this.pool.query(`DELETE FROM task_views WHERE user_id = $1 AND id = $2`, [userId, id])
+  }
+
+  // ---- Custom Fields ----
+
+  async fields(userId: string): Promise<TaskSelectField[]> {
+    const res = await this.pool.query(`SELECT * FROM task_fields WHERE user_id = $1 ORDER BY created_at ASC`, [userId])
+    return res.rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      options: parseJsonSafe<TaskFieldOption[]>(r.options, []),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at)
+    }))
+  }
+
+  async createField(userId: string, input: TaskSelectFieldInput, now = Date.now()): Promise<TaskSelectField> {
+    const id = randomUUID()
+    const name = assertFieldName(input.name)
+    const options: TaskFieldOption[] = (input.options ?? [])
+      .map(o => String(o).trim())
+      .filter(Boolean)
+      .map(o => ({ id: randomUUID(), name: o }))
+    await this.pool.query(
+      `INSERT INTO task_fields (user_id, id, name, options, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)`,
+      [userId, id, name, JSON.stringify(options), now]
+    )
+    return { id, name, options, createdAt: now, updatedAt: now }
+  }
+
+  async updateField(userId: string, id: string, patch: TaskSelectFieldUpdateInput, now = Date.now()): Promise<TaskSelectField> {
+    const existing = (await this.fields(userId)).find(f => f.id === id)
+    if (!existing) throw new Error('字段不存在。')
+    const name = patch.name !== undefined ? assertFieldName(patch.name) : existing.name
+    let options = existing.options
+    if (patch.options !== undefined) {
+      options = patch.options
+        .map(item => typeof item === 'string'
+          ? { id: randomUUID(), name: item.trim() }
+          : { id: item.id || randomUUID(), name: item.name.trim() })
+        .filter(o => o.name.length > 0)
+    }
+    await this.pool.query(
+      `UPDATE task_fields SET name = $3, options = $4, updated_at = $5 WHERE user_id = $1 AND id = $2`,
+      [userId, id, name, JSON.stringify(options), now]
+    )
+    return { id, name, options, createdAt: existing.createdAt, updatedAt: now }
+  }
+
+  async deleteField(userId: string, id: string): Promise<void> {
+    await this.pool.query(`DELETE FROM task_fields WHERE user_id = $1 AND id = $2`, [userId, id])
+  }
+
+  // ---- Trash ----
+
+  async trash(userId: string): Promise<TaskTrashEntry[]> {
+    const res = await this.pool.query(
+      `SELECT id, kind, name, deleted_at, task_count FROM task_trash WHERE user_id = $1 ORDER BY deleted_at DESC`,
+      [userId]
+    )
+    return res.rows.map(r => ({
+      id: r.id,
+      kind: r.kind as 'task' | 'project' | 'group',
+      name: r.name,
+      deletedAt: Number(r.deleted_at),
+      taskCount: Number(r.task_count)
+    }))
+  }
+
+  async restoreTrash(userId: string, id: string): Promise<void> {
+    await this.withTx(async client => {
+      const res = await client.query(`SELECT * FROM task_trash WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, id])
+      const entry = res.rows[0]
+      if (!entry) throw new Error('回收站记录不存在。')
+      const payload = parseJsonSafe<{
+        groups?: Record<string, unknown>[]
+        projects?: Record<string, unknown>[]
+        fields?: Record<string, unknown>[]
+        tasks?: Record<string, unknown>[]
+        movedProjectIds?: string[]
+      }>(entry.payload, {})
+
+      for (const g of payload.groups ?? []) {
+        await client.query(
+          `INSERT INTO task_groups (user_id, id, name, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+          [userId, g.id, g.name, g.created_at ?? Date.now()]
+        )
+      }
+      for (const p of payload.projects ?? []) {
+        await client.query(
+          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
+          [userId, p.id, p.name, p.group_id ?? null, p.is_favorite ?? 0, p.archived_at ?? null, p.created_at ?? Date.now()]
+        )
+      }
+      if (payload.movedProjectIds?.length && payload.groups?.[0]?.id) {
+        await client.query(
+          `UPDATE task_projects SET group_id = $3 WHERE user_id = $1 AND id = ANY($2::text[]) AND group_id IS NULL`,
+          [userId, payload.movedProjectIds, payload.groups[0].id]
+        )
+      }
+      for (const t of payload.tasks ?? []) {
+        await client.query(
+          `INSERT INTO tasks (
+            user_id, id, title, note, project_id, priority, status,
+            start_at, due_at, remind_at, remind_fired_at, next_remind_at,
+            recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at, recurrence_generated_at,
+            reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, $14, $15, $16, $17, $18,
+            $19, $20, $21, $22, $23, $24, $25
+          ) ON CONFLICT DO NOTHING`,
+          [
+            userId, t.id, t.title, t.note ?? '', t.project_id ?? null, t.priority ?? 'medium', t.status ?? 'open',
+            t.start_at ?? null, t.due_at ?? null, t.remind_at ?? null, t.remind_fired_at ?? null, t.next_remind_at ?? null,
+            t.recurrence ?? 'none', t.repeat_rule ?? null, t.recurrence_series_id ?? null, t.recurrence_index ?? 1, t.recurrence_anchor_at ?? null, t.recurrence_generated_at ?? null,
+            t.reminders ?? '[]', t.checklist ?? '[]', t.source ?? null, t.custom_fields ?? '{}',
+            t.created_at ?? Date.now(), t.updated_at ?? Date.now(), t.completed_at ?? null
+          ]
+        )
+      }
+      await client.query(`DELETE FROM task_trash WHERE user_id = $1 AND id = $2`, [userId, id])
+    })
+  }
+
+  async purgeTrash(userId: string, id: string): Promise<void> {
+    await this.pool.query(`DELETE FROM task_trash WHERE user_id = $1 AND id = $2`, [userId, id])
+  }
+
+  // ---- ChouYu-compatible JSON Backup Export / Restore ----
+
+  async exportBackup(userId: string, settings: TaskUISettings): Promise<TaskBackup> {
+    const stripUser = (rows: Record<string, unknown>[]) => rows.map(({ user_id: _u, ...rest }) => {
+      const out: Record<string, string | number | null> = {}
+      for (const [k, v] of Object.entries(rest)) {
+        if (v === null || v === undefined) out[k] = null
+        else if (k.endsWith('_at') || k === 'is_favorite' || k === 'recurrence_index' || k === 'task_count') out[k] = Number(v)
+        else out[k] = String(v)
+      }
+      return out
+    })
+
+    const [groups, projects, fields, views, tasks, trash] = await Promise.all([
+      this.pool.query(`SELECT * FROM task_groups WHERE user_id = $1`, [userId]),
+      this.pool.query(`SELECT * FROM task_projects WHERE user_id = $1`, [userId]),
+      this.pool.query(`SELECT * FROM task_fields WHERE user_id = $1`, [userId]),
+      this.pool.query(`SELECT * FROM task_views WHERE user_id = $1`, [userId]),
+      this.pool.query(`SELECT * FROM tasks WHERE user_id = $1`, [userId]),
+      this.pool.query(`SELECT * FROM task_trash WHERE user_id = $1`, [userId])
+    ])
+
+    return {
+      format: 'chouyu-tasks',
+      version: 1,
+      schemaVersion: SCHEMA_VERSION,
+      createdAt: Date.now(),
+      settings,
+      tables: {
+        task_groups: stripUser(groups.rows),
+        task_projects: stripUser(projects.rows),
+        task_fields: stripUser(fields.rows),
+        task_views: stripUser(views.rows),
+        tasks: stripUser(tasks.rows),
+        task_trash: stripUser(trash.rows)
+      }
+    }
+  }
+
+  async restoreBackup(userId: string, input: unknown): Promise<TaskUISettings> {
+    const backup = input as TaskBackup
+    if (!backup || backup.format !== 'chouyu-tasks' || backup.version !== 1 || !backup.tables) {
+      throw new Error('备份格式无效，仅支持 ChouYu / ChopChop 任务备份 JSON。')
+    }
+    if (backup.schemaVersion < 9 || backup.schemaVersion > SCHEMA_VERSION) {
+      throw new Error(`备份版本 (${backup.schemaVersion}) 不受支持。`)
+    }
+
+    const groups = backup.tables.task_groups ?? []
+    const projects = backup.tables.task_projects ?? []
+    const fields = backup.tables.task_fields ?? []
+    const views = backup.tables.task_views ?? []
+    const tasks = backup.tables.tasks ?? []
+    const trash = backup.tables.task_trash ?? []
+
+    await this.withTx(async client => {
+      const restoreNow = Date.now()
+      await client.query(`DELETE FROM persistent_reminders WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_trash WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM tasks WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_views WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_fields WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_projects WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_groups WHERE user_id = $1`, [userId])
+
+      for (const g of groups) {
+        await client.query(
+          `INSERT INTO task_groups (user_id, id, name, created_at) VALUES ($1, $2, $3, $4)`,
+          [userId, g.id, g.name, Number(g.created_at ?? Date.now())]
+        )
+      }
+      for (const p of projects) {
+        await client.query(
+          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [userId, p.id, p.name, p.group_id ?? null, Number(p.is_favorite ?? 0), p.archived_at != null ? Number(p.archived_at) : null, Number(p.created_at ?? Date.now())]
+        )
+      }
+      for (const f of fields) {
+        await client.query(
+          `INSERT INTO task_fields (user_id, id, name, options, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [userId, f.id, f.name, String(f.options ?? '[]'), Number(f.created_at ?? Date.now()), Number(f.updated_at ?? Date.now())]
+        )
+      }
+      for (const v of views) {
+        await client.query(
+          `INSERT INTO task_views (user_id, id, name, group_id, project_ids, priorities, due_range, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [userId, v.id, v.name, v.group_id ?? null, String(v.project_ids ?? '[]'), String(v.priorities ?? '[]'), String(v.due_range ?? 'any'), Number(v.created_at ?? Date.now()), Number(v.updated_at ?? Date.now())]
+        )
+      }
+      for (const t of tasks) {
+        let recurrence = String(t.recurrence ?? 'none')
+        let repeatRuleStr = t.repeat_rule != null ? String(t.repeat_rule) : null
+        let note = t.note != null ? String(t.note) : ''
+        if (backup.schemaVersion === 9 && String(t.id).startsWith('dida:') && t.status === 'open' && recurrence === 'none') {
+          const match = /原重复规则：([^\r\n]+)/.exec(note)
+          const parsed = match ? parseImportedRepeatRule(match[1]) : null
+          if (parsed) {
+            recurrence = 'custom'
+            repeatRuleStr = JSON.stringify(parsed)
+          }
+        }
+        const rawReminders = typeof t.reminders === 'string'
+          ? validateReminders(JSON.parse(t.reminders))
+          : (t.remind_at != null ? [{ at: Number(t.remind_at), firedAt: t.remind_fired_at != null ? Number(t.remind_fired_at) : null }] : [])
+        // Never storm historical past reminders when importing a backup; only future reminders remain armed.
+        const remindersArr = rawReminders.map(r => (r.firedAt == null && r.at <= restoreNow ? { ...r, firedAt: restoreNow } : r))
+        const rawChecklist = validateTaskChecklist(typeof t.checklist === 'string' ? JSON.parse(t.checklist) : [])
+        const checklistArr = rawChecklist.map(item => item.reminders?.length
+          ? { ...item, reminders: item.reminders.map(r => (r.firedAt == null && r.at <= restoreNow ? { ...r, firedAt: restoreNow } : r)) }
+          : item)
+        const nextRemindAt = t.status === 'open' ? nextUnfiredReminderAt(remindersArr, checklistArr) : null
+
+        const alreadyGenerated = t.recurrence_generated_at != null || Number(t.recurrence_generated) === 1
+        const effectiveGeneratedAt = alreadyGenerated
+          ? Number(t.recurrence_generated_at ?? t.completed_at ?? t.updated_at ?? restoreNow)
+          : (t.status === 'done' && recurrence !== 'none' ? Number(t.completed_at ?? t.updated_at ?? restoreNow) : null)
+
+        await client.query(
+          `INSERT INTO tasks (
+            user_id, id, title, note, project_id, priority, status,
+            start_at, due_at, remind_at, remind_fired_at, next_remind_at,
+            recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at, recurrence_generated_at,
+            reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12,
+            $13, $14, $15, $16, $17, $18,
+            $19, $20, $21, $22, $23, $24, $25
+          )`,
+          [
+            userId, t.id, t.title, note, t.project_id ?? null, t.priority ?? 'medium', t.status ?? 'open',
+            t.start_at != null ? Number(t.start_at) : null,
+            t.due_at != null ? Number(t.due_at) : null,
+            t.remind_at != null ? Number(t.remind_at) : null,
+            t.remind_fired_at != null ? Number(t.remind_fired_at) : null,
+            nextRemindAt,
+            recurrence, repeatRuleStr, t.recurrence_series_id ?? null, Number(t.recurrence_index ?? 1),
+            t.recurrence_anchor_at != null ? Number(t.recurrence_anchor_at) : null,
+            effectiveGeneratedAt,
+            JSON.stringify(remindersArr), JSON.stringify(checklistArr),
+            t.source != null ? String(t.source) : null,
+            String(t.custom_fields ?? '{}'),
+            Number(t.created_at ?? Date.now()),
+            Number(t.updated_at ?? Date.now()),
+            t.completed_at != null ? Number(t.completed_at) : null
+          ]
+        )
+      }
+      for (const tr of trash) {
+        await client.query(
+          `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [userId, tr.id, tr.kind, tr.name, Number(tr.deleted_at ?? Date.now()), Number(tr.task_count ?? 0), String(tr.payload ?? '{}')]
+        )
+      }
+    })
+
+    return backup.settings
+  }
+}

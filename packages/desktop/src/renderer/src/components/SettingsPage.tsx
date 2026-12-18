@@ -1,0 +1,398 @@
+import { useState } from 'react'
+import type { AuthUser } from '@chopchop/shared'
+import type { DesktopConfig, PaletteMode } from '../../../preload/index.d'
+import ChopChopLogo from './ChopChopLogo'
+import { chopchopClient } from '../api/client'
+
+type SettingsTab = 'appearance' | 'reminders' | 'desktop' | 'data' | 'account' | 'about'
+
+interface Props {
+  config: DesktopConfig
+  user: AuthUser
+  wsConnected: boolean
+  onUpdateConfig(patch: Partial<DesktopConfig>): Promise<void>
+  onReconnectWs(): void
+  onLogout(): Promise<void>
+  onBack(): void
+}
+
+const TABS: { id: SettingsTab; label: string; desc: string }[] = [
+  { id: 'appearance', label: '外观与显示', desc: '深浅色主题与强调色板' },
+  { id: 'reminders', label: '持续提醒', desc: '系统通知、托盘闪烁与默认延后' },
+  { id: 'desktop', label: '桌面端行为', desc: '关闭窗口、开机自启与快捷键' },
+  { id: 'data', label: '数据与备份', desc: '导出与导入 ChouYu / ChopChop 备份' },
+  { id: 'account', label: '账号与同步', desc: 'Authentik 账号与云端实时连接' },
+  { id: 'about', label: '关于 ChopChop', desc: '版本与品牌标识' }
+]
+
+const PALETTES: { id: PaletteMode; label: string; swatch: string }[] = [
+  { id: 'default', label: '默认蓝', swatch: '#0a74da' },
+  { id: 'blue', label: '钴蓝', swatch: '#2563eb' },
+  { id: 'green', label: '翠绿', swatch: '#15803d' },
+  { id: 'orange', label: '暖橙', swatch: '#c2410c' },
+  { id: 'pink', label: '樱粉', swatch: '#d6336c' }
+]
+
+export default function SettingsPage({
+  config,
+  user,
+  wsConnected,
+  onUpdateConfig,
+  onReconnectWs,
+  onLogout,
+  onBack
+}: Props) {
+  const [tab, setTab] = useState<SettingsTab>('appearance')
+  const [backupNotice, setBackupNotice] = useState('')
+  const [backupError, setBackupError] = useState('')
+  const [backupBusy, setBackupBusy] = useState(false)
+
+  const displayName = user.name || user.preferredUsername || user.email || user.id
+  const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U'
+
+  const handleExportBackup = async () => {
+    setBackupBusy(true)
+    setBackupNotice('')
+    setBackupError('')
+    try {
+      const ok = await window.electronAPI.tasks.exportBackup({
+        preferences: localStorage.getItem('chopchop:task-view-preferences:v1') || '{}',
+        layoutOrder: localStorage.getItem('chopchop:task-layout-order:v1') || '{}',
+        selection: localStorage.getItem('chopchop:task-selection:v1') || 'today'
+      })
+      if (ok) setBackupNotice('备份已导出为 JSON 文件。')
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : '导出备份失败。')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleImportBackup = async () => {
+    setBackupBusy(true)
+    setBackupNotice('')
+    setBackupError('')
+    try {
+      const preview = await window.electronAPI.tasks.selectBackup()
+      if (!preview) return
+      const currentSettings = {
+        preferences: localStorage.getItem('chopchop:task-view-preferences:v1') || '{}',
+        layoutOrder: localStorage.getItem('chopchop:task-layout-order:v1') || '{}',
+        selection: localStorage.getItem('chopchop:task-selection:v1') || 'today'
+      }
+      await window.electronAPI.tasks.restoreBackup(preview.token, currentSettings)
+      setBackupNotice(`已成功恢复 ${preview.taskCount} 条任务、${preview.projectCount} 个清单。`)
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : '导入备份失败。')
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  return (
+    <div className="cc-settings-page">
+      <aside className="cc-settings-nav" aria-label="设置分类">
+        <div className="cc-settings-nav-head">
+          <button type="button" className="cc-back-btn" onClick={onBack}>
+            ← 返回任务
+          </button>
+          <h2>设置</h2>
+        </div>
+
+        <ul className="cc-settings-nav-list" role="list">
+          {TABS.map(item => (
+            <li key={item.id}>
+              <button
+                type="button"
+                className="cc-settings-nav-item"
+                aria-current={tab === item.id ? 'page' : undefined}
+                onClick={() => setTab(item.id)}
+              >
+                <span className="cc-settings-nav-title">{item.label}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </aside>
+
+      <section className="cc-settings-content" aria-label="设置详情">
+        <div className="cc-settings-inner">
+          {tab === 'appearance' && (
+            <>
+              <header className="cc-settings-page-head">
+                <h1>外观与显示</h1>
+                <p>调整 ChopChop 的明暗主题与界面强调色，品牌图标始终保留 ChopChop 标志红。</p>
+              </header>
+
+              <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">主题模式</div>
+                    <div className="cc-setting-desc">可跟随操作系统自动切换，或固定为浅色 / 深色。</div>
+                  </div>
+                  <div className="cc-theme-segment">
+                    {([
+                      { id: 'system', label: '跟随系统' },
+                      { id: 'light', label: '浅色' },
+                      { id: 'dark', label: '深色' }
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`cc-theme-opt ${config.theme === opt.id ? 'active' : ''}`}
+                        onClick={() => void onUpdateConfig({ theme: opt.id })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">界面强调色</div>
+                    <div className="cc-setting-desc">用于选中态、主按钮与交互高亮，与 ChouYu 色板保持一致。</div>
+                  </div>
+                  <div className="cc-palette-list">
+                    {PALETTES.map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`cc-palette-chip ${config.palette === p.id ? 'active' : ''}`}
+                        onClick={() => void onUpdateConfig({ palette: p.id })}
+                      >
+                        <span className="cc-palette-swatch" style={{ background: p.swatch }} />
+                        <span>{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'reminders' && (
+            <>
+              <header className="cc-settings-page-head">
+                <h1>持续提醒</h1>
+                <p>到期未处理的任务会由云端统一调度持续提醒，在任意一端处理后全端同步停止。</p>
+              </header>
+
+              <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">推送到系统通知中心</div>
+                    <div className="cc-setting-desc">默认关闭（仅使用应用内持续提醒条与托盘闪烁）；开启后会在 Windows / macOS 通知中心弹出系统通知。</div>
+                  </div>
+                  <label className="cc-switch">
+                    <input
+                      type="checkbox"
+                      checked={config.notificationsEnabled}
+                      onChange={e => void onUpdateConfig({ notificationsEnabled: e.target.checked })}
+                    />
+                    <span className="cc-switch-track" />
+                  </label>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">托盘图标持续闪烁</div>
+                    <div className="cc-setting-desc">存在待处理持续提醒时，系统托盘图标将在红/琥珀色之间持续闪烁。</div>
+                  </div>
+                  <label className="cc-switch">
+                    <input
+                      type="checkbox"
+                      checked={config.trayFlashEnabled}
+                      onChange={e => void onUpdateConfig({ trayFlashEnabled: e.target.checked })}
+                    />
+                    <span className="cc-switch-track" />
+                  </label>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">快捷延后默认时长</div>
+                    <div className="cc-setting-desc">提醒条上快捷延后按钮的默认时长。</div>
+                  </div>
+                  <select
+                    className="cc-setting-select"
+                    value={config.defaultSnoozeMinutes}
+                    onChange={e => void onUpdateConfig({ defaultSnoozeMinutes: Number(e.target.value) })}
+                  >
+                    <option value={5}>5 分钟</option>
+                    <option value={15}>15 分钟</option>
+                    <option value={30}>30 分钟</option>
+                    <option value={60}>1 小时</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">多端推送通道（iOS / Android）</div>
+                    <div className="cc-setting-desc">云端已就绪 Expo Push（iOS Time-Sensitive 时效性通知 + Android 高优先级通知），接入移动端后自动同步设备令牌。</div>
+                  </div>
+                  <span className="cc-badge">服务端已就绪</span>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'desktop' && (
+            <>
+              <header className="cc-settings-page-head">
+                <h1>桌面端行为</h1>
+                <p>配置窗口关闭、常驻托盘、开机自启与全局唤起快捷键。</p>
+              </header>
+
+              <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">关闭窗口时最小化到托盘</div>
+                    <div className="cc-setting-desc">推荐开启，关闭主窗口后保持后台长连接与托盘闪烁提醒，可通过托盘菜单彻底退出。</div>
+                  </div>
+                  <label className="cc-switch">
+                    <input
+                      type="checkbox"
+                      checked={config.closeToTray}
+                      onChange={e => void onUpdateConfig({ closeToTray: e.target.checked })}
+                    />
+                    <span className="cc-switch-track" />
+                  </label>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">开机自动启动</div>
+                    <div className="cc-setting-desc">安装打包版后生效，开机自动在后台启动 ChopChop。</div>
+                  </div>
+                  <label className="cc-switch">
+                    <input
+                      type="checkbox"
+                      checked={config.launchAtLogin}
+                      onChange={e => void onUpdateConfig({ launchAtLogin: e.target.checked })}
+                    />
+                    <span className="cc-switch-track" />
+                  </label>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">全局唤起快捷键</div>
+                    <div className="cc-setting-desc">在任意应用中一键显示或隐藏 ChopChop 窗口。</div>
+                  </div>
+                  <kbd className="cc-kbd">Alt + C</kbd>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">快速新建任务</div>
+                    <div className="cc-setting-desc">全局或窗口内随时一键唤起并打开「新建任务」弹窗。</div>
+                  </div>
+                  <kbd className="cc-kbd">Alt + N</kbd>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">关闭 / 隐藏当前窗口</div>
+                    <div className="cc-setting-desc">快速隐藏到系统托盘（或关闭窗口）。</div>
+                  </div>
+                  <kbd className="cc-kbd">Ctrl + W</kbd>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'data' && (
+            <>
+              <header className="cc-settings-page-head">
+                <h1>数据与备份</h1>
+                <p>全部任务实时保存在云端 PostgreSQL，同时完全兼容 ChouYu 任务 JSON 备份的导入与导出。</p>
+              </header>
+
+              <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">导出 JSON 备份</div>
+                    <div className="cc-setting-desc">将所有任务、清单、分组、自定义视图、自定义字段与回收站导出到本地文件。</div>
+                  </div>
+                  <button type="button" className="cc-top-btn" disabled={backupBusy} onClick={() => void handleExportBackup()}>
+                    导出备份
+                  </button>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">导入 / 恢复备份（兼容 ChouYu）</div>
+                    <div className="cc-setting-desc">支持直接导入 ChouYu 导出的任务备份 JSON，自动升级兼容旧版本重复规则。</div>
+                  </div>
+                  <button type="button" className="cc-top-btn" disabled={backupBusy} onClick={() => void handleImportBackup()}>
+                    选择文件恢复
+                  </button>
+                </div>
+              </div>
+
+              {backupNotice && <div className="cc-setting-notice">{backupNotice}</div>}
+              {backupError && <div className="cc-login-error">{backupError}</div>}
+            </>
+          )}
+
+          {tab === 'account' && (
+            <>
+              <header className="cc-settings-page-head">
+                <h1>账号与同步</h1>
+                <p>管理 Authentik 统一身份登录与云端 WebSocket 实时同步连接。</p>
+              </header>
+
+              <div className="cc-setting-card">
+                <div className="cc-setting-row">
+                  <div className="cc-account-profile">
+                    <span className="cc-user-avatar large">{avatarLetter}</span>
+                    <div>
+                      <div className="cc-setting-title">{displayName}</div>
+                      <div className="cc-setting-desc">{user.email || `ID: ${user.id}`}</div>
+                    </div>
+                  </div>
+                  <button type="button" className="cc-logout-btn" onClick={() => void onLogout()}>
+                    退出登录
+                  </button>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">服务端地址</div>
+                    <div className="cc-setting-desc">{chopchopClient.getServerUrl()}</div>
+                  </div>
+                  <div className="cc-sync-status">
+                    <span className={`cc-ws-dot ${wsConnected ? 'online' : 'offline'}`} />
+                    <span>{wsConnected ? '实时同步已连接' : '正在重连…'}</span>
+                    <button type="button" className="cc-top-btn" onClick={onReconnectWs}>
+                      重连
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'about' && (
+            <>
+              <header className="cc-settings-page-head">
+                <h1>关于 ChopChop</h1>
+                <p>一个接一个，麻溜搞定。</p>
+              </header>
+
+              <div className="cc-setting-card cc-about-card">
+                <ChopChopLogo size={72} />
+                <div className="cc-about-name">ChopChop</div>
+                <div className="cc-setting-desc">版本 0.1.0 · 点击上方图标可放大预览</div>
+                <div className="cc-setting-desc">跨端个人待办与持续提醒助手（Desktop · iOS · Android · Web）</div>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

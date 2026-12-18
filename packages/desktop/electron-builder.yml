@@ -1,0 +1,26 @@
+appId: com.chewy.chopchop
+productName: ChopChop
+directories:
+  buildResources: resources
+  output: dist
+files:
+  - out/**/*
+extraResources:
+  - from: resources
+    to: .
+protocols:
+  - name: ChopChop
+    schemes:
+      - chopchop
+win:
+  icon: resources/icon.ico
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  icon: resources/icon.png
+  target:
+    - dmg
+  category: public.app-category.productivity

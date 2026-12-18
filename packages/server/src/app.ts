@@ -1,0 +1,440 @@
+import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify'
+import cookie from '@fastify/cookie'
+import cors from '@fastify/cors'
+import websocket from '@fastify/websocket'
+import type { Pool } from 'pg'
+import type Redis from 'ioredis'
+import type {
+  AuthUser,
+  DashboardRange,
+  PersistentReminderActionInput,
+  PushDeviceRegistration,
+  TaskCreateInput,
+  TaskListOptions,
+  TaskSelectFieldInput,
+  TaskSelectFieldUpdateInput,
+  TaskUISettings,
+  TaskUpdateInput,
+  TaskViewInput
+} from '@chopchop/shared'
+import type { ServerConfig } from './config.js'
+import { PostgresTaskStore } from './db/task-store.js'
+import { PostgresReminderStore } from './db/reminder-store.js'
+import { AuthService } from './auth/oidc.js'
+import { RealtimeHub } from './realtime/hub.js'
+import { ExpoPushDispatcher, type PushDispatcher } from './push/expo.js'
+import { startServerScheduler, type SchedulerHandle } from './scheduler.js'
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    authUser?: AuthUser
+  }
+}
+
+export interface ChopChopAppContext {
+  app: FastifyInstance
+  taskStore: PostgresTaskStore
+  reminderStore: PostgresReminderStore
+  auth: AuthService
+  hub: RealtimeHub
+  scheduler: SchedulerHandle | null
+}
+
+export async function createChopChopApp(options: {
+  config: ServerConfig
+  pool: Pool
+  redis?: Redis | null
+  push?: PushDispatcher
+  enableScheduler?: boolean
+}): Promise<ChopChopAppContext> {
+  const { config, pool } = options
+  const app = Fastify({ logger: true, bodyLimit: 12 * 1024 * 1024 })
+
+  await app.register(cookie)
+  await app.register(cors, {
+    origin: true,
+    credentials: true
+  })
+  await app.register(websocket)
+
+  const taskStore = new PostgresTaskStore(pool)
+  const reminderStore = new PostgresReminderStore(pool, config.defaultReminderIntervalMinutes)
+  const auth = new AuthService(config, pool)
+  const hub = new RealtimeHub()
+  const push = options.push ?? new ExpoPushDispatcher(config.expoPushAccessToken)
+
+  const broadcastTasksChanged = (userId: string) => {
+    hub.broadcast(userId, { type: 'tasks:changed', revisionAt: Date.now() })
+  }
+
+  const broadcastRemindersChanged = async (userId: string) => {
+    const [reminders, activeCount] = await Promise.all([
+      reminderStore.listActive(userId),
+      reminderStore.listPendingAlertCount(userId)
+    ])
+    hub.broadcast(userId, { type: 'reminders:changed', activeCount, reminders })
+  }
+
+  const requireAuth = async (req: FastifyRequest, reply: FastifyReply) => {
+    const user = await auth.authenticateRequest(req)
+    if (!user) {
+      reply.code(401).send({ error: '未登录或登录已过期。' })
+      return
+    }
+    req.authUser = user
+  }
+
+  app.setErrorHandler((err, _req, reply) => {
+    const status = (err as { statusCode?: number }).statusCode ?? 400
+    const message = err instanceof Error ? err.message : String(err)
+    reply.code(status >= 400 && status < 600 ? status : 400).send({ error: message })
+  })
+
+  // ---- Health ----
+  app.get('/healthz', async () => ({ ok: true, service: 'chopchop-server' }))
+
+  // ---- Auth (Authentik OIDC + Device Token Exchange) ----
+  app.get('/auth/me', async req => {
+    const user = await auth.authenticateRequest(req)
+    return {
+      authenticated: Boolean(user),
+      user,
+      oidcConfigured: auth.isOidcConfigured(),
+      devAuthBypass: config.devAuthBypass
+    }
+  })
+
+  app.get('/auth/login', async (req, reply) => {
+    const q = req.query as { client?: string; redirect?: string; desktop_port?: string }
+    const clientType = q.client === 'desktop' || q.client === 'mobile' ? q.client : 'web'
+    const desktopPort = q.desktop_port ? Number(q.desktop_port) : undefined
+    const authUrl = await auth.createAuthorizationUrl(clientType, q.redirect, desktopPort)
+    return reply.redirect(authUrl)
+  })
+
+  app.get('/auth/callback', async (req, reply) => {
+    const fullUrl = new URL(req.url, config.appOrigin)
+    const { user, clientType, redirectTo, desktopPort } = await auth.handleCallback(fullUrl)
+    if (clientType === 'desktop' || clientType === 'mobile') {
+      const code = await auth.createExchangeCode(user)
+      if (clientType === 'desktop' && desktopPort) {
+        return reply.redirect(`http://127.0.0.1:${desktopPort}/callback?code=${encodeURIComponent(code)}`)
+      }
+      const deepLink = `chopchop://auth/callback?code=${encodeURIComponent(code)}`
+      reply.type('text/html; charset=utf-8').send(`<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>ChopChop 登录成功</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111318;color:#f3f4f6}.card{background:#1b1f27;padding:32px;border-radius:16px;text-align:center;max-width:420px;box-shadow:0 12px 32px rgba(0,0,0,.35)}a{display:inline-block;margin-top:16px;padding:10px 20px;border-radius:10px;background:#ef4444;color:#fff;text-decoration:none;font-weight:600}code{display:block;margin-top:12px;padding:8px;background:#0f1115;border-radius:8px;word-break:break-all;font-size:12px;color:#9ca3af}</style>
+</head>
+<body><div class="card">
+<h2>登录成功</h2>
+<p>正在唤起 ChopChop 客户端…</p>
+<a href="${deepLink}">打开 ChopChop</a>
+<p style="font-size:12px;color:#9ca3af;margin-top:18px">如果浏览器没有自动跳转，可复制下方一次性登录码粘贴到客户端：</p>
+<code>${code}</code>
+</div>
+<script>window.location.href=${JSON.stringify(deepLink)};</script>
+</body></html>`)
+      return
+    }
+
+    const cookieVal = auth.signSessionCookie(user)
+    reply.setCookie(auth.cookieName, cookieVal, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: config.appOrigin.startsWith('https://'),
+      path: '/',
+      maxAge: 30 * 24 * 60 * 60
+    })
+    return reply.redirect(redirectTo || '/')
+  })
+
+  app.post('/auth/exchange', async req => {
+    const body = req.body as { code?: string; deviceName?: string }
+    if (!body?.code) throw new Error('缺少登录码。')
+    return auth.exchangeCodeForDeviceToken(body.code, body.deviceName)
+  })
+
+  app.post('/auth/logout', async (req, reply) => {
+    const authHeader = req.headers.authorization
+    if (authHeader?.startsWith('Bearer ')) {
+      await auth.revokeDeviceToken(authHeader.slice(7).trim())
+    }
+    reply.clearCookie(auth.cookieName, { path: '/' })
+    return { ok: true }
+  })
+
+  // ---- WebSocket ----
+  app.get('/ws', { websocket: true }, async (socket, req) => {
+    const user = await auth.authenticateRequest(req)
+    if (!user) {
+      socket.close(4401, 'Unauthorized')
+      return
+    }
+    const remove = hub.add(user.id, socket)
+    const activeReminderCount = await reminderStore.listPendingAlertCount(user.id)
+    socket.send(JSON.stringify({ type: 'connected', userId: user.id, activeReminderCount }))
+    socket.on('close', remove)
+    socket.on('error', remove)
+  })
+
+  // ---- Tasks API ----
+  app.post('/api/tasks/list', { preHandler: requireAuth }, async req => {
+    return taskStore.list(req.authUser!.id, (req.body as TaskListOptions) ?? {})
+  })
+
+  app.get('/api/tasks/today-count', { preHandler: requireAuth }, async req => {
+    return { count: await taskStore.todayCount(req.authUser!.id) }
+  })
+
+  app.get('/api/tasks/statistics', { preHandler: requireAuth }, async req => {
+    const q = req.query as { range?: string }
+    const range: DashboardRange = Number(q.range) === 30 ? 30 : 7
+    return taskStore.statistics(req.authUser!.id, range)
+  })
+
+  app.get('/api/tasks/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    return taskStore.get(req.authUser!.id, id)
+  })
+
+  app.post('/api/tasks', { preHandler: requireAuth }, async req => {
+    const task = await taskStore.create(req.authUser!.id, req.body as TaskCreateInput)
+    broadcastTasksChanged(req.authUser!.id)
+    return task
+  })
+
+  app.patch('/api/tasks/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const task = await taskStore.update(req.authUser!.id, id, req.body as TaskUpdateInput)
+    broadcastTasksChanged(req.authUser!.id)
+    return task
+  })
+
+  app.post('/api/tasks/:id/checklist/:itemId', { preHandler: requireAuth }, async req => {
+    const { id, itemId } = req.params as { id: string; itemId: string }
+    const { done } = (req.body as { done: boolean }) ?? {}
+    const task = await taskStore.setChecklistItemDone(req.authUser!.id, id, itemId, Boolean(done))
+    if (done) {
+      const resolved = await reminderStore.resolveForChecklistItem(req.authUser!.id, id, itemId)
+      if (resolved) await broadcastRemindersChanged(req.authUser!.id)
+    }
+    broadcastTasksChanged(req.authUser!.id)
+    return task
+  })
+
+  app.post('/api/tasks/:id/complete', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const result = await taskStore.complete(req.authUser!.id, id)
+    const resolved = await reminderStore.resolveForTask(req.authUser!.id, id, 'done')
+    if (resolved) await broadcastRemindersChanged(req.authUser!.id)
+    broadcastTasksChanged(req.authUser!.id)
+    return result
+  })
+
+  app.post('/api/tasks/:id/reopen', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const task = await taskStore.reopen(req.authUser!.id, id)
+    broadcastTasksChanged(req.authUser!.id)
+    return task
+  })
+
+  app.delete('/api/tasks/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.remove(req.authUser!.id, id)
+    const resolved = await reminderStore.resolveForTask(req.authUser!.id, id, 'obsolete')
+    if (resolved) await broadcastRemindersChanged(req.authUser!.id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { ok: true }
+  })
+
+  app.post('/api/tasks/overdue/complete', { preHandler: requireAuth }, async req => {
+    const { seriesId, ids } = req.body as { seriesId: string; ids: string[] }
+    const count = await taskStore.completeOverdue(req.authUser!.id, seriesId, ids)
+    for (const id of ids) await reminderStore.resolveForTask(req.authUser!.id, id, 'done')
+    await broadcastRemindersChanged(req.authUser!.id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { count }
+  })
+
+  app.post('/api/tasks/overdue/delete', { preHandler: requireAuth }, async req => {
+    const { seriesId, ids } = req.body as { seriesId: string; ids: string[] }
+    const count = await taskStore.deleteOverdue(req.authUser!.id, seriesId, ids)
+    for (const id of ids) await reminderStore.resolveForTask(req.authUser!.id, id, 'obsolete')
+    await broadcastRemindersChanged(req.authUser!.id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { count }
+  })
+
+  // ---- Projects ----
+  app.get('/api/projects', { preHandler: requireAuth }, async req => taskStore.projects(req.authUser!.id))
+  app.post('/api/projects', { preHandler: requireAuth }, async req => {
+    const { name, groupId } = req.body as { name: string; groupId?: string | null }
+    const p = await taskStore.createProject(req.authUser!.id, name, groupId)
+    broadcastTasksChanged(req.authUser!.id)
+    return p
+  })
+  app.patch('/api/projects/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const body = req.body as { name?: string; groupId?: string | null; isFavorite?: boolean; archived?: boolean }
+    let project = null
+    if (body.name !== undefined) project = await taskStore.renameProject(req.authUser!.id, id, body.name)
+    if (body.groupId !== undefined) project = await taskStore.moveProject(req.authUser!.id, id, body.groupId)
+    if (body.isFavorite !== undefined) project = await taskStore.favoriteProject(req.authUser!.id, id, body.isFavorite)
+    if (body.archived !== undefined) project = await taskStore.archiveProject(req.authUser!.id, id, body.archived)
+    broadcastTasksChanged(req.authUser!.id)
+    return project
+  })
+  app.delete('/api/projects/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.deleteProject(req.authUser!.id, id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { ok: true }
+  })
+
+  // ---- Groups ----
+  app.get('/api/groups', { preHandler: requireAuth }, async req => taskStore.groups(req.authUser!.id))
+  app.post('/api/groups', { preHandler: requireAuth }, async req => {
+    const { name } = req.body as { name: string }
+    const g = await taskStore.createGroup(req.authUser!.id, name)
+    broadcastTasksChanged(req.authUser!.id)
+    return g
+  })
+  app.patch('/api/groups/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const { name } = req.body as { name: string }
+    const g = await taskStore.renameGroup(req.authUser!.id, id, name)
+    broadcastTasksChanged(req.authUser!.id)
+    return g
+  })
+  app.delete('/api/groups/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.deleteGroup(req.authUser!.id, id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { ok: true }
+  })
+
+  // ---- Views ----
+  app.get('/api/views', { preHandler: requireAuth }, async req => taskStore.views(req.authUser!.id))
+  app.post('/api/views', { preHandler: requireAuth }, async req => {
+    const v = await taskStore.createView(req.authUser!.id, req.body as TaskViewInput)
+    broadcastTasksChanged(req.authUser!.id)
+    return v
+  })
+  app.patch('/api/views/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const v = await taskStore.updateView(req.authUser!.id, id, req.body as Partial<TaskViewInput>)
+    broadcastTasksChanged(req.authUser!.id)
+    return v
+  })
+  app.delete('/api/views/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.deleteView(req.authUser!.id, id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { ok: true }
+  })
+
+  // ---- Custom Fields ----
+  app.get('/api/fields', { preHandler: requireAuth }, async req => taskStore.fields(req.authUser!.id))
+  app.post('/api/fields', { preHandler: requireAuth }, async req => {
+    const f = await taskStore.createField(req.authUser!.id, req.body as TaskSelectFieldInput)
+    broadcastTasksChanged(req.authUser!.id)
+    return f
+  })
+  app.patch('/api/fields/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const f = await taskStore.updateField(req.authUser!.id, id, req.body as TaskSelectFieldUpdateInput)
+    broadcastTasksChanged(req.authUser!.id)
+    return f
+  })
+  app.delete('/api/fields/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.deleteField(req.authUser!.id, id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { ok: true }
+  })
+
+  // ---- Trash ----
+  app.get('/api/trash', { preHandler: requireAuth }, async req => taskStore.trash(req.authUser!.id))
+  app.post('/api/trash/:id/restore', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.restoreTrash(req.authUser!.id, id)
+    broadcastTasksChanged(req.authUser!.id)
+    return { ok: true }
+  })
+  app.delete('/api/trash/:id', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    await taskStore.purgeTrash(req.authUser!.id, id)
+    return { ok: true }
+  })
+
+  // ---- Backup (ChouYu compatible) ----
+  app.post('/api/backup/export', { preHandler: requireAuth }, async req => {
+    const settings = (req.body as TaskUISettings) ?? { preferences: '{}', layoutOrder: '{}', selection: 'today' }
+    return taskStore.exportBackup(req.authUser!.id, settings)
+  })
+  app.post('/api/backup/restore', { preHandler: requireAuth }, async req => {
+    const settings = await taskStore.restoreBackup(req.authUser!.id, req.body)
+    broadcastTasksChanged(req.authUser!.id)
+    return { settings }
+  })
+
+  // ---- Persistent Reminders ----
+  app.get('/api/reminders', { preHandler: requireAuth }, async req => {
+    const [reminders, activeCount] = await Promise.all([
+      reminderStore.listActive(req.authUser!.id),
+      reminderStore.listPendingAlertCount(req.authUser!.id)
+    ])
+    return { reminders, activeCount }
+  })
+
+  app.post('/api/reminders/ack-all', { preHandler: requireAuth }, async req => {
+    const count = await reminderStore.ackAll(req.authUser!.id)
+    await broadcastRemindersChanged(req.authUser!.id)
+    return { count }
+  })
+
+  app.post('/api/reminders/:id/act', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const input = req.body as PersistentReminderActionInput
+    const updated = await reminderStore.act(req.authUser!.id, id, input)
+    if (input.action === 'done') {
+      try {
+        if (updated.checklistItemId) {
+          await taskStore.setChecklistItemDone(req.authUser!.id, updated.taskId, updated.checklistItemId, true)
+        } else {
+          await taskStore.complete(req.authUser!.id, updated.taskId)
+        }
+        broadcastTasksChanged(req.authUser!.id)
+      } catch {
+        // Task may have been already completed or removed
+      }
+    }
+    await broadcastRemindersChanged(req.authUser!.id)
+    return updated
+  })
+
+  // ---- Push Devices ----
+  app.post('/api/devices/register', { preHandler: requireAuth }, async req => {
+    await reminderStore.registerDevice(req.authUser!.id, req.body as PushDeviceRegistration)
+    return { ok: true }
+  })
+  app.post('/api/devices/unregister', { preHandler: requireAuth }, async req => {
+    const { token } = req.body as { token: string }
+    await reminderStore.unregisterDevice(req.authUser!.id, token)
+    return { ok: true }
+  })
+
+  const scheduler = options.enableScheduler !== false
+    ? startServerScheduler({
+      taskStore,
+      reminderStore,
+      hub,
+      push,
+      redis: options.redis,
+      redisPrefix: config.redisPrefix
+    })
+    : null
+
+  return { app, taskStore, reminderStore, auth, hub, scheduler }
+}

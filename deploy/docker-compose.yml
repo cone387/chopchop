@@ -1,0 +1,22 @@
+services:
+  chopchop-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: chopchop-server
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    ports:
+      - "${BIND_ADDRESS:-10.10.0.2}:${PUBLISH_PORT:-3410}:3410"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3410/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    networks:
+      - services-net
+
+networks:
+  services-net:
+    external: true

@@ -1,0 +1,23 @@
+{
+  "name": "chopchop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ChopChop - Multi-platform personal todo & persistent reminder app",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck -w @chopchop/shared && npm run typecheck -w @chopchop/server && npm run typecheck -w @chopchop/desktop",
+    "test": "vitest run",
+    "build": "npm run build -w @chopchop/shared && npm run build -w @chopchop/server && npm run build -w @chopchop/desktop",
+    "dev:server": "npm run dev -w @chopchop/server",
+    "dev:desktop": "npm run dev -w @chopchop/desktop"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
