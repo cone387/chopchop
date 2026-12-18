@@ -65,7 +65,10 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
     const rank = (key: string) => { const index = savedOrder.indexOf(key); return index < 0 ? Infinity : index }
     return rank(a.key) - rank(b.key)
   }).map(column => groupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', Date.now()) } : column)
-  const columns = previewOrder ? [...baseColumns].sort((a, b) => previewOrder.indexOf(a.key) - previewOrder.indexOf(b.key)) : baseColumns
+  const orderedColumns = previewOrder ? [...baseColumns].sort((a, b) => previewOrder.indexOf(a.key) - previewOrder.indexOf(b.key)) : baseColumns
+  const columns = groupMode === 'week' && orderedColumns.some(c => c.tasks.length > 0 || c.totalCount > 0)
+    ? orderedColumns.filter(c => c.tasks.length > 0 || c.totalCount > 0)
+    : orderedColumns
   // Animate layout changes without changing the board's grouping or sort order.
   useLayoutEffect(() => {
     const next = new Map<string, DOMRect>()
@@ -238,8 +241,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
             const target = columns[index + (event.key === 'ArrowRight' ? 1 : -1)]
             if (target) moveColumn(column.key, target.key, event.key === 'ArrowRight')
           }}><TaskIcon name="grip" /><span title={groupMode === 'custom' && column.key ? '双击修改分组名称' : undefined} onDoubleClick={event => { event.stopPropagation(); if (groupMode === 'custom' && column.key) onRenameGroup(column.key) }}>{column.label}</span><span className="tasks-count">{column.totalCount}</span></button>{!column.archived && column.canCreate !== false && <button type="button" className="tasks-column-add" aria-label={`在 ${column.label} 中新建任务`} title="新建任务" onClick={() => onCreate(column.patch, column.key)}><TaskIcon name="plus" /></button>}{renderGroupActions(column.key)}</h3>
-        {items.length === 0 && <p className="tasks-board-empty">{column.totalCount > 0 ? '本组历史尚未加载，请点击底部「加载更多」' : groupMode === 'due' ? '暂无此截止时间的任务' : '暂无任务，可拖动任务到这里'}</p>}
-        {items.length > 0 && column.totalCount > items.length && <p className="tasks-view-description">已加载 {items.length} / {column.totalCount}</p>}
+        {items.length === 0 && <p className="tasks-board-empty">{column.totalCount > 0 ? '正在加载更多历史任务…' : groupMode === 'due' ? '暂无此截止时间的任务' : '暂无任务，可拖动任务到这里'}</p>}
         <ul role="list" className="tasks-board-cards">
           {items.map(task => {
             return <li key={task.id} className="tasks-board-card" data-completed={task.status === 'done' || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}

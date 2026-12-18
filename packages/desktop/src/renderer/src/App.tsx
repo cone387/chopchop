@@ -250,13 +250,37 @@ export default function App() {
   }, [handleUpdateCloudSettings])
 
   const handleActReminder = async (id: string, revision: number, action: PersistentReminderAction, minutes?: number) => {
-    await chopchopClient.actOnReminder(id, { action, revision, minutes })
-    await loadReminders()
+    const prev = reminders
+    const now = Date.now()
+    const nextList = prev.flatMap(r => {
+      if (r.id !== id) return [r]
+      if (action === 'ack' || action === 'done') return []
+      if (action === 'snooze') return [{ ...r, status: 'snoozed' as const, nextNotifyAt: now + (minutes ?? config.defaultSnoozeMinutes) * 60_000, revision: r.revision + 1 }]
+      if (action === 'interval' && minutes) return [{ ...r, intervalMinutes: minutes, nextNotifyAt: now + minutes * 60_000, revision: r.revision + 1 }]
+      return [r]
+    })
+    setReminders(nextList)
+    window.chopchopDesktop?.setActiveReminderCount(nextList.filter(r => r.status === 'pending').length)
+    try {
+      await chopchopClient.actOnReminder(id, { action, revision, minutes })
+    } catch (err) {
+      setReminders(prev)
+      window.chopchopDesktop?.setActiveReminderCount(prev.filter(r => r.status === 'pending').length)
+      throw err
+    }
   }
 
   const handleAckAllReminders = async () => {
-    await chopchopClient.ackAllReminders()
-    await loadReminders()
+    const prev = reminders
+    setReminders([])
+    window.chopchopDesktop?.setActiveReminderCount(0)
+    try {
+      await chopchopClient.ackAllReminders()
+    } catch (err) {
+      setReminders(prev)
+      window.chopchopDesktop?.setActiveReminderCount(prev.filter(r => r.status === 'pending').length)
+      throw err
+    }
   }
 
   const pendingReminderCount = reminders.filter(r => r.status === 'pending').length

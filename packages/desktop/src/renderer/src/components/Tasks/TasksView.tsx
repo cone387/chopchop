@@ -309,11 +309,33 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     return () => document.removeEventListener('keydown', closeOnEscape)
   }, [active, draft, viewDraft, fieldsOpen, manageViewsOpen, busy, projectBusy])
   const { actionLock, actionPending, setActionPending, performAction, complete, reopen, remove } = useTaskCommands({
-    reload: () => reloadRef.current(), changeSeq, onError: setError, onNotice: setNotice, confirm
+    reload: (silent?: boolean) => reloadRef.current(silent), changeSeq, tasks, setTasks, doneTasks, setDoneTasks, onError: setError, onNotice: setNotice, confirm
   })
   const deleteOverdueSeries = async (seriesId: string, members: TaskRecord[]) => {
     if (!await confirm({ title: '删除逾期记录', message: `将这 ${members.length} 期逾期记录移入回收站？不会计入已完成统计，之后可从回收站恢复。`, confirmLabel: `删除全部 ${members.length} 期` })) return
-    void performAction(() => window.electronAPI.tasks.deleteOverdue(seriesId, members.map(task => task.id)))
+    const ids = new Set(members.map(task => task.id))
+    const prevTasks = tasks
+    setTasks(current => current.filter(t => !ids.has(t.id)))
+    setDetailSeries(null)
+    void window.electronAPI.tasks.deleteOverdue(seriesId, [...ids]).catch(reason => {
+      setTasks(prevTasks)
+      setError(`删除逾期记录失败：${String(reason)}`)
+    })
+  }
+  const completeOverdueSeries = (seriesId: string, members: TaskRecord[]) => {
+    const ids = new Set(members.map(task => task.id))
+    const prevTasks = tasks
+    const prevDone = doneTasks
+    const doneAt = Date.now()
+    const completed = members.map(t => ({ ...t, status: 'done' as const, completedAt: doneAt, updatedAt: doneAt }))
+    setTasks(current => current.filter(t => !ids.has(t.id)))
+    setDoneTasks(current => [...completed, ...current.filter(t => !ids.has(t.id))])
+    setDetailSeries(null)
+    void window.electronAPI.tasks.completeOverdue(seriesId, [...ids]).catch(reason => {
+      setTasks(prevTasks)
+      setDoneTasks(prevDone)
+      setError(`完成逾期记录失败：${String(reason)}`)
+    })
   }
   const archiveProject = (project: TaskProject) => {
     void performAction(async () => {
@@ -556,25 +578,46 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     if (favoritePending.current.has(project.id)) return
     favoritePending.current.add(project.id)
     setFavoriteSaving([...favoritePending.current])
+    const prev = projects
+    const nextFav = !project.isFavorite
+    setProjects(current => current.map(item => item.id === project.id ? { ...item, isFavorite: nextFav } : item))
     try {
-      const saved = await window.electronAPI.tasks.favoriteProject(project.id, !project.isFavorite)
+      const saved = await window.electronAPI.tasks.favoriteProject(project.id, nextFav)
       setProjects(current => current.map(item => item.id === saved.id ? saved : item))
-    } catch (reason) { setError(`喜欢状态保存失败：${String(reason)}`) }
-    finally { favoritePending.current.delete(project.id); setFavoriteSaving([...favoritePending.current]) }
+    } catch (reason) {
+      setProjects(prev)
+      setError(`喜欢状态保存失败：${String(reason)}`)
+    } finally { favoritePending.current.delete(project.id); setFavoriteSaving([...favoritePending.current]) }
   }
 
   const toggleExcludeFromUnplanned = async (project: TaskProject) => {
     if (!window.electronAPI.tasks.setProjectExcludeFromUnplanned) return
+    const prev = projects
+    const nextVal = !project.excludeFromUnplanned
+    setProjects(current => current.map(item => item.id === project.id ? { ...item, excludeFromUnplanned: nextVal } : item))
     try {
-      const saved = await window.electronAPI.tasks.setProjectExcludeFromUnplanned(project.id, !project.excludeFromUnplanned)
+      const saved = await window.electronAPI.tasks.setProjectExcludeFromUnplanned(project.id, nextVal)
       setProjects(current => current.map(item => item.id === saved.id ? saved : item))
-    } catch (reason) { setError(`清单设置保存失败：${String(reason)}`) }
+    } catch (reason) {
+      setProjects(prev)
+      setError(`清单设置保存失败：${String(reason)}`)
+    }
+  }
+
+  const projectStats = new Map<string, { open: number; overdue: number }>()
+  for (const task of tasks) {
+    const key = task.projectId ?? '__inbox__'
+    const stat = projectStats.get(key) ?? { open: 0, overdue: 0 }
+    stat.open += 1
+    if (isOverdue(task, now)) stat.overdue += 1
+    projectStats.set(key, stat)
   }
 
   const renderProject = (project: TaskProject, favorite = false) => {
     const id = `project:${project.id}` as Selection
     const projectScope = `sidebar:projects:${project.groupId ?? ""}`
     const projectIds = layoutOrder.sort(projectScope, projects.filter(item => !item.archivedAt && item.groupId === project.groupId).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), item => item.id).map(item => item.id)
+    const stats = projectStats.get(project.isDefault ? '__inbox__' : project.id) ?? projectStats.get(project.id) ?? { open: 0, overdue: 0 }
     return <li key={project.id} {...(favorite ? {} : layoutOrder.drop(projectScope, project.id, projectIds))} data-project-id={favorite ? undefined : project.id} data-favorite-project-id={favorite ? project.id : undefined} className={`tasks-nav-row${project.isDefault ? ' tasks-inbox-row' : ''}`} data-selected={selection === id || undefined}>
       {renaming?.id === project.id && renaming.favorite === favorite
         ? <form className="tasks-new-project-form" onSubmit={submitRename}>
@@ -585,7 +628,19 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           </form>
         : <>
 
-            <button type="button" className="tasks-project-select" {...(favorite ? {} : layoutOrder.handle(projectScope, project.id, projectIds))} aria-current={selection === id || undefined} onClick={() => setSelection(id)}><TaskIcon name={project.isDefault ? 'inbox' : 'task'} /><span className="tasks-nav-label">{project.name}</span>{project.excludeFromUnplanned && <span className="tasks-wishlist-tag" title="愿望清单：未排期任务不计入「待规划」">愿望</span>}</button>
+            <button type="button" className="tasks-project-select" {...(favorite ? {} : layoutOrder.handle(projectScope, project.id, projectIds))} aria-current={selection === id || undefined} onClick={() => setSelection(id)}>
+              <TaskIcon name={project.isDefault ? 'inbox' : 'task'} />
+              <span className="tasks-nav-label">{project.name}</span>
+              <span className="tasks-project-badges">
+                {project.excludeFromUnplanned && <span className="tasks-wishlist-tag" title="愿望清单：未排期任务不计入「待规划」">愿望</span>}
+                {stats.open > 0 && (
+                  <span className="tasks-count-wrap" title={stats.overdue > 0 ? `共 ${stats.open} 条待办，其中 ${stats.overdue} 条已超时` : `${stats.open} 条待办`}>
+                    <span className="tasks-count">{stats.open}</span>
+                    {stats.overdue > 0 && <span className="tasks-overdue-sup">{stats.overdue > 99 ? '99+' : stats.overdue}</span>}
+                  </span>
+                )}
+              </span>
+            </button>
             <details className="tasks-project-menu">
               <summary aria-label={`管理清单 ${project.name}`} title="管理清单"><TaskIcon name="more" /></summary>
               <div className="tasks-item-menu-popover">
@@ -660,27 +715,72 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const column = groupId === undefined ? undefined : groupTasks(listTasks, groupingProjects, fields, boardGroupMode, groupFieldId, now, customGroups, undefined, weekPeriod).find(item => item.key === groupId)
     const plan = column ? taskGroupMove(task, boardGroupMode, column, taskGroupKey(id) === groupId) : { patch }
     if (!plan) return
-    actionLock.current = true; setActionPending(true)
+
+    const prevTasks = tasks
+    const prevDone = doneTasks
+    const visibleIds = listTasks.map(item => item.id)
+
+    // Optimistically apply move & column order immediately
+    const nextStatus = plan.status ?? task.status
+    const nextCustomFields = plan.patch.customFields
+      ? Object.fromEntries(Object.entries({ ...task.customFields, ...plan.patch.customFields }).filter(([, v]) => typeof v === 'string' && v)) as Record<string, string>
+      : task.customFields
+    const optimistic: TaskRecord = {
+      ...task,
+      ...(plan.patch.priority !== undefined ? { priority: plan.patch.priority } : {}),
+      ...(plan.patch.projectId !== undefined ? { projectId: plan.patch.projectId } : {}),
+      ...(plan.patch.dueAt !== undefined ? { dueAt: plan.patch.dueAt } : {}),
+      ...(plan.patch.startAt !== undefined ? { startAt: plan.patch.startAt } : {}),
+      customFields: nextCustomFields,
+      status: nextStatus,
+      completedAt: nextStatus === 'done' ? (task.completedAt ?? Date.now()) : null,
+      updatedAt: Date.now()
+    }
+    const mutatesRecord = (plan.status && plan.status !== task.status) || Object.keys(plan.patch).length > 0
+    if (mutatesRecord) {
+      setTasks(current => [...current.filter(item => item.id !== id), ...(optimistic.status === 'open' ? [optimistic] : [])])
+      setDoneTasks(current => [...current.filter(item => item.id !== id), ...(optimistic.status === 'done' ? [optimistic] : [])])
+    }
+    preferences.update(selection, current => ({ ...current, sortMode: 'manual',
+      taskOrder: moveTaskInOrder(current.sortMode === 'manual' ? current.taskOrder : visibleIds, visibleIds, id, target, after),
+      customGroups: boardGroupMode === 'custom' && groupId !== undefined ? assignTaskToGroup(current.customGroups, id, groupId) : current.customGroups
+    }))
+
+    actionLock.current = true
     try {
       let saved = task
       if (plan.status && plan.status !== task.status) {
         saved = await window.electronAPI.tasks[plan.status === 'done' ? 'complete' : 'reopen'](id)
-      } else if (Object.keys(plan.patch).length) saved = await window.electronAPI.tasks.update(id, plan.patch)
-      if (saved !== task) {
+      } else if (Object.keys(plan.patch).length) {
+        saved = await window.electronAPI.tasks.update(id, plan.patch)
+      }
+      if (saved && saved !== task && 'id' in saved) {
         setTasks(current => [...current.filter(item => item.id !== id), ...(saved.status === 'open' ? [saved] : [])])
         setDoneTasks(current => [...current.filter(item => item.id !== id), ...(saved.status === 'done' ? [saved] : [])])
       }
-      const visibleIds = listTasks.map(item => item.id)
-      preferences.update(selection, current => ({ ...current, sortMode: 'manual',
-        taskOrder: moveTaskInOrder(current.sortMode === 'manual' ? current.taskOrder : visibleIds, visibleIds, id, target, after),
-        customGroups: boardGroupMode === 'custom' && groupId !== undefined ? assignTaskToGroup(current.customGroups, id, groupId) : current.customGroups
-      }))
-      if (saved !== task) reloadRef.current()
-    } finally { actionLock.current = false; setActionPending(false) }
+    } catch (reason) {
+      setTasks(prevTasks)
+      setDoneTasks(prevDone)
+      throw reason
+    } finally { actionLock.current = false }
   }
   const moveListTask = (id: string, target: string | null, after: boolean, groupId?: string) => {
     void persistTaskMove(id, {}, target, after, listGrouped ? groupId : undefined).catch(reason => setError(`移动失败：${String(reason)}`))
   }
+
+  const loadMoreRef = useRef<HTMLDivElement>(null)
+  const hasMoreDone = effectiveStatus !== 'open' && doneTasks.length < matchedDone
+  useEffect(() => {
+    const sentinel = loadMoreRef.current
+    if (!sentinel || !hasMoreDone || !active) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setDoneLimit(limit => limit + 50)
+      }
+    }, { rootMargin: '280px' })
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [hasMoreDone, active, setDoneLimit, doneTasks.length])
 
   const isBoardMode = selection !== 'done' && mode === 'board'
   const canCreateDisplayGroup = (mode === 'list' && !listGrouped) || boardGroupMode === 'custom'
@@ -698,9 +798,20 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       {!hideSidebarHeader && <header className="tasks-sidebar-title">{sidebarTitle ?? <span>任务</span>}<button ref={sidebarCollapsed ? undefined : sidebarToggleRef} type="button" className="tasks-sidebar-toggle" aria-label="收起任务侧栏" title="收起任务侧栏" aria-expanded="true" aria-controls="tasks-sidebar" onClick={toggleSidebar}><TaskIcon name="sidebar" /></button></header>}
       <div ref={viewNavRef} className="tasks-sidebar-view-nav" role="region" aria-label="视图选择" style={sidebarSplit.height === null ? undefined : { maxHeight: sidebarSplit.height }}>
         <ul role="list" className="tasks-smart-views">
-          {shownNavEntries.map(entry => <li key={entry.key}>
-            <button type="button" data-view-selection={entry.key} aria-current={navigationSelection === entry.key || selection === entry.key || undefined} onClick={() => setSelection(entry.key)}><TaskIcon name={entry.icon} /><span className="tasks-nav-label">{entry.label}</span><span className="tasks-count">{countFor(entry.key)}</span></button>
-          </li>)}
+          {shownNavEntries.map(entry => {
+            const count = countFor(entry.key)
+            return <li key={entry.key}>
+              <button type="button" data-view-selection={entry.key} aria-current={navigationSelection === entry.key || selection === entry.key || undefined} onClick={() => setSelection(entry.key)}>
+                <TaskIcon name={entry.icon} />
+                <span className="tasks-nav-label">{entry.label}</span>
+                {entry.key === 'overdue' && count > 0
+                  ? <span className="tasks-overdue-bubble" title={`${count} 条已超时`}>{count}</span>
+                  : entry.key === 'unplanned' && count > 0
+                  ? <span className="tasks-unplanned-badge" title={`${count} 条待规划`}>{count}</span>
+                  : <span className="tasks-count">{count}</span>}
+              </button>
+            </li>
+          })}
         </ul>
         <details className="tasks-tool-menu tasks-more-views">
           <summary aria-label="更多" title={hiddenViewSelected ? `${selectionTitle} · 更多` : '更多'} data-active={hiddenViewSelected || undefined}><TaskIcon name="more" /><span className="tasks-nav-label">{hiddenViewSelected ? selectionTitle : '更多'}</span><TaskIcon name="chevron" /></summary>
@@ -996,7 +1107,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         onEditView={view => { setManageViewsOpen(false); setViewDraft({ id: view.id, groupId: view.groupId ?? null, name: view.name, projectIds: [...view.projectIds], priorities: [...view.priorities], dueRange: view.dueRange }) }}
         onDeleteView={view => { void removeView(view) }}
       />}
-      {detailMembers && detailMembers.length >= 2 && <OverdueDetails onCompleteAll={() => void performAction(() => window.electronAPI.tasks.completeOverdue(detailSeries!, detailMembers.map(task => task.id)))} onDeleteAll={() => void deleteOverdueSeries(detailSeries!, detailMembers)} members={detailMembers} busy={actionPending} error={error} onClose={() => setDetailSeries(null)} onComplete={complete} onDelete={id => void remove(id)} onEdit={task => setDraft(draftFromTask(task))} />}
+      {detailMembers && detailMembers.length >= 2 && <OverdueDetails onCompleteAll={() => completeOverdueSeries(detailSeries!, detailMembers)} onDeleteAll={() => void deleteOverdueSeries(detailSeries!, detailMembers)} members={detailMembers} busy={actionPending} error={error} onClose={() => setDetailSeries(null)} onComplete={complete} onDelete={id => void remove(id)} onEdit={task => setDraft(draftFromTask(task))} />}
       {sourcePreview && <TaskSourceDialog source={sourcePreview} onClose={() => setSourcePreview(null)} onChat={onOpenChat} />}
 
       {(mode === 'board' || listGrouped) && boardGroupMode === 'week' && <p className="tasks-view-description">跨天任务单独展示；单日任务可拖到其他日期改期，跨天任务请编辑起止时间。</p>}
@@ -1013,7 +1124,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
             onEditField={editField} onMove={persistTaskMove} />
         : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
-      {effectiveStatus !== 'open' && doneTasks.length < matchedDone && <button className="tasks-load-more" type="button" disabled={loading} onClick={() => setDoneLimit(limit => limit + 50)}>加载更多（已加载 {doneTasks.length} / {matchedDone}）</button>}
+      {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
     {notice && <p role="status" className="tasks-toast">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></p>}
   </div></ChecklistDisplayContext.Provider>

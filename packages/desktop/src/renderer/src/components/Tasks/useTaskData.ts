@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import type { TaskRecord, TaskProject, TaskView, TaskSelectField, TaskGroup, TaskPriority, TaskDueRange } from '@chopchop/shared'
 import type { TaskViewPreferences } from './taskViewPreferences'
 import { LatestTaskRequest, TaskCalendar, type TaskSelection as Selection } from './taskData'
+
 interface TaskDataQuery extends Pick<TaskViewPreferences, 'groupMode' | 'groupFieldId' | 'customGroups'> {
   selection: Selection
   setSelection: Dispatch<SetStateAction<Selection>>
@@ -12,6 +13,7 @@ interface TaskDataQuery extends Pick<TaskViewPreferences, 'groupMode' | 'groupFi
   temporaryDue: TaskDueRange
   onError(message: string): void
 }
+
 export function useTaskData({ selection, setSelection, query, groupMode, groupFieldId, customGroups,
   effectiveStatus, temporaryPriorities, temporaryProjects, temporaryDue, onError }: TaskDataQuery, active: boolean) {
   const [tasks, setTasks] = useState<TaskRecord[]>([])
@@ -21,6 +23,7 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
   const [doneLimit, setDoneLimit] = useState(50)
   const [loading, setLoading] = useState(false)
   const [hasLoaded, setHasLoaded] = useState(false)
+  const hasLoadedRef = useRef(false)
   const requests = useRef(new LatestTaskRequest())
   const changeSeq = useRef(0)
   const [projects, setProjects] = useState<TaskProject[]>([])
@@ -42,9 +45,10 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
   activeRef.current = active
   const [doneCountsResult, setDoneCountsResult] = useState<{ key: string; counts: Record<string, number> } | null>(null)
   const doneCounts = effectiveStatus !== 'open' && doneCountsResult?.key === countsKey ? doneCountsResult.counts : undefined
-  const reload = useCallback(() => {
+
+  const reload = useCallback((silent = false) => {
     loadedRequestKey.current = ''
-    setLoading(true)
+    if (!silent && !hasLoadedRef.current) setLoading(true)
     const includeDone = effectiveStatus !== 'open'
     void requests.current.run(() => Promise.all([window.electronAPI.tasks.list({
       doneLimit, doneQuery: query, donePriorities: activeView ? [] : filterPriorities,
@@ -52,22 +56,24 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
       doneSelection: selection, doneGrouping: includeDone ? JSON.parse(groupingQuery) : undefined,
       includeDone, includeDoneViewCounts: false
     }), window.electronAPI.tasks.projects(), window.electronAPI.tasks.views(), window.electronAPI.tasks.fields(), window.electronAPI.tasks.groups()]), ([list, projectList, viewList, fieldList, groupList]) => {
-        loadedRequestKey.current = requestKey
-        setHasLoaded(true)
-        setTasks(list.open)
-        setDoneTasks(list.done)
-        setTotalDone(list.totalDone ?? list.done.length)
-        setMatchedDone(list.matchedDone)
-        setDoneCountsResult({ key: countsKey, counts: list.doneGroupCounts })
-        setProjects(projectList)
-        setViews(viewList)
-        setFields(fieldList)
-        setGroups(groupList)
-        setSelection(current => ((current.startsWith('project:') && !projectList.some(project => project.id === current.slice(8))) ||
-          (current.startsWith('view:') && !viewList.some(view => view.id === current.slice(5)))) ? 'today' : current)
-        setQuarantineNotice(list.quarantinedAt ? '任务数据文件曾无法读取，已重建空库，原文件已隔离保存。' : '')
-      }, reason => onError(String(reason)), () => setLoading(false))
+      loadedRequestKey.current = requestKey
+      hasLoadedRef.current = true
+      setHasLoaded(true)
+      setTasks(list.open)
+      setDoneTasks(list.done)
+      setTotalDone(list.totalDone ?? list.done.length)
+      setMatchedDone(list.matchedDone)
+      setDoneCountsResult({ key: countsKey, counts: list.doneGroupCounts })
+      setProjects(projectList)
+      setViews(viewList)
+      setFields(fieldList)
+      setGroups(groupList)
+      setSelection(current => ((current.startsWith('project:') && !projectList.some(project => project.id === current.slice(8))) ||
+        (current.startsWith('view:') && !viewList.some(view => view.id === current.slice(5)))) ? 'today' : current)
+      setQuarantineNotice(list.quarantinedAt ? '任务数据文件曾无法读取，已重建空库，原文件已隔离保存。' : '')
+    }, reason => onError(String(reason)), () => setLoading(false))
   }, [doneLimit, query, filterPriorities, filterProjects, filterDue, selection, groupingQuery, countsKey, requestKey, effectiveStatus, activeView])
+
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
@@ -77,7 +83,7 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
     let timer: ReturnType<typeof setTimeout>
     const checkDay = () => {
       const { changed, delay } = calendarDay.current.check(Date.now())
-      if (changed) reloadRef.current()
+      if (changed) reloadRef.current(true)
       clearTimeout(timer)
       timer = setTimeout(checkDay, delay)
     }
@@ -92,23 +98,42 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
     previousQuery.current = query
     if (!active || loadedRequestKey.current === requestKey) return
     if (!typing) {
-      reload()
+      reload(hasLoadedRef.current)
       return () => { requests.current.invalidate() }
     }
-    const timer = setTimeout(reload, 100)
+    const timer = setTimeout(() => reload(true), 120)
     return () => { clearTimeout(timer); requests.current.invalidate() }
   }, [active, reload, requestKey])
-  // Keep the cached page while navigating. Changes received in the background
-  // invalidate it, so returning still shows edits and reminder updates.
-  useEffect(() => window.electronAPI.tasks.onChanged(() => {
-    changeSeq.current++
-    loadedRequestKey.current = ''
-    if (activeRef.current) reloadRef.current()
-    else requests.current.invalidate()
-  }), [])
+
+  // Debounce WebSocket change bursts and sync silently without visual flicker.
+  useEffect(() => {
+    let syncTimer: ReturnType<typeof setTimeout> | null = null
+    const unsubscribe = window.electronAPI.tasks.onChanged(() => {
+      changeSeq.current++
+      loadedRequestKey.current = ''
+      if (activeRef.current) {
+        if (syncTimer) clearTimeout(syncTimer)
+        syncTimer = setTimeout(() => {
+          syncTimer = null
+          reloadRef.current(true)
+        }, 180)
+      } else {
+        requests.current.invalidate()
+      }
+    })
+    return () => {
+      if (syncTimer) clearTimeout(syncTimer)
+      unsubscribe()
+    }
+  }, [])
+
   useEffect(() => () => { requests.current.invalidate() }, [])
   useEffect(() => { setDoneLimit(50) }, [query, filterPriorities, filterProjects, filterDue, selection])
-  return { tasks, setTasks, doneTasks, setDoneTasks, totalDone, matchedDone, doneLimit, setDoneLimit, loading, hasLoaded, projects, setProjects,
-    views, setViews, fields, groups, setGroups, quarantineNotice, activeView, filterPriorities, filterProjects,
-    filterDue, doneCounts, changeSeq, reload, reloadRef }
+
+  return {
+    tasks, setTasks, doneTasks, setDoneTasks, totalDone, matchedDone, doneLimit, setDoneLimit,
+    loading, hasLoaded, projects, setProjects, views, setViews, fields, groups, setGroups,
+    quarantineNotice, activeView, filterPriorities, filterProjects, filterDue, doneCounts,
+    changeSeq, reload, reloadRef
+  }
 }
