@@ -5,6 +5,7 @@ import TaskIcon from './TaskIcon'
 import type { TaskSource } from '@chopchop/shared'
 import { formatTaskDue, sortTasks } from '@chopchop/shared'
 import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
+import TaskCompleteButton from './TaskCompleteButton'
 import type { TaskDisplayGroup } from './taskViewPreferences'
 
 import { groupTasks, taskGroupMove, type BoardColumn, type BoardGroupMode } from './taskGrouping'
@@ -29,6 +30,7 @@ interface TasksBoardProps {
   savedOrder: string[]
   onOrder: (keys: string[]) => void
   hideNote: boolean
+  hideEmptyGroups?: boolean
   onCreate: (patch: TaskUpdateInput, groupId: string) => void
   onReopen: (id: string) => void
   groupMode: BoardGroupMode
@@ -40,10 +42,14 @@ interface TasksBoardProps {
   onEdit: (task: TaskRecord) => void
   onRemove: (id: string) => void
   onComplete: (id: string) => void
+  completingTasks?: Record<string, TaskRecord>
+  completingMode?: 'exit' | 'stay'
+  reopeningTasks?: Record<string, TaskRecord>
+  reopeningMode?: 'exit' | 'stay'
   onMove: (id: string, patch: TaskUpdateInput, targetId: string | null, after: boolean, groupId?: string) => Promise<void>
 }
 
-export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onMove, onCreate, onReopen }: TasksBoardProps) {
+export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', onMove, onCreate, onReopen }: TasksBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
   const positions = useRef(new Map<string, DOMRect>())
   const scrollFrame = useRef<number | null>(null)
@@ -66,7 +72,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
     return rank(a.key) - rank(b.key)
   }).map(column => groupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', Date.now()) } : column)
   const orderedColumns = previewOrder ? [...baseColumns].sort((a, b) => previewOrder.indexOf(a.key) - previewOrder.indexOf(b.key)) : baseColumns
-  const columns = groupMode === 'week' && orderedColumns.some(c => c.tasks.length > 0 || c.totalCount > 0)
+  const columns = hideEmptyGroups && orderedColumns.some(c => c.tasks.length > 0 || c.totalCount > 0)
     ? orderedColumns.filter(c => c.tasks.length > 0 || c.totalCount > 0)
     : orderedColumns
   // Animate layout changes without changing the board's grouping or sort order.
@@ -244,7 +250,9 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
         {items.length === 0 && <p className="tasks-board-empty">{column.totalCount > 0 ? '正在加载更多历史任务…' : groupMode === 'due' ? '暂无此截止时间的任务' : '暂无任务，可拖动任务到这里'}</p>}
         <ul role="list" className="tasks-board-cards">
           {items.map(task => {
-            return <li key={task.id} className="tasks-board-card" data-completed={task.status === 'done' || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
+            const isCompleting = task.id in completingTasks
+            const isReopening = task.id in reopeningTasks
+            return <li key={task.id} className="tasks-board-card" data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
               onClick={event => {
                 if ((event.target as Element).closest('button, summary, a, input, select, textarea') || window.getSelection()?.toString()) return
                 onEdit(task)
@@ -255,11 +263,11 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
                 if (target) void commitTask(task.id, {}, target.id, after)
               }} data-priority={task.priority} data-motion-key={`task:${task.id}`} data-task-dragging={draggingTask === task.id || undefined}
               onDragStart={event => { if (savingRef.current) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; setPreview(event, event.currentTarget); setDraggingTask(task.id) }}>
-              <button type="button" className="tasks-complete" data-done={task.status === 'done' || undefined} aria-label={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? onReopen(task.id) : onComplete(task.id)}></button>
+              <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? onReopen(task.id) : onComplete(task.id)} />
               <div className="tasks-board-card-body">
                 <span className="tasks-board-card-head">
 
-                  <span className="tasks-board-card-title">{task.title}</span>
+                  <span className="tasks-board-card-title"><span className="tasks-title-text">{task.title}</span></span>
                 </span>
                 {!hideNote && task.note && <span className="tasks-board-card-note">{task.note}</span>}
                 <span className="tasks-board-card-chips"><TaskCardMeta onEditField={onEditField} task={task} projects={projects} fields={fields} onOpenProject={onOpenProject} onSource={onSource} /></span>

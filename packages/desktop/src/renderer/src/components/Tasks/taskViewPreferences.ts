@@ -8,6 +8,7 @@ export interface TaskDisplayGroup {
 
 export interface TaskViewPreferences {
   expandChecklist: boolean
+  hideEmptyGroups: boolean
   mode: 'list' | 'board'
   listGrouped: boolean
   groupMode: 'priority' | 'due' | 'project' | 'field' | 'custom' | 'status' | 'week' | 'overdue' | 'completed'
@@ -19,7 +20,7 @@ export interface TaskViewPreferences {
   customGroups: TaskDisplayGroup[]
 }
 export const defaultTaskPreferences: TaskViewPreferences = {
-  expandChecklist: false, mode: 'list', listGrouped: false, groupMode: 'priority', groupFieldId: null, statusFilter: 'open',
+  expandChecklist: false, hideEmptyGroups: true, mode: 'list', listGrouped: false, groupMode: 'priority', groupFieldId: null, statusFilter: 'open',
   sortMode: 'smart', hiddenFields: [], taskOrder: [], customGroups: []
 }
 export const TASK_PREFERENCES_KEY = 'chopchop:task-view-preferences:v1'
@@ -65,6 +66,7 @@ export function parseTaskPreferences(raw: string | null): Record<string, TaskVie
       const item = value as Record<string, unknown>
       return [[scope, {
         expandChecklist: item.expandChecklist === true,
+        hideEmptyGroups: item.hideEmptyGroups !== false,
         mode: item.mode === 'board' ? 'board' : 'list', listGrouped: item.listGrouped === true,
         groupMode: typeof item.groupMode === 'string' && ['project', 'field', 'due', 'custom', 'status', 'week', 'overdue', 'completed'].includes(item.groupMode) ? item.groupMode as TaskViewPreferences['groupMode'] : 'priority',
         statusFilter: item.statusFilter === 'done' || item.statusFilter === 'all' ? item.statusFilter : 'open',

@@ -8,7 +8,7 @@ import type { TaskSelection as Selection } from './taskData'
 interface Options {
   active: boolean
   preferences: ReturnType<typeof useTaskViewPreferences>
-  menusRef: RefObject<HTMLDivElement>
+  menusRef: RefObject<HTMLDivElement | null>
   fields: TaskSelectField[]
   projectBusy: boolean
   selection: Selection

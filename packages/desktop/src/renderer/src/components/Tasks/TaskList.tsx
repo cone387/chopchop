@@ -6,6 +6,7 @@ import type { BoardGroupMode } from './TasksBoard'
 import type { BoardColumn } from './taskGrouping'
 import type { EditableTaskField } from './TaskFieldEditor'
 import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
+import TaskCompleteButton from './TaskCompleteButton'
 import TaskIcon from './TaskIcon'
 
 
@@ -28,6 +29,10 @@ interface TaskListModel {
   complete(id: string): void
   reopen(id: string): void
   remove(id: string): Promise<void>
+  completingTasks: Record<string, TaskRecord>
+  completingMode: 'exit' | 'stay'
+  reopeningTasks: Record<string, TaskRecord>
+  reopeningMode: 'exit' | 'stay'
   onEdit(task: TaskRecord): void
   hiddenFields: string[]
   projects: TaskProject[]
@@ -47,7 +52,7 @@ const dueLabel = (at: number): string =>
 
 /** List presentation and drag feedback; all mutations are single-task callbacks. */
 export default function TaskList({ model }: { model: TaskListModel }) {
-  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
+  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
   const [listDraggingTask, setListDraggingTask] = useState<string | null>(null)
   const [listCardTarget, setListCardTarget] = useState<{ id: string; after: boolean } | null>(null)
   const [listDropGroup, setListDropGroup] = useState<string | null>(null)
@@ -55,7 +60,9 @@ export default function TaskList({ model }: { model: TaskListModel }) {
   useEffect(finishListDrag, [selection, listGrouped, boardGroupMode, groupFieldId])
   const canDrag = selection !== 'done'
   const renderTask = (task: TaskRecord) => {
-    return <li key={task.id} data-task-id={task.id} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}`} data-priority={task.priority} data-completed={task.status === 'done' || undefined} data-task-dragging={listDraggingTask === task.id || undefined}
+    const isCompleting = task.id in completingTasks
+    const isReopening = task.id in reopeningTasks
+    return <li key={task.id} data-task-id={task.id} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}`} data-priority={task.priority} data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-task-dragging={listDraggingTask === task.id || undefined}
           draggable={canDrag}
           data-card-insert={listCardTarget?.id === task.id ? (listCardTarget.after ? 'after' : 'before') : undefined}
           onDragStart={event => { if (!canDrag) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('application/x-chouyu-list-task', task.id); event.dataTransfer.effectAllowed = 'move'; setListDraggingTask(task.id) }}
@@ -90,10 +97,10 @@ export default function TaskList({ model }: { model: TaskListModel }) {
             if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return
             event.preventDefault(); onEdit(task)
           }}>
-          <button type="button" className="tasks-complete" disabled={actionPending} data-done={task.status === 'done' || undefined} aria-label={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? reopen(task.id) : complete(task.id)}></button>
+          <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? reopen(task.id) : complete(task.id)} />
           <div className="tasks-item-body">
             <div className="tasks-item-head">
-              <button type="button" className="tasks-item-title tasks-title-button" onClick={() => onEdit(task)}>{task.title}</button>
+              <button type="button" className="tasks-item-title tasks-title-button" onClick={() => onEdit(task)}><span className="tasks-title-text">{task.title}</span></button>
             </div>
             <div className="tasks-card-schedule">
               {!hiddenFields.includes('start') && task.startAt != null && <span className="tasks-start-cell"><TaskIcon name="today" /><span>开始 <time dateTime={new Date(task.startAt).toISOString()}>{dueLabel(task.startAt)}</time></span></span>}

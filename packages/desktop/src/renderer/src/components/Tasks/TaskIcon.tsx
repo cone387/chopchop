@@ -1,4 +1,4 @@
-export type IconName = 'heart' | 'chart' | 'eye' | 'eyeOff' | 'grip' | 'task' | 'list' | 'board' | 'filter' | 'sort' | 'fields' | 'group' | 'plus' | 'chevron' | 'disclosure' | 'more' | 'today' | 'week' | 'clock' | 'unplanned' | 'all' | 'done' | 'inbox' | 'folder' | 'search' | 'edit' | 'archive' | 'trash' | 'sidebar'
+export type IconName = 'heart' | 'chart' | 'eye' | 'eyeOff' | 'grip' | 'task' | 'list' | 'board' | 'filter' | 'sort' | 'fields' | 'group' | 'plus' | 'chevron' | 'disclosure' | 'more' | 'today' | 'week' | 'clock' | 'repeat' | 'unplanned' | 'all' | 'done' | 'inbox' | 'folder' | 'search' | 'edit' | 'archive' | 'trash' | 'sidebar'
 
 const paths: Record<IconName, string> = {
   heart: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z',
@@ -10,6 +10,7 @@ const paths: Record<IconName, string> = {
   today: 'M5 4h14v16H5zM8 2v4M16 2v4M5 9h14M9 13h2v3H9z',
   week: 'M4 4h16v16H4zM8 2v4M16 2v4M4 9h16M8 13h1M12 13h1M16 13h1M8 17h1M12 17h1',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2',
+  repeat: 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3',
   unplanned: 'M8 3h8M9 3v3l6 6-6 6v3M15 3v3l-6 6 6 6v3M8 21h8',
   all: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   done: 'M20 11v8H4V4h11M9 10l3 3 8-9',

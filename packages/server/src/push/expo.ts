@@ -36,6 +36,7 @@ export class ExpoPushDispatcher implements PushDispatcher {
       interruptionLevel: 'time-sensitive',
       badge: activeCount,
       channelId: 'persistent-reminders',
+      categoryId: 'persistent-reminder-actions',
       data: {
         reminderId: reminder.id,
         taskId: reminder.taskId,

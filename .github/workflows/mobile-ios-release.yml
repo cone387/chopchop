@@ -1,0 +1,80 @@
+name: Mobile iOS Build (Prebuild & Archive)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: 'iOS CFBundleVersion (positive integer)'
+        required: true
+        default: '1'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chopchop-mobile-ios
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck & unit tests
+        working-directory: mobile
+        run: |
+          npm run typecheck
+          npm test
+
+  ios-eas-build:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Prepare iOS native project
+        working-directory: mobile
+        env:
+          IOS_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          [[ "$IOS_BUILD_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]
+          npm ci --no-audit --no-fund
+          node - <<'NODE'
+          const fs = require('fs');
+          const app = JSON.parse(fs.readFileSync('app.json', 'utf8'));
+          app.expo.ios.buildNumber = process.env.IOS_BUILD_NUMBER;
+          if (app.expo.ios.bundleIdentifier !== 'top.cone387.chopchop') {
+            throw new Error('Unexpected bundleIdentifier: ' + app.expo.ios.bundleIdentifier);
+          }
+          fs.writeFileSync('app.json', JSON.stringify(app, null, 2) + '\n');
+          NODE
+          npx expo prebuild --platform ios --no-install
+          pod install --project-directory=ios
+      - name: Build Simulator Verification (unsigned)
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace ios/ChopChop.xcworkspace \
+            -scheme ChopChop \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

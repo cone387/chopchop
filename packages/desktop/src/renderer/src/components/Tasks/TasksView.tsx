@@ -2,7 +2,7 @@ import { foldOverdueOccurrences, OverdueCount, OverdueDetails } from './OverdueT
 import TaskList from './TaskList'
 import { useTaskDrafts } from './useTaskDrafts'
 import { emptyDraft, draftFromTask, toInputDate } from './taskDraftSubmission'
-import { useTaskCommands } from './useTaskCommands'
+import { useTaskCommands, type TaskToastNotice } from './useTaskCommands'
 import { useTaskData } from './useTaskData'
 import { ChecklistDisplayContext } from './TaskCardChecklist'
 import TaskFieldEditor, { type EditableTaskField } from './TaskFieldEditor'
@@ -31,6 +31,7 @@ import { applyTaskOrder, assignTaskToGroup, moveTaskInOrder, recommendedTaskPref
 import { defaultTaskNavConfig, normalizeTaskNavConfig, parseTaskNavConfig, TASK_VIEW_CONFIG_KEY, type TaskNavConfig } from './taskViewConfig'
 import { GROUP_LABELS, taskGroupMove, type BoardColumn } from './taskGrouping'
 import { useConfirm } from '../common/ConfirmProvider'
+import { playTodayClearedSound } from '../../utils/sound'
 import './Tasks.css'
 
 import type { TaskSelection as Selection, SmartTaskView as SmartView } from './taskData'
@@ -73,11 +74,11 @@ const SIDEBAR_COLLAPSED_GROUPS_KEY = 'chopchop:task-sidebar-collapsed-groups:v1'
 const emptyViewDraft: ViewDraft = { groupId: null, id: '', name: '', projectIds: [], priorities: [], dueRange: 'any' }
 
 export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, createRequest, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; createRequest?: number; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean }) {
-  const consumedTaskOpen = useRef<number>()
+  const consumedTaskOpen = useRef<number | undefined>(undefined)
   const [fieldEdit, setFieldEdit] = useState<{ task: TaskRecord; field: EditableTaskField } | null>(null)
   const editField = (task: TaskRecord, field: EditableTaskField) => { setError(''); setFieldEdit({ task, field }) }
   const [sourcePreview, setSourcePreview] = useState<TaskSource | null>(null)
-  const consumedConversion = useRef<number>()
+  const consumedConversion = useRef<number | undefined>(undefined)
   const layoutOrder = useTaskLayoutOrder()
   const confirm = useConfirm()
   const menusRef = useTaskMenus(active)
@@ -164,7 +165,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   }
   const [error, setError] = useState('')
   const preferences = useTaskViewPreferences(selection)
-  const { mode, listGrouped, groupMode, groupFieldId, sortMode, hiddenFields, taskOrder, customGroups } = preferences.value
+  const { mode, listGrouped, hideEmptyGroups, groupMode, groupFieldId, sortMode, hiddenFields, taskOrder, customGroups } = preferences.value
   const [temporaryPriorities, setTemporaryPriorities] = useState<TaskPriority[]>([])
   const [temporaryProjects, setTemporaryProjects] = useState<string[]>([])
   const [temporaryDue, setTemporaryDue] = useState<TaskDueRange>('any')
@@ -174,12 +175,31 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     views, setViews, fields, groups, setGroups, quarantineNotice, activeView, filterPriorities, filterProjects,
     filterDue, doneCounts, changeSeq, reload, reloadRef } = useTaskData({ selection, setSelection, query, groupMode,
     groupFieldId, customGroups, effectiveStatus, temporaryPriorities, temporaryProjects, temporaryDue, onError: setError }, active)
-  const [notice, setNotice] = useState('')
+  const [toast, setToast] = useState<TaskToastNotice | null>(null)
+  const [todayCelebration, setTodayCelebration] = useState(false)
+  const todayCelebrationTimer = useRef<number | null>(null)
+  const showNotice = (value: string | TaskToastNotice) => {
+    if (typeof value === 'string') setToast(value ? { text: value } : null)
+    else setToast(value.text ? value : null)
+  }
   useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(() => setNotice(''), 3200)
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), toast.undoTaskId ? 4200 : 3200)
     return () => window.clearTimeout(timer)
-  }, [notice])
+  }, [toast])
+  useEffect(() => () => {
+    if (todayCelebrationTimer.current !== null) window.clearTimeout(todayCelebrationTimer.current)
+  }, [])
+  const exitOnComplete = effectiveStatus === 'open'
+  const exitOnReopen = effectiveStatus === 'done'
+  const checkTodayClearedRef = useRef<(completedTask: TaskRecord, delayMs: number) => void>(() => {})
+  const { actionLock, actionPending, setActionPending, performAction, complete, reopen, remove, completingTasks, reopeningTasks } = useTaskCommands({
+    reload: (silent?: boolean) => reloadRef.current(silent), changeSeq, tasks, setTasks, doneTasks, setDoneTasks, exitOnComplete, exitOnReopen,
+    onTaskCompleted: (task, delayMs) => checkTodayClearedRef.current(task, delayMs),
+    onError: setError, onNotice: showNotice, confirm
+  })
+  const completingMode: 'exit' | 'stay' = exitOnComplete ? 'exit' : 'stay'
+  const reopeningMode: 'exit' | 'stay' = exitOnReopen ? 'exit' : 'stay'
   const [navConfig, setNavConfig] = useState<TaskNavConfig>(() => { try { return parseTaskNavConfig(localStorage.getItem(TASK_VIEW_CONFIG_KEY)) } catch { return defaultTaskNavConfig() } })
   const [navStorageError, setNavStorageError] = useState('')
   const nav = normalizeTaskNavConfig(navConfig, views)
@@ -275,11 +295,48 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const matchesKeywordAndFilter = (task: TaskRecord): boolean =>
     matchesTaskKeyword(task, keyword) &&
     (Boolean(activeView) || matchesTaskView({ ...task, status: 'open' }, { priorities: filterPriorities, projectIds: filterProjects, dueRange: filterDue }, now))
-  const visible = (effectiveStatus === 'done' ? [] : tasks).filter(task => matchesKeywordAndFilter(task) && matchesSelection(task, selection))
+  const completingList = Object.values(completingTasks)
+  const reopeningList = Object.values(reopeningTasks)
+  const openTasksForView = (completingList.length === 0
+    ? tasks
+    : [...tasks, ...completingList.filter(item => !tasks.some(task => task.id === item.id))])
+    .filter(task => !(task.id in reopeningTasks))
+  const doneTasksForView = (reopeningList.length === 0
+    ? doneTasks
+    : [...doneTasks, ...reopeningList.filter(item => !doneTasks.some(task => task.id === item.id))])
+    .filter(task => !(task.id in completingTasks))
+  const visible = (effectiveStatus === 'done' ? [] : openTasksForView).filter(task => matchesKeywordAndFilter(task) && matchesSelection(task, selection))
     .sort((a, b) => compareTasks(a, b, now))
   // Recheck the current scope while its paginated history request is still in flight.
-  const doneVisible = effectiveStatus !== 'open' ? doneTasks.filter(task => matchesKeywordAndFilter(task) &&
+  const doneVisible = effectiveStatus !== 'open' ? doneTasksForView.filter(task => matchesKeywordAndFilter(task) &&
     (selection === 'done' || matchesSelection(task, selection))) : []
+  const todayRemainingOpen = tasks.filter(task => task.status === 'open' && !(task.id in completingTasks) && matchesSelection(task, 'today')).length
+  checkTodayClearedRef.current = (completedTask, delayMs) => {
+    if (selection !== 'today' || query.trim() || filterCount > 0) return
+    const remaining = tasks.filter(task =>
+      task.id !== completedTask.id &&
+      !(task.id in completingTasks) &&
+      task.status === 'open' &&
+      matchesSelection(task, 'today')
+    ).length
+    if (remaining === 0) {
+      if (todayCelebrationTimer.current !== null) window.clearTimeout(todayCelebrationTimer.current)
+      todayCelebrationTimer.current = window.setTimeout(() => {
+        todayCelebrationTimer.current = null
+        setTodayCelebration(true)
+        playTodayClearedSound()
+      }, Math.max(0, delayMs - 40))
+    }
+  }
+  useEffect(() => {
+    if (selection !== 'today' || todayRemainingOpen > 0) {
+      if (todayCelebrationTimer.current !== null) {
+        window.clearTimeout(todayCelebrationTimer.current)
+        todayCelebrationTimer.current = null
+      }
+      setTodayCelebration(false)
+    }
+  }, [selection, todayRemainingOpen])
   const sortedByMode = sortTasks([...visible, ...(selection === 'done' ? [] : doneVisible)], sortMode, now)
   const sorted = sortMode === 'manual' ? applyTaskOrder(sortedByMode, taskOrder) : sortedByMode
   const countFor = (target: Selection) => {
@@ -291,7 +348,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
 
   const { draft, setDraft, busy, setBusy, taskDialogRef, submitDraft } = useTaskDrafts({ active, preferences, menusRef,
     fields, projectBusy, selection, effectiveStatus, matchesKeywordAndFilter, matchesSelection,
-    reload: () => reloadRef.current(), onError: setError, onNotice: setNotice })
+    reload: () => reloadRef.current(), onError: setError, onNotice: showNotice })
   useEffect(() => {
     if (!active || (!draft && !viewDraft && !fieldsOpen && !manageViewsOpen)) return
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -308,9 +365,6 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     document.addEventListener('keydown', closeOnEscape)
     return () => document.removeEventListener('keydown', closeOnEscape)
   }, [active, draft, viewDraft, fieldsOpen, manageViewsOpen, busy, projectBusy])
-  const { actionLock, actionPending, setActionPending, performAction, complete, reopen, remove } = useTaskCommands({
-    reload: (silent?: boolean) => reloadRef.current(silent), changeSeq, tasks, setTasks, doneTasks, setDoneTasks, onError: setError, onNotice: setNotice, confirm
-  })
   const deleteOverdueSeries = async (seriesId: string, members: TaskRecord[]) => {
     if (!await confirm({ title: '删除逾期记录', message: `将这 ${members.length} 期逾期记录移入回收站？不会计入已完成统计，之后可从回收站恢复。`, confirmLabel: `删除全部 ${members.length} 期` })) return
     const ids = new Set(members.map(task => task.id))
@@ -454,7 +508,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const createDraft = (patch: TaskUpdateInput = {}): Draft => {
     const view = selection.startsWith('view:') ? views.find(item => item.id === selection.slice(5)) : undefined
     const candidate = selection.startsWith('project:') ? selection.slice(8) : view?.projectIds.length === 1 ? view.projectIds[0] : ''
-    const projectId = projects.some(project => project.id === candidate && !project.archivedAt) ? candidate : projects.find(project => project.isDefault)?.id ?? ''
+    const defaultProjectId = projects.find(project => project.isDefault && !project.archivedAt)?.id ?? projects.find(project => !project.archivedAt)?.id ?? ''
+    const projectId = projects.some(project => project.id === candidate && !project.archivedAt) ? candidate : defaultProjectId
     const viewDueRange = view?.dueRange
     const futurePeriod = selection === 'tomorrow' || selection === 'nextWeek' ? selection : viewDueRange === 'tomorrow' || viewDueRange === 'nextWeek' ? viewDueRange : null
     const dueDate = futurePeriod ? toInputDate(taskScheduleBounds(futurePeriod, Date.now())[0]) : selection === 'today' || selection === 'week' || viewDueRange === 'today' || viewDueRange === 'week' ? toInputDate(Date.now()) : ''
@@ -467,7 +522,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     consumedTaskOpen.current = taskOpenRequest.id
     onRequestConsumed?.()
     void window.electronAPI.tasks.get(taskOpenRequest.taskId).then(task => {
-      if (!task) { setNotice('任务已删除或不在当前数据中，可到回收站查看。'); return }
+      if (!task) { showNotice('任务已删除或不在当前数据中，可到回收站查看。'); return }
       setSelection(task.projectId ? `project:${task.projectId}` : 'all')
       setQuery(''); clearFilters(); setError(''); setDraft(draftFromTask(task))
     }).catch(reason => setError(String(reason)))
@@ -477,7 +532,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     consumedConversion.current = conversionRequest.id
     onRequestConsumed?.()
     const value = conversionRequest.draft
-    setError(''); setDraft({ ...emptyDraft, projectId: projects.find(project => project.isDefault)?.id ?? '', title: value.title.slice(0, 200), note: value.note.slice(0, 2000), source: value.source })
+    setError(''); setDraft({ ...emptyDraft, projectId: projects.find(project => project.isDefault && !project.archivedAt)?.id ?? projects.find(project => !project.archivedAt)?.id ?? '', title: value.title.slice(0, 200), note: value.note.slice(0, 2000), source: value.source })
   }, [active, conversionRequest, projects])
   const removeField = async (field: TaskSelectField) => {
     if (busy) return
@@ -567,7 +622,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const orderedProjects = orderedGroups.flatMap(group => layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => project.groupId === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id))
   const groupingProjects = [...orderedProjects, ...projects.filter(project => !orderedProjects.some(item => item.id === project.id))]
   const listColumns = layoutOrder.sort(columnOrderScope, groupTasks(listTasks, groupingProjects, fields, boardGroupMode, groupFieldId, now, customGroups, doneCounts, weekPeriod), column => column.key)
-    .filter(column => column.totalCount > 0 || (boardGroupMode !== 'week' && !(boardGroupMode === 'priority' && selection === 'unplanned')))
+    .filter(column => !hideEmptyGroups || column.totalCount > 0 || column.tasks.length > 0)
     .map(column => boardGroupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', now) } : column)
   const columnIds = listColumns.map(column => column.key)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
@@ -992,6 +1047,12 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
               { value: 'completed', label: '按完成日期' },
               ...fields.map(field => ({ value: `field:${field.id}`, label: `按${field.name}` }))
             ].map(option => <button type="button" key={option.value} data-grouping-value={option.value} aria-pressed={groupingValue === option.value} onClick={() => applyGrouping(option.value)}>{option.label}</button>)}
+            {(mode === 'board' || listGrouped) && (
+              <label className="tasks-checklist-default tasks-grouping-toggle" data-menu-keep-open>
+                <input type="checkbox" checked={hideEmptyGroups} onChange={event => preferences.set('hideEmptyGroups', event.target.checked)} />
+                隐藏空分组
+              </label>
+            )}
             {selection in SMART_DESCRIPTIONS && <button type="button" onClick={restoreRecommendedGrouping}>恢复推荐分组与排序</button>}
           </div></details>
           <details className="tasks-tool-menu tasks-field-menu">
@@ -1020,14 +1081,67 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       </div>
 
       {query && <div className="tasks-search-context">搜索结果：{query}<button type="button" aria-label="清除任务搜索条件" onClick={() => setQuery('')}>清除</button></div>}
-      {listIsEmpty && !isBoardMode && !draft && hasLoaded && <div className="tasks-empty">
+      {todayCelebration && selection === 'today' && !(listIsEmpty && !isBoardMode) && !draft && hasLoaded && (
+        <div className="tasks-today-cleared-banner" role="status">
+          <span className="tasks-today-cleared-badge" aria-hidden="true">
+            <svg className="tasks-chopchop-mark" viewBox="0 0 64 64" fill="none">
+              <rect x="2" y="2" width="60" height="60" rx="15" fill="#E5484D" />
+              <path className="tasks-chopchop-slash s-left" d="M21 44L31 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
+              <path className="tasks-chopchop-slash s-right" d="M33 44L43 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
+            </svg>
+            <span className="tasks-celebrate-spark s1" />
+            <span className="tasks-celebrate-spark s2" />
+            <span className="tasks-celebrate-spark s3" />
+            <span className="tasks-celebrate-spark s4" />
+            <span className="tasks-celebrate-spark s5" />
+            <span className="tasks-celebrate-spark s6" />
+          </span>
+          <div className="tasks-today-cleared-copy">
+            <span className="tasks-today-cleared-tag">今日清零</span>
+            <strong>今天的待办，麻溜清空！</strong>
+            <span>一个接一个，今天全部搞定。好好歇会儿，或者顺手规划明天。</span>
+          </div>
+          <div className="tasks-today-cleared-actions">
+            <button type="button" className="tasks-empty-action" onClick={() => setSelection('tomorrow')}>查看明天</button>
+            <button type="button" className="tasks-today-cleared-close" aria-label="收起庆祝提示" onClick={() => setTodayCelebration(false)}>×</button>
+          </div>
+        </div>
+      )}
+      {listIsEmpty && !isBoardMode && !draft && hasLoaded && (todayCelebration && selection === 'today' && filterCount === 0 && !query.trim()
+        ? <div className="tasks-empty tasks-empty-celebrate" role="status">
+            <span className="tasks-empty-icon-celebrate" aria-hidden="true">
+              <svg className="tasks-chopchop-mark tasks-chopchop-mark-lg" viewBox="0 0 64 64" fill="none">
+                <rect x="2" y="2" width="60" height="60" rx="15" fill="#E5484D" />
+                <path className="tasks-chopchop-slash s-left" d="M21 44L31 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
+                <path className="tasks-chopchop-slash s-right" d="M33 44L43 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
+              </svg>
+              <span className="tasks-confetti c1" />
+              <span className="tasks-confetti c2" />
+              <span className="tasks-confetti c3" />
+              <span className="tasks-confetti c4" />
+              <span className="tasks-confetti c5" />
+              <span className="tasks-confetti c6" />
+              <span className="tasks-confetti c7" />
+              <span className="tasks-confetti c8" />
+              <span className="tasks-confetti c9" />
+              <span className="tasks-confetti c10" />
+            </span>
+            <span className="tasks-today-cleared-tag">今日清零</span>
+            <h2>今天的待办，麻溜清空！</h2>
+            <p>一个接一个，今天全部搞定。好好歇会儿，或者顺手规划明天的安排。</p>
+            <div className="tasks-empty-actions">
+              <button type="button" className="tasks-empty-action tasks-empty-action-chopchop" onClick={startCreate}><TaskIcon name="plus" />新建任务</button>
+              <button type="button" className="tasks-empty-action" onClick={() => setSelection('tomorrow')}>查看明天</button>
+            </div>
+          </div>
+        : <div className="tasks-empty">
         <span className="tasks-empty-icon"><TaskIcon name={selection === 'unplanned' ? 'unplanned' : 'task'} /></span>
         {filterCount > 0
           ? <><h2>当前条件下没有匹配的任务</h2><p>{query.trim() ? '可以调整筛选条件或搜索关键词。' : '可以在工具栏中调整筛选条件。'}</p><div className="tasks-empty-actions"><button type="button" className="tasks-empty-action" disabled={viewFilterSaving} onClick={clearCurrentFilters}>清除筛选</button>{query.trim() && <button type="button" className="tasks-empty-action" onClick={() => setQuery('')}>清空搜索</button>}</div></>
           : effectiveStatus === 'done'
           ? <><h2>{query.trim() ? '没有匹配的已完成任务' : '还没有已完成的任务'}</h2><p>{query.trim() ? '试试其他关键词，或清空搜索。' : '完成的任务会保留在这里，可随时恢复。'}</p>{query.trim() && <div className="tasks-empty-actions"><button type="button" className="tasks-empty-action" onClick={() => setQuery('')}>清空搜索</button></div>}</>
           : <><h2>{query.trim() ? '没有匹配的任务' : periodOptions ? `${selectionTitle}没有匹配的任务` : selection === 'unplanned' ? '没有待规划的任务' : selection.startsWith('project:') ? '这个清单还没有任务' : selection.startsWith('view:') ? '这个视图还没有匹配的任务' : '这里没有待办任务'}</h2><p>{query.trim() ? '试试其他关键词，或清空搜索。' : selection === 'unplanned' ? '未设置开始时间和截止时间的任务会显示在这里。' : '点击「新建任务」，记录下一件要做的事。'}</p><div className="tasks-empty-actions">{query.trim() ? <button type="button" className="tasks-empty-action" onClick={() => setQuery('')}>清空搜索</button> : <button type="button" className="tasks-empty-action tasks-empty-action-primary" onClick={startCreate}><TaskIcon name="plus" />新建任务</button>}</div></>}
-      </div>}
+      </div>)}
 
       {collectionDialogOpen && <TaskCollectionDialog
         title={groupRenaming ? '重命名分组' : newProject !== null ? '新建清单' : '新建清单分组'}
@@ -1041,7 +1155,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       {fieldEdit && <TaskFieldEditor task={fieldEdit.task} field={fieldEdit.field} onClose={() => setFieldEdit(null)} onSaved={saved => {
         setTasks(current => current.map(task => task.id === saved.id ? saved : task))
         setDoneTasks(current => current.map(task => task.id === saved.id ? saved : task))
-        setNotice(matchesKeywordAndFilter(saved) && matchesSelection(saved, selection) ? '修改已保存。' : '修改已保存，该任务已移出当前视图。')
+        showNotice(matchesKeywordAndFilter(saved) && matchesSelection(saved, selection) ? '修改已保存。' : '修改已保存，该任务已移出当前视图。')
       }} />}
       {draft && <TaskEditorDialog active={active} draft={draft} projects={projects} groups={groups} displayGroups={customGroups} fields={fields} busy={busy || projectBusy} error={error} dialogRef={taskDialogRef} onChange={setDraft} onCreateProject={createDraftProject} onClose={() => { if (!busy && !projectBusy) setDraft(null) }} onSubmit={submitDraft} />}
 
@@ -1107,25 +1221,34 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         onEditView={view => { setManageViewsOpen(false); setViewDraft({ id: view.id, groupId: view.groupId ?? null, name: view.name, projectIds: [...view.projectIds], priorities: [...view.priorities], dueRange: view.dueRange }) }}
         onDeleteView={view => { void removeView(view) }}
       />}
-      {detailMembers && detailMembers.length >= 2 && <OverdueDetails onCompleteAll={() => completeOverdueSeries(detailSeries!, detailMembers)} onDeleteAll={() => void deleteOverdueSeries(detailSeries!, detailMembers)} members={detailMembers} busy={actionPending} error={error} onClose={() => setDetailSeries(null)} onComplete={complete} onDelete={id => void remove(id)} onEdit={task => setDraft(draftFromTask(task))} />}
+      {detailMembers && detailMembers.length >= 2 && <OverdueDetails onCompleteAll={() => completeOverdueSeries(detailSeries!, detailMembers)} onDeleteAll={() => void deleteOverdueSeries(detailSeries!, detailMembers)} members={detailMembers} busy={actionPending} completingTasks={completingTasks} error={error} onClose={() => setDetailSeries(null)} onComplete={complete} onDelete={id => void remove(id)} onEdit={task => setDraft(draftFromTask(task))} />}
       {sourcePreview && <TaskSourceDialog source={sourcePreview} onClose={() => setSourcePreview(null)} onChat={onOpenChat} />}
 
       {(mode === 'board' || listGrouped) && boardGroupMode === 'week' && <p className="tasks-view-description">跨天任务单独展示；单日任务可拖到其他日期改期，跨天任务请编辑起止时间。</p>}
       {(mode === 'board' || listGrouped) && (boardGroupMode === 'overdue' || boardGroupMode === 'completed') && <p className="tasks-view-description">分组由实际日期自动计算，可在组内拖动排序。</p>}
       {displayGroupDraft && <TaskDisplayGroupDialog key={displayGroupDraft.id} initialName={displayGroupDraft.name} editing={Boolean(displayGroupDraft.id)} onSave={saveDisplayGroup} onCancel={() => setDisplayGroupDraft(null)} />}
       {!hasLoaded ? <p className="tasks-initial-loading" role="status">正在加载任务…</p> : isBoardMode
-        ? <TasksBoard renderOverdueCount={renderOverdueCount} active={active} weekPeriod={weekPeriod} orderScope={selection} tasks={listTasks} projects={groupingProjects} fields={displayFields} sortMode={sortMode} doneCounts={doneCounts} groupingFields={fields} customGroups={customGroups} renderGroupActions={renderDisplayGroupActions} onRenameGroup={renameDisplayGroup} onNewGroup={startDisplayGroup} savedOrder={layoutOrder.orders[columnOrderScope] ?? []} onOrder={keys => layoutOrder.save(columnOrderScope, keys)} hideNote={hiddenFields.includes('note')} groupMode={boardGroupMode} groupFieldId={groupFieldId}
+        ? <TasksBoard renderOverdueCount={renderOverdueCount} active={active} weekPeriod={weekPeriod} orderScope={selection} tasks={listTasks} projects={groupingProjects} fields={displayFields} sortMode={sortMode} doneCounts={doneCounts} groupingFields={fields} customGroups={customGroups} renderGroupActions={renderDisplayGroupActions} onRenameGroup={renameDisplayGroup} onNewGroup={startDisplayGroup} savedOrder={layoutOrder.orders[columnOrderScope] ?? []} onOrder={keys => layoutOrder.save(columnOrderScope, keys)} hideNote={hiddenFields.includes('note')} hideEmptyGroups={hideEmptyGroups} groupMode={boardGroupMode} groupFieldId={groupFieldId}
             onOpenProject={openProject}
             onSource={setSourcePreview}
             onRemove={remove}
             onEdit={task => setDraft(draftFromTask(task))}
             onComplete={complete}
             onReopen={reopen}
+            completingTasks={completingTasks}
+            completingMode={completingMode}
+            reopeningTasks={reopeningTasks}
+            reopeningMode={reopeningMode}
             onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
             onEditField={editField} onMove={persistTaskMove} />
-        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
+        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
-    {notice && <p role="status" className="tasks-toast">{notice}<button type="button" aria-label="关闭提示" onClick={() => setNotice('')}>×</button></p>}
+    {toast && <div role="status" className="tasks-toast" data-has-undo={toast.undoTaskId ? 'true' : undefined}>
+      {toast.undoTaskId && <span className="tasks-toast-check" aria-hidden="true">✓</span>}
+      <span className="tasks-toast-text">{toast.text}</span>
+      {toast.undoTaskId && <button type="button" className="tasks-toast-undo" onClick={() => { const id = toast.undoTaskId!; setToast(null); reopen(id) }}>撤销</button>}
+      <button type="button" className="tasks-toast-close" aria-label="关闭提示" onClick={() => setToast(null)}>×</button>
+    </div>}
   </div></ChecklistDisplayContext.Provider>
 }

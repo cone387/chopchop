@@ -23,14 +23,15 @@ export interface DateTimePickerProps {
   min?: string
   max?: string
   allowClear?: boolean
+  formatValue?: (value: string) => string
 }
 
-export default function DateTimePicker({ label, value, onChange, placeholder = '选择日期时间', triggerLabel, disabled = false, mode = 'datetime', min, max, allowClear = true }: DateTimePickerProps) {
+export default function DateTimePicker({ label, value, onChange, placeholder = '选择日期时间', triggerLabel, disabled = false, mode = 'datetime', min, max, allowClear = true, formatValue }: DateTimePickerProps) {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   return <>
     <button ref={trigger} type="button" className="app-datetime-trigger" data-interactive aria-label={label} aria-haspopup="dialog" aria-expanded={open} disabled={disabled} data-value={value} onClick={() => setOpen(true)}>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M5 4h14v16H5zM8 2v4M16 2v4M5 9h14" /></svg>{triggerLabel && <span className="app-datetime-trigger-label">{triggerLabel}</span>}<span>{value ? value.replace('T', ' ') : placeholder}</span>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M5 4h14v16H5zM8 2v4M16 2v4M5 9h14" /></svg>{triggerLabel && <span className="app-datetime-trigger-label">{triggerLabel}</span>}<span>{value ? (formatValue ? formatValue(value) : value.replace('T', ' ')) : placeholder}</span>
     </button>
     {open && createPortal(<DateTimeDialog label={label} value={value} mode={mode} min={min} max={max} allowClear={allowClear} onChange={onChange} onClose={() => { setOpen(false); trigger.current?.focus({ preventScroll: true }) }} />, document.body)}
   </>

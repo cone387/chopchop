@@ -8,10 +8,13 @@
   ],
   "scripts": {
     "typecheck": "npm run typecheck -w @chopchop/shared && npm run typecheck -w @chopchop/server && npm run typecheck -w @chopchop/desktop",
-    "test": "vitest run",
+    "test": "vitest run packages",
     "build": "npm run build -w @chopchop/shared && npm run build -w @chopchop/server && npm run build -w @chopchop/desktop",
     "dev:server": "npm run dev -w @chopchop/server",
-    "dev:desktop": "npm run dev -w @chopchop/desktop"
+    "dev:desktop": "npm run dev -w @chopchop/desktop",
+    "dev:mobile": "npm --prefix mobile start",
+    "typecheck:mobile": "npm --prefix mobile run typecheck",
+    "test:mobile": "npm --prefix mobile test"
   },
   "devDependencies": {
     "typescript": "^5.6.3",

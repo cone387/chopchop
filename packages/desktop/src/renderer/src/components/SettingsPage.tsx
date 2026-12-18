@@ -3,7 +3,12 @@ import type { AuthUser, UserCloudSettings } from '@chopchop/shared'
 import type { DesktopConfig, PaletteMode } from '../../../preload/index.d'
 import ChopChopLogo from './ChopChopLogo'
 import { chopchopClient } from '../api/client'
-import { playGentleReminderChime } from '../utils/sound'
+import {
+  isCompletionSoundEnabled,
+  playGentleReminderChime,
+  playTaskCompleteSound,
+  setCompletionSoundEnabled
+} from '../utils/sound'
 
 type SettingsTab = 'appearance' | 'reminders' | 'desktop' | 'data' | 'account' | 'about'
 
@@ -56,6 +61,7 @@ export default function SettingsPage({
   const [toggleKeyInput, setToggleKeyInput] = useState(config.shortcuts.toggleWindow)
   const [newTaskKeyInput, setNewTaskKeyInput] = useState(config.shortcuts.newTask)
   const [shortcutSaved, setShortcutSaved] = useState(false)
+  const [completionSoundOn, setCompletionSoundOn] = useState(() => isCompletionSoundEnabled())
 
   const displayName = user.name || user.preferredUsername || user.email || user.id
   const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U'
@@ -175,6 +181,31 @@ export default function SettingsPage({
                         <span>{p.label}</span>
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">任务完成音效</div>
+                    <div className="cc-setting-desc">完成任务、取消完成、勾选子项或清空今日待办时播放轻脆的交互提示音。</div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <button type="button" className="cc-top-btn" onClick={() => playTaskCompleteSound(true)}>
+                      试听
+                    </button>
+                    <label className="cc-switch">
+                      <input
+                        type="checkbox"
+                        checked={completionSoundOn}
+                        onChange={e => {
+                          const next = e.target.checked
+                          setCompletionSoundOn(next)
+                          setCompletionSoundEnabled(next)
+                          if (next) playTaskCompleteSound(true)
+                        }}
+                      />
+                      <span className="cc-switch-track" />
+                    </label>
                   </div>
                 </div>
               </div>

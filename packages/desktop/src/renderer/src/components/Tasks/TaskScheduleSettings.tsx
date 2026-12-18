@@ -13,7 +13,7 @@ function MonthDaysInput({ days, onChange }: { days: number[]; onChange(days: num
   return <div className="tasks-month-days"><span>每月日期</span><div className="tasks-repeat-weekdays" role="group" aria-label="每月重复日期">{[...Array.from({ length: 31 }, (_, i) => i + 1), -1].map(day => <button type="button" data-menu-keep-open key={day} aria-label={day === -1 ? '每月月末' : `每月 ${day} 日`} aria-pressed={days.includes(day)} onClick={() => onChange(days.includes(day) ? days.filter(d => d !== day) : [...days, day])}>{day === -1 ? '月末' : day}</button>)}</div><small>可选多个日期；短月按月末执行，下月恢复原日期。</small></div>
 }
 
-export default function TaskScheduleSettings({ section, draft, busy, onChange }: { section: 'reminder' | 'repeat'; draft: TaskDraft; busy: boolean; onChange(draft: TaskDraft): void }) {
+export default function TaskScheduleSettings({ section, draft, busy, onChange, inlineCustom = false }: { section: 'reminder' | 'repeat'; draft: TaskDraft; busy: boolean; onChange(draft: TaskDraft): void; inlineCustom?: boolean }) {
   const [customReminder, setCustomReminder] = useState('')
   const [reminderError, setReminderError] = useState('')
   const due = draftDueAt(draft)
@@ -50,10 +50,10 @@ export default function TaskScheduleSettings({ section, draft, busy, onChange }:
     <p className="tasks-schedule-hint">{due === null ? '也可单独设置提醒，无需截止日期。' : '修改截止时间时，提醒会同步平移。'}应用关闭或休眠时错过的提醒会在恢复后逐项补发通知。</p>
     </> : <>
     {due === null && <p className="tasks-schedule-hint">请先设置截止时间，再选择重复规则。</p>}
-    <label className="tasks-schedule-choice"><span>重复</span><select aria-label="任务重复规则" value={draft.recurrence} disabled={due === null} onChange={e => {
+    {!inlineCustom && <label className="tasks-schedule-choice"><span>重复</span><select aria-label="任务重复规则" value={draft.recurrence} disabled={due === null} onChange={e => {
       const recurrence = e.target.value as TaskRecurrence
       onChange({ ...draft, recurrence, recurrenceIndex: 1, recurrenceAnchorAt: due, repeatRule: recurrence === 'custom' ? (draft.repeatRule ?? repeatRuleFor(draft.recurrence === 'none' ? 'daily' : draft.recurrence)) : null })
-    }}>{Object.entries(RECURRENCE_LABELS).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+    }}>{Object.entries(RECURRENCE_LABELS).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>}
     {draft.recurrence === 'custom' && <div className="tasks-repeat-custom">
       <label className="tasks-schedule-choice"><span>计算方式</span><select aria-label="重复计算方式" value={rule.basis} disabled={rule.frequency === 'lunarYearly'} onChange={e => changeRule({ basis: e.target.value as TaskRepeatRule['basis'], weekdays: undefined, monthDays: undefined })}><option value="scheduled">按到期时间</option><option value="completed">按完成时间</option></select></label>
       <div className="tasks-repeat-interval"><span>每隔</span><input type="number" aria-label="重复间隔" min={1} max={365} value={rule.interval} onChange={e => changeRule({ interval: Number(e.target.value) })} /><select aria-label="重复频率" value={rule.frequency} onChange={e => changeRule({ frequency: e.target.value as TaskRepeatRule['frequency'], weekdays: undefined, monthDays: undefined, lunarMonth: undefined, lunarDay: undefined, ...(e.target.value === 'lunarYearly' ? { basis: 'scheduled' } : {}) })}>{Object.entries(units).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>

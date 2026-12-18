@@ -1,6 +1,12 @@
-import { useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { TaskRecord } from '@chopchop/shared'
 import type { useConfirm } from '../common/ConfirmProvider'
+import { playTaskCompleteSound, playTaskReopenSound } from '../../utils/sound'
+
+export interface TaskToastNotice {
+  text: string
+  undoTaskId?: string
+}
 
 interface Options {
   reload(silent?: boolean): void
@@ -9,16 +15,96 @@ interface Options {
   setTasks?: Dispatch<SetStateAction<TaskRecord[]>>
   doneTasks?: TaskRecord[]
   setDoneTasks?: Dispatch<SetStateAction<TaskRecord[]>>
+  /** Whether the current view hides completed tasks (triggers collapse-exit animation). */
+  exitOnComplete?: boolean
+  /** Whether the current view only shows completed tasks (triggers collapse-exit animation on reopen). */
+  exitOnReopen?: boolean
+  /** Called right when a task completion starts (for Today Zero detection). */
+  onTaskCompleted?: (task: TaskRecord, delayMs: number) => void
   onError(message: string): void
-  onNotice(message: string): void
+  onNotice(message: string | TaskToastNotice): void
   confirm: ReturnType<typeof useConfirm>
 }
 
-/** Single-task commands with optimistic local state updates for instant, flicker-free interactions. */
-export function useTaskCommands({ reload, changeSeq, tasks, setTasks, doneTasks, setDoneTasks, onError, onNotice, confirm }: Options) {
+const COMPLETE_EXIT_MS = 440
+const COMPLETE_STAY_MS = 280
+const REOPEN_EXIT_MS = 380
+const REOPEN_STAY_MS = 240
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function truncateTitle(title: string, max = 18): string {
+  const trimmed = title.trim()
+  return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed
+}
+
+/** Single-task commands with optimistic local state updates and smooth complete/reopen transitions. */
+export function useTaskCommands({
+  reload,
+  changeSeq,
+  tasks,
+  setTasks,
+  doneTasks,
+  setDoneTasks,
+  exitOnComplete = true,
+  exitOnReopen = false,
+  onTaskCompleted,
+  onError,
+  onNotice,
+  confirm
+}: Options) {
   const actionLock = useRef(false)
   const [actionPending, setActionPending] = useState(false)
   const pendingIds = useRef(new Set<string>())
+  const inFlightComplete = useRef(new Map<string, Promise<unknown>>())
+  const inFlightReopen = useRef(new Map<string, Promise<unknown>>())
+  const [completingTasks, setCompletingTasks] = useState<Record<string, TaskRecord>>({})
+  const [reopeningTasks, setReopeningTasks] = useState<Record<string, TaskRecord>>({})
+  const completionTimers = useRef(new Map<string, number>())
+  const reopenTimers = useRef(new Map<string, number>())
+  const exitOnCompleteRef = useRef(exitOnComplete)
+  exitOnCompleteRef.current = exitOnComplete
+  const exitOnReopenRef = useRef(exitOnReopen)
+  exitOnReopenRef.current = exitOnReopen
+  const onTaskCompletedRef = useRef(onTaskCompleted)
+  onTaskCompletedRef.current = onTaskCompleted
+
+  useEffect(() => () => {
+    for (const timer of completionTimers.current.values()) window.clearTimeout(timer)
+    completionTimers.current.clear()
+    for (const timer of reopenTimers.current.values()) window.clearTimeout(timer)
+    reopenTimers.current.clear()
+  }, [])
+
+  const clearCompleting = (id: string) => {
+    const timer = completionTimers.current.get(id)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      completionTimers.current.delete(id)
+    }
+    setCompletingTasks(prev => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
+
+  const clearReopening = (id: string) => {
+    const timer = reopenTimers.current.get(id)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      reopenTimers.current.delete(id)
+    }
+    setReopeningTasks(prev => {
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
 
   const performAction = async (operation: () => Promise<unknown>) => {
     if (actionLock.current) return
@@ -40,68 +126,140 @@ export function useTaskCommands({ reload, changeSeq, tasks, setTasks, doneTasks,
   }
 
   const complete = (id: string) => {
-    if (pendingIds.current.has(id)) return
-    const target = tasks?.find(t => t.id === id)
+    if (pendingIds.current.has(id) || completionTimers.current.has(id)) return
+    const reopeningTarget = reopeningTasks[id]
+    if (reopeningTarget) clearReopening(id)
+    const inflightReopen = inFlightReopen.current.get(id)
+    const target = tasks?.find(t => t.id === id) ?? (reopeningTarget ? { ...reopeningTarget, status: 'open' as const, completedAt: null } : undefined)
     if (!target || !setTasks || !setDoneTasks) {
       void performAction(() => window.electronAPI.tasks.complete(id))
       return
     }
     pendingIds.current.add(id)
     onError('')
-    onNotice('')
+    playTaskCompleteSound()
+    const label = truncateTitle(target.title)
+    onNotice({ text: `已完成「${label}」`, undoTaskId: id })
+
     const now = Date.now()
     const optimisticDone: TaskRecord = { ...target, status: 'done', completedAt: now, updatedAt: now }
-    setTasks(prev => prev.filter(t => t.id !== id))
-    setDoneTasks(prev => [optimisticDone, ...prev.filter(t => t.id !== id)])
+    const delayMs = prefersReducedMotion() ? 0 : (exitOnCompleteRef.current ? COMPLETE_EXIT_MS : COMPLETE_STAY_MS)
+    onTaskCompletedRef.current?.(target, delayMs)
 
-    void window.electronAPI.tasks.complete(id)
+    const finalizeLocalMove = () => {
+      setTasks(prev => prev.filter(t => t.id !== id))
+      setDoneTasks(prev => [optimisticDone, ...prev.filter(t => t.id !== id)])
+    }
+
+    if (delayMs > 0) {
+      setCompletingTasks(prev => ({ ...prev, [id]: target }))
+      const timer = window.setTimeout(() => {
+        completionTimers.current.delete(id)
+        setCompletingTasks(prev => {
+          if (!(id in prev)) return prev
+          const next = { ...prev }
+          delete next[id]
+          return next
+        })
+        finalizeLocalMove()
+      }, delayMs)
+      completionTimers.current.set(id, timer)
+    } else {
+      finalizeLocalMove()
+    }
+
+    const runComplete = () => window.electronAPI.tasks.complete(id)
+    const request = (inflightReopen ? inflightReopen.then(runComplete, runComplete) : runComplete())
       .then(result => {
         // Server may return { completed, next } for completion-based recurring tasks
         const payload = result as unknown as { completed?: TaskRecord; next?: TaskRecord } | TaskRecord
         if (payload && typeof payload === 'object' && 'next' in payload && payload.next) {
           const spawned = payload.next
           setTasks(prev => [spawned, ...prev.filter(t => t.id !== spawned.id)])
+          onNotice({ text: `已完成「${label}」，已生成下一期`, undoTaskId: id })
         }
       })
       .catch(reason => {
+        clearCompleting(id)
         setTasks(prev => [target, ...prev.filter(t => t.id !== id)])
         setDoneTasks(prev => prev.filter(t => t.id !== id))
+        onNotice('')
         onError(reason instanceof Error ? reason.message : String(reason))
       })
       .finally(() => {
+        inFlightComplete.current.delete(id)
         pendingIds.current.delete(id)
       })
+    inFlightComplete.current.set(id, request)
   }
 
   const reopen = (id: string) => {
-    if (pendingIds.current.has(id)) return
-    const target = doneTasks?.find(t => t.id === id)
+    const animatingTarget = completingTasks[id]
+    if (animatingTarget) clearCompleting(id)
+    if (reopenTimers.current.has(id)) return
+    const inflight = inFlightComplete.current.get(id)
+    if (pendingIds.current.has(id) && !animatingTarget && !inflight) return
+    const target = doneTasks?.find(t => t.id === id) ?? (animatingTarget ? { ...animatingTarget, status: 'done' as const } : undefined)
     if (!target || !setTasks || !setDoneTasks) {
       void performAction(() => window.electronAPI.tasks.reopen(id))
       return
     }
     pendingIds.current.add(id)
     onError('')
-    onNotice('')
+    playTaskReopenSound()
+    const label = truncateTitle(target.title)
+    onNotice(`已恢复「${label}」`)
+
     const now = Date.now()
     const optimisticOpen: TaskRecord = { ...target, status: 'open', completedAt: null, updatedAt: now }
-    setDoneTasks(prev => prev.filter(t => t.id !== id))
-    setTasks(prev => [optimisticOpen, ...prev.filter(t => t.id !== id)])
+    // If the user clicked Undo while the task was still mid-completion animation, snap back immediately
+    const delayMs = (animatingTarget || prefersReducedMotion())
+      ? 0
+      : (exitOnReopenRef.current ? REOPEN_EXIT_MS : REOPEN_STAY_MS)
 
-    void window.electronAPI.tasks.reopen(id)
+    const finalizeLocalRestore = () => {
+      setDoneTasks(prev => prev.filter(t => t.id !== id))
+      setTasks(prev => [optimisticOpen, ...prev.filter(t => t.id !== id)])
+    }
+
+    if (delayMs > 0) {
+      setReopeningTasks(prev => ({ ...prev, [id]: target }))
+      const timer = window.setTimeout(() => {
+        reopenTimers.current.delete(id)
+        setReopeningTasks(prev => {
+          if (!(id in prev)) return prev
+          const next = { ...prev }
+          delete next[id]
+          return next
+        })
+        finalizeLocalRestore()
+      }, delayMs)
+      reopenTimers.current.set(id, timer)
+    } else {
+      finalizeLocalRestore()
+    }
+
+    const runReopen = () => window.electronAPI.tasks.reopen(id)
+    const request = (inflight ? inflight.then(runReopen, runReopen) : runReopen())
       .catch(reason => {
+        clearReopening(id)
         setDoneTasks(prev => [target, ...prev.filter(t => t.id !== id)])
         setTasks(prev => prev.filter(t => t.id !== id))
+        onNotice('')
         onError(reason instanceof Error ? reason.message : String(reason))
       })
       .finally(() => {
+        inFlightReopen.current.delete(id)
         pendingIds.current.delete(id)
       })
+    inFlightReopen.current.set(id, request)
   }
 
   const remove = async (id: string) => {
     if (!await confirm({ title: '删除任务', message: '将这个任务移入回收站？之后可以恢复。' })) return
     if (pendingIds.current.has(id)) return
+    clearCompleting(id)
+    clearReopening(id)
     const openTarget = tasks?.find(t => t.id === id)
     const doneTarget = doneTasks?.find(t => t.id === id)
     if ((!openTarget && !doneTarget) || !setTasks || !setDoneTasks) {
@@ -125,5 +283,5 @@ export function useTaskCommands({ reload, changeSeq, tasks, setTasks, doneTasks,
       })
   }
 
-  return { actionLock, actionPending, setActionPending, performAction, complete, reopen, remove }
+  return { actionLock, actionPending, setActionPending, performAction, complete, reopen, remove, completingTasks, reopeningTasks }
 }

@@ -1,6 +1,7 @@
 ﻿import { repeatRuleFor } from '@chopchop/shared'
 import { isOverdue, type TaskRecord } from '@chopchop/shared'
 import TaskUtilityDialog from './TaskUtilityDialog'
+import TaskCompleteButton from './TaskCompleteButton'
 import TaskIcon from './TaskIcon'
 
 export function foldOverdueOccurrences(visible: TaskRecord[], open: TaskRecord[], now: number, focusedId?: string) {
@@ -38,8 +39,8 @@ export function OverdueCount({ count, onClick }: { count: number; onClick(): voi
     title={`${count} 次逾期，点击查看明细`} onClick={onClick}>×{count}</button>
 }
 
-export function OverdueDetails({ members, onClose, onEdit, onComplete, onDelete, onCompleteAll, onDeleteAll, error, busy }: {
-  members: TaskRecord[]; onClose(): void; onEdit(task: TaskRecord): void; onComplete(id: string): void; onDelete?(id: string): void; onCompleteAll(): void; onDeleteAll?(): void; error: string; busy: boolean
+export function OverdueDetails({ members, onClose, onEdit, onComplete, onDelete, onCompleteAll, onDeleteAll, completingTasks = {}, error, busy }: {
+  members: TaskRecord[]; onClose(): void; onEdit(task: TaskRecord): void; onComplete(id: string): void; onDelete?(id: string): void; onCompleteAll(): void; onDeleteAll?(): void; completingTasks?: Record<string, TaskRecord>; error: string; busy: boolean
 }) {
   const ordered = [...members].sort((a, b) => b.dueAt! - a.dueAt!)
   const months = new Map<string, TaskRecord[]>()
@@ -71,8 +72,9 @@ export function OverdueDetails({ members, onClose, onEdit, onComplete, onDelete,
         <ul>{tasks.map(task => {
           const date = new Date(task.dueAt!)
           const label = occurrenceDate.format(date)
-          return <li key={task.id} data-priority={task.priority}>
-            <button type="button" className="tasks-complete" disabled={busy} title="完成这期任务" aria-label={`完成 ${task.title} ${label}`} onClick={() => onComplete(task.id)} />
+          const isCompleting = task.id in completingTasks
+          return <li key={task.id} data-priority={task.priority} data-completing={isCompleting ? 'exit' : undefined}>
+            <TaskCompleteButton done={false} completing={isCompleting} disabled={busy} title="完成这期任务" ariaLabel={`完成 ${task.title} ${label}`} onClick={() => onComplete(task.id)} />
             <time dateTime={date.toISOString()}>
               <strong>{date.getDate()}日</strong><small>{occurrenceWeekday.format(date)}</small>
               <small>{occurrenceTime.format(date)} 截止</small>

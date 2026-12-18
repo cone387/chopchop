@@ -153,19 +153,17 @@
 
 @keyframes select-appear { from { opacity: 0; } to { opacity: 1; } }
 
-/* Task properties use inline selectors, including their hover and open states. */
-#root .tasks-composer .tasks-select > summary,
-#root .tasks-composer .tasks-select > summary:is(:hover, :focus, :focus-visible, :active) {
-  border: 0;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
+/* Composer uses quiet inline property controls styled in Tasks.css. */
+#root .tasks-composer .tasks-select > summary {
+  min-height: 26px;
+  padding: 0 var(--space-3);
+  border-color: transparent;
+  border-radius: var(--radius-md);
+  background-color: transparent;
+  font-size: var(--font-xs);
+  line-height: 1;
 }
-#root .tasks-composer .tasks-select > summary:is(:hover, :focus-visible),
-#root .tasks-composer .tasks-select[open] > summary {
-  background: var(--hover-bg);
-}
-#root .tasks-composer .tasks-select-options { border: 0; }
+#root .tasks-composer .tasks-select-options { border: 1px solid var(--border); }
 
 @media (prefers-reduced-motion: reduce) {
   #root select, #root select::picker-icon, #root .tasks-select > summary { transition: none; }

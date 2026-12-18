@@ -1,16 +1,50 @@
 import TaskScheduleSettings from './TaskScheduleSettings'
 import TaskCollectionDialog from './TaskCollectionDialog'
-import { draftReminderTimes, reminderSummary } from './taskDraftScheduling'
-import { repeatDescription } from '@chopchop/shared'
+import { draftDueAt, draftReminderTimes } from './taskDraftScheduling'
+import { repeatRuleFor } from '@chopchop/shared'
 import TaskDateTimePicker from '../common/DateTimePicker'
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
 import { useConfirm } from '../common/ConfirmProvider'
-import type { RemindChoiceId, TaskChecklistItem, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskSelectField } from '@chopchop/shared'
+import type { RemindChoiceId, TaskChecklistItem, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskRecurrence, TaskSelectField } from '@chopchop/shared'
 import { PRIORITY_LABELS, REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
 import TaskDatePicker from './TaskDatePicker'
 import TaskSelect from './TaskSelect'
 import TaskIcon from './TaskIcon'
 import type { TaskDisplayGroup } from './taskViewPreferences'
+
+const RECENT_PROJECTS_KEY = 'chopchop:recent-projects'
+const MAX_QUICK_PROJECTS = 4
+const REMIND_QUICK_PRESETS = [
+  { id: 'due', label: '截止时', offset: 0 },
+  { id: 'm5', label: '提前 5 分', offset: 300000 },
+  { id: 'm30', label: '提前 30 分', offset: 1800000 },
+  { id: 'h1', label: '提前 1 小时', offset: 3600000 },
+  { id: 'd1', label: '提前 1 天', offset: 86400000 }
+] as const
+const REPEAT_QUICK_CHOICES: { id: TaskRecurrence; label: string }[] = [
+  { id: 'none', label: '不重复' },
+  { id: 'daily', label: '每天' },
+  { id: 'weekdays', label: '工作日' },
+  { id: 'weekly', label: '每周' },
+  { id: 'monthly', label: '每月' },
+  { id: 'yearly', label: '每年' },
+  { id: 'lunarYearly', label: '农历' },
+  { id: 'custom', label: '自定义' }
+]
+
+function readRecentProjectIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_PROJECTS_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []
+  } catch { return [] }
+}
+
+function recordRecentProjectId(id: string): string[] {
+  const next = [id, ...readRecentProjectIds().filter(item => item !== id)].slice(0, 8)
+  try { window.localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(next)) } catch { /* ignore storage errors */ }
+  return next
+}
 
 export interface TaskDraft {
   checklist?: TaskRecord['checklist']
@@ -47,16 +81,17 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
   fields: TaskSelectField[]
   busy: boolean
   error: string
-  dialogRef: RefObject<HTMLDivElement>
+  dialogRef: RefObject<HTMLDivElement | null>
   onChange: (draft: TaskDraft) => void
   onCreateProject: (name: string, groupId: string) => Promise<TaskProject | null>
   onClose: () => void
   onSubmit: (event: FormEvent) => void
 }) {
   const defaultGroupId = groups.find(group => group.isDefault)?.id ?? ''
-  let repeatLabel = '自定义重复（待完善）'
-  try { repeatLabel = repeatDescription(draft.recurrence, draft.repeatRule) } catch { /* Keep incomplete rules editable; validation stays in the settings panel. */ }
   const [groupId, setGroupId] = useState(() => projects.find(project => project.id === draft.projectId)?.groupId ?? defaultGroupId)
+  const [scheduleDialog, setScheduleDialog] = useState<'reminder' | 'repeat' | null>(null)
+  const scheduleDialogRef = useRef<HTMLDialogElement>(null)
+  const scheduleBackdropDown = useRef(false)
   const [projectName, setProjectName] = useState('')
   const [projectDialogGroup, setProjectDialogGroup] = useState<string | null>(null)
   const [projectError, setProjectError] = useState('')
@@ -74,6 +109,7 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
   }
   useEffect(() => { if (active && itemDialogOpen) itemDialogRef.current?.showModal() }, [active, itemDialogOpen])
+  useEffect(() => { if (active && scheduleDialog) scheduleDialogRef.current?.showModal() }, [active, scheduleDialog])
   const closeItemDialog = () => { setItemDialogOpen(false); setNewItem(''); setNewItemDue(''); setNewItemRemind('none') }
   const original = useRef(JSON.stringify(draft))
   const confirm = useConfirm()
@@ -138,13 +174,60 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     onChange({ ...draft, checklist: [...draft.checklist ?? [], { id: crypto.randomUUID(), title: newItem.trim(), done: false, dueAt, reminders: at === null ? [] : [{ at, firedAt: null }] }] })
     closeItemDialog()
   }
-  const groupProjects = projects.filter(project => (project.groupId ?? defaultGroupId) === groupId && (!project.archivedAt || project.id === draft.projectId))
-  const hasSelectedProject = groupProjects.some(project => project.id === draft.projectId)
-  const changeGroup = (id: string) => {
-    if (id === groupId) return
-    const project = projects.find(project => (project.groupId ?? defaultGroupId) === id && !project.archivedAt)
-    setGroupId(id); setProjectName('')
-    onChange({ ...draft, projectId: project?.id ?? '' })
+  const projectPickerId = useId()
+  const projectPickerRef = useRef<HTMLDetailsElement>(null)
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false)
+  const [recentProjectIds, setRecentProjectIds] = useState<string[]>(() => readRecentProjectIds())
+  const availableProjects = projects.filter(project => !project.archivedAt || project.id === draft.projectId)
+  const selectedProject = projects.find(project => project.id === draft.projectId) ?? null
+  const hasSelectedProject = Boolean(selectedProject)
+  const selectedGroup = groups.find(group => group.id === (selectedProject?.groupId ?? groupId)) ?? groups.find(group => group.isDefault) ?? groups[0]
+  const quickProjects = (() => {
+    const picked: TaskProject[] = []
+    const add = (project: TaskProject | undefined) => {
+      if (project && !picked.some(item => item.id === project.id) && picked.length < MAX_QUICK_PROJECTS) picked.push(project)
+    }
+    add(selectedProject ?? undefined)
+    for (const id of recentProjectIds) add(availableProjects.find(project => project.id === id))
+    for (const project of availableProjects) if (project.isFavorite || project.isDefault) add(project)
+    for (const project of availableProjects) add(project)
+    return picked
+  })()
+  const selectProject = (project: TaskProject) => {
+    setGroupId(project.groupId ?? defaultGroupId)
+    setRecentProjectIds(recordRecentProjectId(project.id))
+    onChange({ ...draft, projectId: project.id })
+  }
+  const due = draftDueAt(draft)
+  const reminderTimes = draftReminderTimes(draft)
+  const activeRemindOffset = due !== null && reminderTimes.length === 1
+    ? REMIND_QUICK_PRESETS.find(preset => due - preset.offset === reminderTimes[0])?.offset ?? null
+    : null
+  const hasCustomReminder = reminderTimes.length > 1 || (reminderTimes.length === 1 && activeRemindOffset === null)
+  const applyQuickRemind = (offset: number | null) => {
+    if (offset === null) {
+      onChange({ ...draft, remind: 'none', reminderOffsets: [], reminderTimes: [] })
+      return
+    }
+    if (due === null) return
+    onChange({ ...draft, remind: 'none', reminderOffsets: [offset], reminderTimes: [] })
+  }
+  const applyRecurrence = (recurrence: TaskRecurrence) => {
+    if (recurrence !== 'none' && due === null) return
+    onChange({
+      ...draft,
+      recurrence,
+      recurrenceIndex: 1,
+      recurrenceAnchorAt: due,
+      repeatRule: recurrence === 'custom'
+        ? (draft.repeatRule ?? repeatRuleFor(draft.recurrence === 'none' ? 'daily' : draft.recurrence))
+        : null
+    })
+  }
+  const openProjectDialog = (targetGroupId: string) => {
+    setProjectName('')
+    setProjectError('')
+    setProjectDialogGroup(targetGroupId)
   }
   const createProject = async (event: FormEvent) => {
     event.preventDefault()
@@ -155,6 +238,7 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
       const project = await onCreateProject(projectName.trim(), projectDialogGroup)
       if (project) {
         setGroupId(projectDialogGroup)
+        setRecentProjectIds(recordRecentProjectId(project.id))
         onChange({ ...draft, projectId: project.id })
         setProjectDialogGroup(null)
       }
@@ -177,53 +261,142 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
           }}>
         {error && <p role="alert" className="tasks-error">{error}</p>}
         {draft.source && <p className="tasks-composer-hint">来源：{draft.source.label}。{draft.id ? '可通过任务卡片回看原始内容。' : '创建后可回看来源；取消不会创建任务。'}</p>}
-        <label className="tasks-composer-title">
-          <span className="sr-only">标题</span>
-          <input value={draft.title} disabled={busy} onChange={e => onChange({ ...draft, title: e.target.value })}
-            autoFocus aria-label="任务标题" placeholder={draft.id ? "任务标题" : "准备做些什么？"} />
-        </label>
-        <div className="tasks-composer-properties">
-          <div className="tasks-select-field">
-            <span>清单分组</span>
-            <TaskSelect label="任务分组" value={groupId} disabled={busy} onChange={changeGroup} options={groups.map(group => ({ value: group.id, label: group.name }))} />
-          </div>
-          <div className="tasks-select-field">
-            <span>所属清单</span>
-            <TaskSelect label="任务清单" value={draft.projectId} disabled={busy || groupProjects.length === 0} onChange={projectId => onChange({ ...draft, projectId })} options={groupProjects.map(project => ({ value: project.id, label: project.name + (project.archivedAt ? '（已归档）' : '') }))} />
-          </div>
+        <div className="tasks-composer-content">
+          <label className="tasks-composer-title">
+            <span className="sr-only">标题</span>
+            <input value={draft.title} disabled={busy} onChange={e => onChange({ ...draft, title: e.target.value })}
+              autoFocus aria-label="任务标题" placeholder={draft.id ? "任务标题" : "准备做些什么？"} />
+          </label>
+          <label className="tasks-composer-description">
+            <span className="sr-only">任务描述</span>
+            <textarea value={draft.note} disabled={busy} onChange={e => onChange({ ...draft, note: e.target.value })} aria-label="任务备注" placeholder="补充背景、目标或需要注意的事情…" rows={3} />
+          </label>
         </div>
-        {displayGroups.length > 0 && <div className="tasks-composer-properties"><div className="tasks-select-field">
-          <span>当前视图分组</span>
-          <TaskSelect label="任务展示分组" value={draft.displayGroupId ?? ''} disabled={busy} onChange={displayGroupId => onChange({ ...draft, displayGroupId })} options={[{ value: '', label: '未分组' }, ...displayGroups.map(group => ({ value: group.id, label: group.name }))]} />
-        </div></div>}
-        {groupProjects.length === 0 && <div className="tasks-composer-new-project">
-          <p>这个分组还没有可用清单，创建一个后即可保存任务。</p>
-          <button type="button" disabled={busy} onClick={() => { setProjectName(''); setProjectError(''); setProjectDialogGroup(groupId) }}>新建清单</button>
-        </div>}
-        <div className="tasks-composer-properties">
-          <div className="tasks-select-field">
-            <span>优先级</span>
-            <div className="tasks-priority-options" role="group" aria-label="任务优先级">
-              {(['high', 'medium', 'low'] as TaskPriority[]).map(priority => <button key={priority} type="button" disabled={busy} data-priority={priority} aria-pressed={draft.priority === priority} onClick={() => onChange({ ...draft, priority })}><span aria-hidden="true" />{PRIORITY_LABELS[priority]}</button>)}
+        <div className="tasks-composer-meta" aria-label="任务属性">
+          <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">清单</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="所属清单">
+              {quickProjects.map(project => (
+                <button key={project.id} type="button" className="tasks-inline-option" data-tone="project" disabled={busy}
+                  aria-pressed={project.id === draft.projectId}
+                  onClick={() => selectProject(project)}>
+                  {project.name}{project.archivedAt ? '（已归档）' : ''}
+                </button>
+              ))}
+              <details ref={projectPickerRef} className="tasks-tool-menu tasks-select tasks-project-picker" onToggle={event => setProjectPickerOpen(event.currentTarget.open)}>
+                <summary role="combobox" aria-label="选择更多清单" aria-controls={projectPickerId} aria-haspopup="listbox" aria-expanded={projectPickerOpen} aria-disabled={busy}
+                  tabIndex={busy ? -1 : 0} onClick={event => { if (busy) event.preventDefault() }}>
+                  <span>{availableProjects.length > quickProjects.length ? '更多' : '全部'}</span>
+                  <TaskIcon name="chevron" />
+                </summary>
+                <div id={projectPickerId} className="tasks-item-menu-popover tasks-select-options tasks-project-picker-menu" role="listbox" aria-label="所属清单">
+                  {groups.map(group => {
+                    const items = projects.filter(project => (project.groupId ?? defaultGroupId) === group.id && (!project.archivedAt || project.id === draft.projectId))
+                    return <div className="tasks-project-picker-group" key={group.id}>
+                      {groups.length > 1 && <div className="tasks-project-group-label">{group.name}</div>}
+                      {items.map(project => <button key={project.id} type="button" role="option" aria-selected={project.id === draft.projectId}
+                        onClick={() => { selectProject(project); projectPickerRef.current?.querySelector<HTMLElement>('summary')?.focus() }}>
+                        <span>{project.name}{project.archivedAt ? '（已归档）' : ''}</span>
+                        {project.id === draft.projectId && <span aria-hidden="true">✓</span>}
+                      </button>)}
+                      {items.length === 0 && <button type="button" className="tasks-project-picker-create" onClick={() => openProjectDialog(group.id)}>
+                        <span>+ 在「{group.name}」新建清单</span>
+                      </button>}
+                    </div>
+                  })}
+                  <div className="tasks-project-picker-footer">
+                    <button type="button" className="tasks-project-picker-create" onClick={() => openProjectDialog(selectedGroup?.id ?? defaultGroupId)}>
+                      <TaskIcon name="plus" /><span>新建清单</span>
+                    </button>
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
-
-        </div>
-        <div className="tasks-composer-properties"><div className="tasks-select-field"><span>时间安排</span><TaskDatePicker draft={draft} busy={busy} onChange={onChange} /></div></div>
-        {(['reminder', 'repeat'] as const).map(section => <div className="tasks-composer-properties" key={section}><div className="tasks-select-field">
-          <span>{section === 'reminder' ? '提醒' : '重复'}</span>
-          <details className="tasks-tool-menu tasks-schedule-property">
-            <summary aria-label={section === 'reminder' ? '设置任务提醒' : '设置任务重复'} aria-disabled={busy} onClick={event => { if (busy) event.preventDefault() }}><span>{section === 'reminder' ? reminderSummary(draftReminderTimes(draft)) : repeatLabel}</span><TaskIcon name="chevron" /></summary>
-            <div className="tasks-item-menu-popover tasks-schedule-property-popover" role="group" aria-label={section === 'reminder' ? '任务提醒设置' : '任务重复设置'}>
-              <div className="tasks-date-page"><TaskScheduleSettings section={section} draft={draft} busy={busy} onChange={onChange} /></div>
-              <footer className="tasks-calendar-footer"><button type="button">完成</button></footer>
+          {availableProjects.length === 0 && <div className="tasks-composer-new-project">
+            <span>还没有可用清单，创建一个后即可保存任务。</span>
+            <button type="button" disabled={busy} onClick={() => openProjectDialog(selectedGroup?.id ?? defaultGroupId)}>新建清单</button>
+          </div>}
+          <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">优先级</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="任务优先级">
+              {(['high', 'medium', 'low'] as TaskPriority[]).map(priority => (
+                <button key={priority} type="button" className="tasks-inline-option tasks-priority-block" disabled={busy}
+                  data-priority={priority} aria-pressed={draft.priority === priority}
+                  onClick={() => onChange({ ...draft, priority })}>
+                  {PRIORITY_LABELS[priority]}
+                </button>
+              ))}
             </div>
-          </details>
-        </div></div>)}
-        <label className="tasks-composer-description">
-          <span><TaskIcon name="edit" />任务描述</span>
-          <textarea value={draft.note} disabled={busy} onChange={e => onChange({ ...draft, note: e.target.value })} aria-label="任务备注" placeholder="补充背景、目标或需要注意的事情…" rows={4} />
-        </label>
+          </div>
+          <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">时间</span>
+            <div className="tasks-composer-prop-controls">
+              <TaskDatePicker draft={draft} busy={busy} onChange={onChange} />
+            </div>
+          </div>
+          <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">提醒</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="任务提醒">
+              <button type="button" className="tasks-inline-option" data-tone="neutral" disabled={busy}
+                aria-pressed={reminderTimes.length === 0}
+                onClick={() => applyQuickRemind(null)}>不提醒</button>
+              {REMIND_QUICK_PRESETS.map(preset => (
+                <button key={preset.id} type="button" className="tasks-inline-option" data-tone="reminder"
+                  disabled={busy || due === null} title={due === null ? '请先设置截止时间' : undefined}
+                  aria-pressed={activeRemindOffset === preset.offset}
+                  onClick={() => applyQuickRemind(preset.offset)}>{preset.label}</button>
+              ))}
+              <button type="button" className="tasks-inline-option" data-tone="reminder" disabled={busy}
+                aria-haspopup="dialog" aria-pressed={hasCustomReminder}
+                onClick={() => setScheduleDialog('reminder')}>
+                {hasCustomReminder ? `自定义 (${reminderTimes.length})` : '自定义'}
+              </button>
+            </div>
+          </div>
+          <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">重复</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="任务重复">
+              {REPEAT_QUICK_CHOICES.map(choice => (
+                <button key={choice.id} type="button" className="tasks-inline-option"
+                  data-tone={choice.id === 'none' ? 'neutral' : 'repeat'}
+                  disabled={busy || (choice.id !== 'none' && due === null)}
+                  title={choice.id !== 'none' && due === null ? '请先设置截止时间' : undefined}
+                  aria-haspopup={choice.id === 'custom' ? 'dialog' : undefined}
+                  aria-pressed={draft.recurrence === choice.id}
+                  onClick={() => {
+                    applyRecurrence(choice.id)
+                    if (choice.id === 'custom' && due !== null) setScheduleDialog('repeat')
+                  }}>{choice.label}</button>
+              ))}
+            </div>
+          </div>
+          {displayGroups.length > 0 && <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">分组</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="任务展示分组">
+              {displayGroups.length <= 3 ? <>
+                <button type="button" className="tasks-inline-option" data-tone="neutral" disabled={busy} aria-pressed={!draft.displayGroupId}
+                  onClick={() => onChange({ ...draft, displayGroupId: '' })}>未分组</button>
+                {displayGroups.map(group => (
+                  <button key={group.id} type="button" className="tasks-inline-option" data-tone="project" disabled={busy}
+                    aria-pressed={draft.displayGroupId === group.id}
+                    onClick={() => onChange({ ...draft, displayGroupId: group.id })}>{group.name}</button>
+                ))}
+              </> : <TaskSelect label="任务展示分组" active={Boolean(draft.displayGroupId)} value={draft.displayGroupId ?? ''} disabled={busy}
+                onChange={displayGroupId => onChange({ ...draft, displayGroupId })}
+                options={[{ value: '', label: '未分组' }, ...displayGroups.map(group => ({ value: group.id, label: group.name }))]} />}
+            </div>
+          </div>}
+          {fields.length > 0 && <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">字段</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="自定义字段">
+              {fields.map(field => <TaskSelect key={field.id} label={`任务 ${field.name}`} prefix={field.name} active={Boolean(draft.customFields[field.id])}
+                value={draft.customFields[field.id] ?? ''} disabled={busy}
+                onChange={value => onChange({ ...draft, customFields: { ...draft.customFields, [field.id]: value } })}
+                options={[{ value: '', label: '未设置' }, ...field.options.map(option => ({ value: option.id, label: option.name }))]} />)}
+            </div>
+          </div>}
+        </div>
         <section className="tasks-checklist-editor" aria-label="子项" aria-disabled={busy}>
           <div className="tasks-checklist-heading"><button type="button" className="tasks-checklist-collapse" aria-expanded={itemsExpanded} aria-controls="tasks-editor-checklist" onClick={() => setItemsExpanded(value => !value)}><span className="tasks-disclosure-icon" data-expanded={itemsExpanded}><TaskIcon name="disclosure" /></span>子项 {draft.checklist?.filter(item => item.done).length ?? 0}/{draft.checklist?.length ?? 0}</button><button type="button" aria-label="新增子项" title="新增子项" disabled={busy || (draft.checklist?.length ?? 0) >= 100} onClick={() => { setItemsExpanded(true); setItemDialogOpen(true) }}><TaskIcon name="plus" /></button></div>
           <div id="tasks-editor-checklist" className="tasks-checklist-items" hidden={!itemsExpanded}>
@@ -253,12 +426,6 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
           </div>)}
           </div>
         </section>
-        {fields.length > 0 && <div className="tasks-composer-properties tasks-composer-custom-fields" role="group" aria-label="自定义字段">
-          {fields.map(field => <div className="tasks-select-field" key={field.id}>
-            <span>{field.name}</span>
-            <TaskSelect label={`任务 ${field.name}`} value={draft.customFields[field.id] ?? ''} disabled={busy} onChange={value => onChange({ ...draft, customFields: { ...draft.customFields, [field.id]: value } })} options={[{ value: '', label: '未设置' }, ...field.options.map(option => ({ value: option.id, label: option.name }))]} />
-          </div>)}
-        </div>}
         <div className="tasks-form-actions"><span className="tasks-composer-hint">{draft.id ? "修改后保存即可更新任务" : "填写标题即可创建任务"}</span>
           <button type="button" disabled={busy} onClick={() => void requestClose()}>取消</button>
           <button type="submit" disabled={busy || !draft.title.trim() || !hasSelectedProject}>{busy ? '保存中…' : draft.id ? '保存' : '创建'}</button>
@@ -266,6 +433,25 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
           </form>
         </div>
       </div>
+      {active && scheduleDialog && <dialog ref={scheduleDialogRef} className="tasks-dialog tasks-subitem-dialog tasks-custom-schedule-dialog" aria-labelledby="tasks-custom-schedule-title"
+        onCancel={event => { event.preventDefault(); setScheduleDialog(null) }}
+        onKeyDown={event => event.stopPropagation()}
+        onMouseDown={event => { scheduleBackdropDown.current = event.target === event.currentTarget && isOutsideDialog(event) }}
+        onClick={event => {
+          if (scheduleBackdropDown.current && event.target === event.currentTarget && isOutsideDialog(event)) setScheduleDialog(null)
+          scheduleBackdropDown.current = false
+        }}>
+        <header className="tasks-dialog-header">
+          <h2 id="tasks-custom-schedule-title">{scheduleDialog === 'reminder' ? '自定义提醒' : '自定义重复'}</h2>
+          <button type="button" aria-label="关闭自定义设置弹窗" onClick={() => setScheduleDialog(null)}>×</button>
+        </header>
+        <div className="tasks-form tasks-custom-schedule-body">
+          <TaskScheduleSettings section={scheduleDialog} inlineCustom={scheduleDialog === 'repeat'} draft={draft} busy={busy} onChange={onChange} />
+          <div className="tasks-form-actions">
+            <button type="button" className="tasks-custom-schedule-done" onClick={() => setScheduleDialog(null)}>完成</button>
+          </div>
+        </div>
+      </dialog>}
       {active && itemDialogOpen && <dialog ref={itemDialogRef} className="tasks-dialog tasks-subitem-dialog" aria-labelledby="tasks-subitem-title"
         onCancel={event => { event.preventDefault(); closeItemDialog() }}
         onKeyDown={event => event.stopPropagation()}
