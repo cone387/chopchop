@@ -280,6 +280,8 @@ export class ChopChopClient {
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ groupId }) }),
       favoriteProject: (id: string, favorite: boolean) =>
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isFavorite: favorite }) }),
+      setProjectExcludeFromUnplanned: (id: string, exclude: boolean) =>
+        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ excludeFromUnplanned: exclude }) }),
       archiveProject: (id: string, archived: boolean) =>
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) }),
       deleteProject: (id: string) => this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),

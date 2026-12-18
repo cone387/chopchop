@@ -40,6 +40,7 @@ export interface TaskGroup {
 export interface TaskProject {
   isFavorite?: boolean
   isDefault?: boolean
+  excludeFromUnplanned?: boolean
   groupId?: string | null
   id: string
   name: string
@@ -409,6 +410,7 @@ export interface TasksAPI {
   createProject(name: string, groupId?: string | null): Promise<TaskProject>
   renameProject(id: string, name: string): Promise<TaskProject>
   favoriteProject(id: string, favorite: boolean): Promise<TaskProject>
+  setProjectExcludeFromUnplanned?(id: string, exclude: boolean): Promise<TaskProject>
   archiveProject(id: string, archived: boolean): Promise<TaskProject>
   deleteProject(id: string): Promise<void>
   views(): Promise<TaskView[]>

@@ -263,7 +263,11 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     // Other scopes keep their existing date filters when browsing completed tasks.
     if (task.status === 'done') task = { ...task, status: 'open' }
     if (target === 'overdue') return isOverdue(task, now)
-    if (target === 'unplanned') return isUnplanned(task)
+    if (target === 'unplanned') {
+      if (!isUnplanned(task)) return false
+      if (task.projectId && projects.some(project => project.id === task.projectId && project.excludeFromUnplanned)) return false
+      return true
+    }
     if (target === 'done') return false
     return true
   }
@@ -559,6 +563,14 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     finally { favoritePending.current.delete(project.id); setFavoriteSaving([...favoritePending.current]) }
   }
 
+  const toggleExcludeFromUnplanned = async (project: TaskProject) => {
+    if (!window.electronAPI.tasks.setProjectExcludeFromUnplanned) return
+    try {
+      const saved = await window.electronAPI.tasks.setProjectExcludeFromUnplanned(project.id, !project.excludeFromUnplanned)
+      setProjects(current => current.map(item => item.id === saved.id ? saved : item))
+    } catch (reason) { setError(`清单设置保存失败：${String(reason)}`) }
+  }
+
   const renderProject = (project: TaskProject, favorite = false) => {
     const id = `project:${project.id}` as Selection
     const projectScope = `sidebar:projects:${project.groupId ?? ""}`
@@ -573,11 +585,12 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           </form>
         : <>
 
-            <button type="button" className="tasks-project-select" {...(favorite ? {} : layoutOrder.handle(projectScope, project.id, projectIds))} aria-current={selection === id || undefined} onClick={() => setSelection(id)}><TaskIcon name={project.isDefault ? 'inbox' : 'task'} /><span className="tasks-nav-label">{project.name}</span></button>
+            <button type="button" className="tasks-project-select" {...(favorite ? {} : layoutOrder.handle(projectScope, project.id, projectIds))} aria-current={selection === id || undefined} onClick={() => setSelection(id)}><TaskIcon name={project.isDefault ? 'inbox' : 'task'} /><span className="tasks-nav-label">{project.name}</span>{project.excludeFromUnplanned && <span className="tasks-wishlist-tag" title="愿望清单：未排期任务不计入「待规划」">愿望</span>}</button>
             <details className="tasks-project-menu">
               <summary aria-label={`管理清单 ${project.name}`} title="管理清单"><TaskIcon name="more" /></summary>
               <div className="tasks-item-menu-popover">
                 <button type="button" disabled={favoriteSaving.includes(project.id)} aria-label={`${project.isFavorite ? '取消喜欢' : '标记为喜欢'} ${project.name}`} onClick={() => void toggleFavorite(project)}><TaskIcon name="heart" />{project.isFavorite ? '取消喜欢' : '标记为喜欢'}</button>
+                {!project.isDefault && <button type="button" onClick={e => { void toggleExcludeFromUnplanned(project); e.currentTarget.closest('details')?.removeAttribute('open') }}><TaskIcon name="filter" />{project.excludeFromUnplanned ? '计入待规划' : '设为愿望清单'}</button>}
                 <button type="button" aria-label={`重命名 ${project.name}`} onClick={() => setRenaming({ id: project.id, name: project.name, original: project.name, favorite })}><TaskIcon name="edit" />重命名</button>
                 {!project.isDefault && <><label>移至分组<select className="tasks-move-project-select" aria-label={`移动清单 ${project.name} 到分组`} value={project.groupId ?? ''} onChange={e => void window.electronAPI.tasks.moveProject(project.id, e.target.value || null).then(() => reloadRef.current()).catch(reason => setError(String(reason)))}>
                   {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
@@ -769,27 +782,46 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       {navStorageError && <p role="status" className="tasks-notice">{navStorageError}</p>}
       {quarantineNotice && <p role="alert" className="tasks-quarantine">{quarantineNotice}</p>}
       {error && !draft && !viewDraft && !fieldsOpen && !collectionDialogOpen && <p role="alert" className="tasks-error">{error}</p>}
-      <header className="tasks-page-heading">
-        {sidebarCollapsed && !hideSidebarHeader && <button ref={sidebarToggleRef} type="button" className="tasks-sidebar-toggle" aria-label="展开任务侧栏" title="展开任务侧栏" aria-expanded="false" aria-controls="tasks-sidebar" onClick={toggleSidebar}><TaskIcon name="sidebar" /></button>}
-        <span className="tasks-heading-icon"><TaskIcon name={headingIcon} /></span><h1>{periodOptions ? <span className="tasks-period-switch" role="group" aria-label="任务时间范围">
-          {periodOptions.map(period => <button key={period.id} type="button" data-task-period={period.id} aria-pressed={selection === period.id} onClick={() => setSelection(period.id)}>{period.label}</button>)}
-        </span> : selectionTitle}</h1>
-        <details className="tasks-tool-menu tasks-heading-menu">
-          <summary aria-label="任务视图选项" title="任务视图选项"><TaskIcon name="more" /></summary>
-          <div className="tasks-item-menu-popover">
-            <button type="button" onClick={e => { setViewDraft({ ...emptyViewDraft }); e.currentTarget.closest('details')?.removeAttribute('open') }}>新建自定义视图</button>
-            <button type="button" onClick={e => { setFieldsOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>管理字段</button>
-            <button type="button" onClick={e => { setTrashOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>回收站</button>
-            <button type="button" onClick={e => { setBackupOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>备份与恢复</button>
+      <header className="tasks-page-heading tasks-page-heading-compact">
+        <div className="tasks-heading-left">
+          {sidebarCollapsed && !hideSidebarHeader && <button ref={sidebarToggleRef} type="button" className="tasks-sidebar-toggle" aria-label="展开任务侧栏" title="展开任务侧栏" aria-expanded="false" aria-controls="tasks-sidebar" onClick={toggleSidebar}><TaskIcon name="sidebar" /></button>}
+          <span className="tasks-heading-icon"><TaskIcon name={headingIcon} /></span>
+          <h1>{periodOptions ? <span className="tasks-period-switch" role="group" aria-label="任务时间范围">
+            {periodOptions.map(period => <button key={period.id} type="button" data-task-period={period.id} aria-pressed={selection === period.id} onClick={() => setSelection(period.id)}>{period.label}</button>)}
+          </span> : selectionTitle}</h1>
+          {periodBounds && (
+            <span className="tasks-period-date-chip">
+              {periodDate(periodBounds[0])}{navigationSelection === 'week' ? ` — ${periodDate(periodBounds[1] - 1)}` : ''}
+            </span>
+          )}
+          {selection in SMART_DESCRIPTIONS && (
+            <span className="tasks-info-tip" tabIndex={0} aria-label={SMART_DESCRIPTIONS[selection as SmartView]}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 16v-4" />
+                <path d="M12 8h.01" />
+              </svg>
+              <span className="tasks-info-tip-popover" role="tooltip">{SMART_DESCRIPTIONS[selection as SmartView]}</span>
+            </span>
+          )}
+          <details className="tasks-tool-menu tasks-heading-menu">
+            <summary aria-label="任务视图选项" title="任务视图选项"><TaskIcon name="more" /></summary>
+            <div className="tasks-item-menu-popover">
+              <button type="button" onClick={e => { setViewDraft({ ...emptyViewDraft }); e.currentTarget.closest('details')?.removeAttribute('open') }}>新建自定义视图</button>
+              <button type="button" onClick={e => { setFieldsOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>管理字段</button>
+              <button type="button" onClick={e => { setTrashOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>回收站</button>
+              <button type="button" onClick={e => { setBackupOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>备份与恢复</button>
+            </div>
+          </details>
+          <span className="tasks-loading-status" role="status" data-loading={loading || undefined}>{loading ? '加载中…' : ''}</span>
+        </div>
+        {selection !== 'done' && (
+          <div className="tasks-tabs-inline" role="group" aria-label="展示方式">
+            <button type="button" className="tasks-tab-inline" aria-pressed={mode === 'list'} onClick={() => setMode('list')}><TaskIcon name="list" />列表</button>
+            <button type="button" className="tasks-tab-inline" aria-pressed={mode === 'board'} onClick={() => setMode('board')}><TaskIcon name="board" />看板</button>
           </div>
-        </details>
-        <span className="tasks-loading-status" role="status" data-loading={loading || undefined}>{loading ? '正在加载任务…' : ''}</span>
+        )}
       </header>
-      {selection in SMART_DESCRIPTIONS && <p className="tasks-view-description">{periodBounds && <span className="tasks-period-date">{periodDate(periodBounds[0])}{navigationSelection === 'week' ? ` — ${periodDate(periodBounds[1] - 1)}` : ''} · </span>}{SMART_DESCRIPTIONS[selection as SmartView]}</p>}
-      {selection !== 'done' && <div className="tasks-tabs" role="group" aria-label="展示方式">
-        <button type="button" className="tasks-tab" aria-pressed={mode === 'list'} onClick={() => setMode('list')}><TaskIcon name="list" />列表</button>
-        <button type="button" className="tasks-tab" aria-pressed={mode === 'board'} onClick={() => setMode('board')}><TaskIcon name="board" />看板</button>
-      </div>}
       <div className="tasks-toolbar">
         <div className="tasks-toolbar-group">
           <div className="tasks-create-split">

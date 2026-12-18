@@ -357,7 +357,8 @@ export class PostgresTaskStore {
     )
     const allDone = doneRes.rows.map(rowToTask)
 
-    const views = await this.views(userId)
+    const [views, projects] = await Promise.all([this.views(userId), this.projects(userId)])
+    const excludedProjectIds = new Set(projects.filter(p => p.excludeFromUnplanned).map(p => p.id))
     const sel = options.doneSelection ?? 'all'
     const activeView = sel.startsWith('view:') ? views.find(v => v.id === sel.slice(5)) : undefined
 
@@ -370,6 +371,7 @@ export class PostgresTaskStore {
           if (!matchesTaskSchedule(task, sel, now)) return false
         } else if (sel === 'unplanned') {
           if (task.startAt != null || task.dueAt != null) return false
+          if (task.projectId && excludedProjectIds.has(task.projectId)) return false
         } else if (sel === 'overdue') {
           if (!isOverdue(task, now)) return false
         } else if (sel.startsWith('project:')) {
@@ -844,29 +846,34 @@ export class PostgresTaskStore {
 
   // ---- Projects ----
 
+  private rowToProject(r: Record<string, unknown>): TaskProject {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      groupId: r.group_id != null ? String(r.group_id) : null,
+      isFavorite: Number(r.is_favorite) === 1,
+      excludeFromUnplanned: Number(r.exclude_from_unplanned ?? 0) === 1,
+      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
+      createdAt: Number(r.created_at)
+    }
+  }
+
   async projects(userId: string): Promise<TaskProject[]> {
     const res = await this.pool.query(
       `SELECT * FROM task_projects WHERE user_id = $1 ORDER BY created_at ASC`,
       [userId]
     )
-    return res.rows.map(r => ({
-      id: r.id,
-      name: r.name,
-      groupId: r.group_id ?? null,
-      isFavorite: Number(r.is_favorite) === 1,
-      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
-      createdAt: Number(r.created_at)
-    }))
+    return res.rows.map(r => this.rowToProject(r))
   }
 
   async createProject(userId: string, name: string, groupId?: string | null, now = Date.now()): Promise<TaskProject> {
     const cleanName = assertProjectName(name)
     const id = randomUUID()
     await this.pool.query(
-      `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, archived_at, created_at) VALUES ($1, $2, $3, $4, 0, NULL, $5)`,
+      `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, archived_at, created_at) VALUES ($1, $2, $3, $4, 0, 0, NULL, $5)`,
       [userId, id, cleanName, groupId || null, now]
     )
-    return { id, name: cleanName, groupId: groupId || null, isFavorite: false, createdAt: now }
+    return { id, name: cleanName, groupId: groupId || null, isFavorite: false, excludeFromUnplanned: false, createdAt: now }
   }
 
   async renameProject(userId: string, id: string, name: string): Promise<TaskProject> {
@@ -877,10 +884,7 @@ export class PostgresTaskStore {
     )
     const r = res.rows[0]
     if (!r) throw new Error('清单不存在。')
-    return {
-      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
-      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
-    }
+    return this.rowToProject(r)
   }
 
   async moveProject(userId: string, id: string, groupId: string | null): Promise<TaskProject> {
@@ -890,10 +894,7 @@ export class PostgresTaskStore {
     )
     const r = res.rows[0]
     if (!r) throw new Error('清单不存在。')
-    return {
-      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
-      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
-    }
+    return this.rowToProject(r)
   }
 
   async favoriteProject(userId: string, id: string, favorite: boolean): Promise<TaskProject> {
@@ -903,10 +904,17 @@ export class PostgresTaskStore {
     )
     const r = res.rows[0]
     if (!r) throw new Error('清单不存在。')
-    return {
-      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
-      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
-    }
+    return this.rowToProject(r)
+  }
+
+  async setProjectExcludeFromUnplanned(userId: string, id: string, exclude: boolean): Promise<TaskProject> {
+    const res = await this.pool.query(
+      `UPDATE task_projects SET exclude_from_unplanned = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, exclude ? 1 : 0]
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return this.rowToProject(r)
   }
 
   async archiveProject(userId: string, id: string, archived: boolean, now = Date.now()): Promise<TaskProject> {
@@ -916,10 +924,7 @@ export class PostgresTaskStore {
     )
     const r = res.rows[0]
     if (!r) throw new Error('清单不存在。')
-    return {
-      id: r.id, name: r.name, groupId: r.group_id ?? null, isFavorite: Number(r.is_favorite) === 1,
-      ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}), createdAt: Number(r.created_at)
-    }
+    return this.rowToProject(r)
   }
 
   async deleteProject(userId: string, id: string, now = Date.now()): Promise<void> {
@@ -1227,8 +1232,8 @@ export class PostgresTaskStore {
       }
       for (const p of projects) {
         await client.query(
-          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [userId, p.id, p.name, p.group_id ?? null, Number(p.is_favorite ?? 0), p.archived_at != null ? Number(p.archived_at) : null, Number(p.created_at ?? Date.now())]
+          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [userId, p.id, p.name, p.group_id ?? null, Number(p.is_favorite ?? 0), Number(p.exclude_from_unplanned ?? 0), p.archived_at != null ? Number(p.archived_at) : null, Number(p.created_at ?? Date.now())]
         )
       }
       for (const f of fields) {

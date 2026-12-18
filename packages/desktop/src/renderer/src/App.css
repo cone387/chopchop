@@ -364,6 +364,163 @@
   text-align: center;
 }
 
+/* Compact 2-Row Tasks Header & Hover Tips */
+.tasks-page-heading.tasks-page-heading-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.tasks-heading-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.tasks-period-date-chip {
+  font-size: var(--font-xs);
+  color: var(--text-muted);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.tasks-info-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-round);
+  color: var(--text-muted);
+  cursor: help;
+}
+
+.tasks-info-tip:hover,
+.tasks-info-tip:focus-visible {
+  color: var(--text-primary);
+  background: var(--hover-bg);
+}
+
+.tasks-info-tip-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: 280px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  line-height: var(--leading-normal);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.tasks-info-tip:hover .tasks-info-tip-popover,
+.tasks-info-tip:focus-visible .tasks-info-tip-popover {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.tasks-tabs-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.tasks-tab-inline {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.tasks-tab-inline:hover {
+  color: var(--text-primary);
+}
+
+.tasks-tab-inline[aria-pressed='true'] {
+  background: var(--bg-panel);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Lighter, tighter toolbar so task cards take visual focus */
+.tasks-main .tasks-toolbar {
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--divider);
+}
+
+.tasks-main .tasks-create {
+  height: 30px;
+  padding: 0 var(--space-4-5);
+  font-size: var(--font-xs);
+}
+
+.tasks-main .tasks-create-options > summary {
+  height: 30px;
+}
+
+.tasks-main .tasks-toolbar .tasks-tool-menu > summary,
+.tasks-main .tasks-toolbar .tasks-fields-toggle {
+  height: 30px;
+  padding: 0 var(--space-4);
+  font-size: var(--font-xs);
+  background: transparent;
+  border-color: transparent;
+}
+
+.tasks-main .tasks-toolbar .tasks-tool-menu > summary:hover,
+.tasks-main .tasks-toolbar .tasks-fields-toggle:hover {
+  background: var(--hover-bg);
+}
+
+.tasks-main .tasks-toolbar .tasks-tool-menu > summary[data-active] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+.tasks-wishlist-tag {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--hover-bg);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
 .cc-win-btn {
   width: 44px;
   height: 100%;

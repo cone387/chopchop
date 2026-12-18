@@ -15,11 +15,14 @@ CREATE TABLE IF NOT EXISTS task_projects (
   name TEXT NOT NULL,
   group_id TEXT,
   is_favorite INTEGER NOT NULL DEFAULT 0,
+  exclude_from_unplanned INTEGER NOT NULL DEFAULT 0,
   archived_at BIGINT,
   created_at BIGINT NOT NULL,
   PRIMARY KEY (user_id, id),
   FOREIGN KEY (user_id, group_id) REFERENCES task_groups(user_id, id) ON DELETE SET NULL
 );
+
+ALTER TABLE task_projects ADD COLUMN IF NOT EXISTS exclude_from_unplanned INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS task_fields (
   user_id TEXT NOT NULL,
