@@ -24,7 +24,6 @@ import TaskSourceDialog from './TaskSourceDialog'
 
 import TaskIcon, { type IconName } from './TaskIcon'
 import CollectionIcon from './CollectionIcon'
-import IconPickerPopover, { type IconPickerTarget } from './IconPickerPopover'
 import useTaskMenus from './useTaskMenus'
 import useTaskLayoutOrder from './useTaskLayoutOrder'
 import useTaskViewPreferences from './useTaskViewPreferences'
@@ -326,8 +325,11 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const groupRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const [revealGroupId, setRevealGroupId] = useState<string | null>(null)
   const [groupRenaming, setGroupRenaming] = useState<TaskGroup | null>(null)
+  const [projectEditing, setProjectEditing] = useState<TaskProject | null>(null)
   const [newGroup, setNewGroup] = useState<string | null>(null)
   const [projectGroupId, setProjectGroupId] = useState('')
+  const [draftIcon, setDraftIcon] = useState<string | null>(null)
+  const [draftColor, setDraftColor] = useState<string | null>(null)
   const [projectBusy, setProjectBusy] = useState(false)
   const [newProject, setNewProject] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string; original: string; favorite: boolean } | null>(null)
@@ -495,19 +497,66 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const name = newProject?.trim()
     if (!name || projectBusy) return
     setProjectBusy(true); setError('')
+    const chosenIcon = draftIcon
+    const chosenColor = draftColor
     void window.electronAPI.tasks.createProject(name, projectGroupId || null)
-      .then(() => { setNewProject(null); reloadRef.current() })
+      .then(async created => {
+        if ((chosenIcon || chosenColor) && window.electronAPI.tasks.setProjectAppearance) {
+          await window.electronAPI.tasks.setProjectAppearance(created.id, { icon: chosenIcon, color: chosenColor })
+        }
+        setNewProject(null); setDraftIcon(null); setDraftColor(null); reloadRef.current()
+      })
       .catch(reason => setError(String(reason))).finally(() => setProjectBusy(false))
+  }
+  const submitProjectEdit = (event: FormEvent) => {
+    event.preventDefault()
+    if (!projectEditing || projectBusy) return
+    const name = projectEditing.name.trim()
+    if (!name) return
+    const original = projects.find(p => p.id === projectEditing.id)
+    if (!original) { setProjectEditing(null); return }
+    const nextGroupId = projectEditing.isDefault ? (original.groupId ?? null) : (projectEditing.groupId ?? null)
+    const nextIcon = projectEditing.icon ?? null
+    const nextColor = projectEditing.color ?? null
+    const prev = projects
+    setProjects(current => current.map(item => item.id === projectEditing.id
+      ? { ...item, name, groupId: nextGroupId, icon: nextIcon, color: nextColor }
+      : item))
+    setProjectEditing(null); setError('')
+    void (async () => {
+      try {
+        let saved: TaskProject | null = null
+        if (name !== original.name) {
+          saved = await window.electronAPI.tasks.renameProject(projectEditing.id, name)
+        }
+        if (!projectEditing.isDefault && nextGroupId !== (original.groupId ?? null)) {
+          saved = await window.electronAPI.tasks.moveProject(projectEditing.id, nextGroupId)
+        }
+        if ((nextIcon !== (original.icon ?? null) || nextColor !== (original.color ?? null)) && window.electronAPI.tasks.setProjectAppearance) {
+          saved = await window.electronAPI.tasks.setProjectAppearance(projectEditing.id, { icon: nextIcon, color: nextColor })
+        }
+        if (saved) setProjects(current => current.map(item => item.id === saved!.id ? saved! : item))
+      } catch (reason) {
+        setProjects(prev)
+        setError(`保存清单失败：${String(reason)}`)
+      }
+    })()
   }
   const submitGroup = (event: FormEvent) => {
     event.preventDefault()
     if (!newGroup?.trim() || projectBusy) return
     setProjectBusy(true); setError('')
+    const chosenIcon = draftIcon
+    const chosenColor = draftColor
     void window.electronAPI.tasks.createGroup(newGroup.trim())
-      .then(group => {
-        setGroups(current => [...current.filter(item => item.id !== group.id), group])
-        setSidebarCollapsed(false); setRevealGroupId(group.id)
-        setNewGroup(null)
+      .then(async group => {
+        let finalGroup = group
+        if ((chosenIcon || chosenColor) && window.electronAPI.tasks.setGroupAppearance) {
+          finalGroup = await window.electronAPI.tasks.setGroupAppearance(group.id, { icon: chosenIcon, color: chosenColor })
+        }
+        setGroups(current => [...current.filter(item => item.id !== finalGroup.id), finalGroup])
+        setSidebarCollapsed(false); setRevealGroupId(finalGroup.id)
+        setNewGroup(null); setDraftIcon(null); setDraftColor(null)
         reloadRef.current()
       })
       .catch(reason => setError(String(reason))).finally(() => setProjectBusy(false))
@@ -516,10 +565,31 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const submitGroupRename = (event: FormEvent) => {
     event.preventDefault()
     if (!groupRenaming?.name.trim() || projectBusy) return
-    setProjectBusy(true); setError('')
-    void window.electronAPI.tasks.renameGroup(groupRenaming.id, groupRenaming.name.trim())
-      .then(() => { setGroupRenaming(null); reloadRef.current() })
-      .catch(reason => setError(String(reason))).finally(() => setProjectBusy(false))
+    const name = groupRenaming.name.trim()
+    const original = groups.find(g => g.id === groupRenaming.id)
+    if (!original) { setGroupRenaming(null); return }
+    const nextIcon = groupRenaming.icon ?? null
+    const nextColor = groupRenaming.color ?? null
+    const prev = groups
+    setGroups(current => current.map(item => item.id === groupRenaming.id
+      ? { ...item, name, icon: nextIcon, color: nextColor }
+      : item))
+    setGroupRenaming(null); setError('')
+    void (async () => {
+      try {
+        let saved: TaskGroup | null = null
+        if (name !== original.name) {
+          saved = await window.electronAPI.tasks.renameGroup(groupRenaming.id, name)
+        }
+        if ((nextIcon !== (original.icon ?? null) || nextColor !== (original.color ?? null)) && window.electronAPI.tasks.setGroupAppearance) {
+          saved = await window.electronAPI.tasks.setGroupAppearance(groupRenaming.id, { icon: nextIcon, color: nextColor })
+        }
+        if (saved) setGroups(current => current.map(item => item.id === saved!.id ? saved! : item))
+      } catch (reason) {
+        setGroups(prev)
+        setError(`保存分组失败：${String(reason)}`)
+      }
+    })()
   }
   const removeGroup = async (group: TaskGroup) => {
     let deleteContents = true
@@ -532,7 +602,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     })
   }
   const startGroupProject = (group: TaskGroup) => {
-    setProjectGroupId(group.id); setNewProject(''); setNewGroup(null); setGroupRenaming(null); setError('')
+    setProjectGroupId(group.id); setNewProject(''); setDraftIcon(null); setDraftColor(null); setNewGroup(null); setGroupRenaming(null); setProjectEditing(null); setError('')
   }
   const createDraftProject = async (name: string, groupId: string): Promise<TaskProject | null> => {
     if (projectBusy) return null
@@ -631,7 +701,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     finally { setBusy(false) }
   }
 
-  const startNewGroup = () => { setNewGroup(''); setNewProject(null); setGroupRenaming(null); setError('') }
+  const startNewGroup = () => { setNewGroup(''); setDraftIcon(null); setDraftColor(null); setNewProject(null); setGroupRenaming(null); setProjectEditing(null); setError('') }
   const startDisplayGroup = () => { setDisplayGroupDraft({ id: '', name: '' }); setError('') }
   const saveDisplayGroup = (name: string): string | void => {
     if (!displayGroupDraft) return
@@ -690,8 +760,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     layoutOrder.save(JSON.stringify([selection, recommended.groupMode, null]), [])
     setCollapsedGroups({}); clearFilters()
   }
-  const closeCollectionDialog = () => { setNewGroup(null); setNewProject(null); setGroupRenaming(null); setError('') }
-  const collectionDialogOpen = newGroup !== null || newProject !== null || groupRenaming !== null
+  const closeCollectionDialog = () => { setNewGroup(null); setNewProject(null); setGroupRenaming(null); setProjectEditing(null); setDraftIcon(null); setDraftColor(null); setError('') }
+  const collectionDialogOpen = newGroup !== null || newProject !== null || groupRenaming !== null || projectEditing !== null
 
   const orderedTasks = selection === 'done' ? (sortMode === 'manual' ? applyTaskOrder(doneVisible, taskOrder) : sortTasks(doneVisible, sortMode, now)) : sorted
   const { cards: listTasks, counts: overdueCounts, series } = foldOverdueOccurrences(orderedTasks, tasks, now, focusTaskId)
@@ -730,82 +800,6 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       setError(`喜欢状态保存失败：${String(reason)}`)
     } finally { favoritePending.current.delete(project.id); setFavoriteSaving([...favoritePending.current]) }
   }
-
-  const [iconPicker, setIconPicker] = useState<IconPickerTarget | null>(null)
-
-  const openProjectIconPicker = (project: TaskProject, anchorEl: HTMLElement) => {
-    const rect = anchorEl.getBoundingClientRect()
-    setIconPicker({
-      kind: 'project',
-      id: project.id,
-      name: project.name,
-      icon: project.icon ?? null,
-      color: project.color ?? null,
-      fallback: 'list',
-      anchorRect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }
-    })
-  }
-
-  const openGroupIconPicker = (group: TaskGroup, anchorEl: HTMLElement) => {
-    const rect = anchorEl.getBoundingClientRect()
-    setIconPicker({
-      kind: 'group',
-      id: group.id,
-      name: group.name,
-      icon: group.icon ?? null,
-      color: group.color ?? null,
-      fallback: 'folder',
-      anchorRect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }
-    })
-  }
-
-  const applyIconAppearance = async (patch: { icon?: string | null; color?: string | null }) => {
-    if (!iconPicker) return
-    const target = iconPicker
-    if (target.kind === 'project') {
-      if (!window.electronAPI.tasks.setProjectAppearance) return
-      const prev = projects
-      setProjects(current => current.map(item => item.id === target.id ? {
-        ...item,
-        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
-        ...(patch.color !== undefined ? { color: patch.color } : {})
-      } : item))
-      try {
-        const saved = await window.electronAPI.tasks.setProjectAppearance(target.id, patch)
-        if (saved) setProjects(current => current.map(item => item.id === saved.id ? saved : item))
-      } catch (reason) {
-        setProjects(prev)
-        setError(`清单图标保存失败：${String(reason)}`)
-      }
-    } else {
-      if (!window.electronAPI.tasks.setGroupAppearance) return
-      const prev = groups
-      setGroups(current => current.map(item => item.id === target.id ? {
-        ...item,
-        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
-        ...(patch.color !== undefined ? { color: patch.color } : {})
-      } : item))
-      try {
-        const saved = await window.electronAPI.tasks.setGroupAppearance(target.id, patch)
-        if (saved) setGroups(current => current.map(item => item.id === saved.id ? saved : item))
-      } catch (reason) {
-        setGroups(prev)
-        setError(`分组图标保存失败：${String(reason)}`)
-      }
-    }
-  }
-
-  const liveIconPicker: IconPickerTarget | null = iconPicker
-    ? iconPicker.kind === 'project'
-      ? (() => {
-          const p = projects.find(item => item.id === iconPicker.id)
-          return p ? { ...iconPicker, name: p.name, icon: p.icon ?? null, color: p.color ?? null } : null
-        })()
-      : (() => {
-          const g = groups.find(item => item.id === iconPicker.id)
-          return g ? { ...iconPicker, name: g.name, icon: g.icon ?? null, color: g.color ?? null } : null
-        })()
-    : null
 
   const toggleExcludeFromUnplanned = async (project: TaskProject) => {
     if (!window.electronAPI.tasks.setProjectExcludeFromUnplanned) return
@@ -863,13 +857,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             <details className="tasks-project-menu">
               <summary aria-label={`管理清单 ${project.name}`} title="管理清单"><TaskIcon name="more" /></summary>
               <div className="tasks-item-menu-popover">
-                <button type="button" onClick={e => {
-                  const summary = e.currentTarget.closest('details')?.querySelector('summary') as HTMLElement | null
-                  openProjectIconPicker(project, summary ?? e.currentTarget)
-                }}><CollectionIcon icon={project.icon} color={project.color} fallback="star" size={15} />图标与颜色</button>
+                <button type="button" aria-label={`编辑 ${project.name}`} onClick={() => { setProjectEditing({ ...project }); setGroupRenaming(null); setNewGroup(null); setNewProject(null); setError('') }}><TaskIcon name="edit" />编辑</button>
                 <button type="button" disabled={favoriteSaving.includes(project.id)} aria-label={`${project.isFavorite ? '取消喜欢' : '标记为喜欢'} ${project.name}`} onClick={() => void toggleFavorite(project)}><TaskIcon name="heart" />{project.isFavorite ? '取消喜欢' : '标记为喜欢'}</button>
                 {!project.isDefault && <button type="button" onClick={e => { void toggleExcludeFromUnplanned(project); e.currentTarget.closest('details')?.removeAttribute('open') }}><TaskIcon name="filter" />{project.excludeFromUnplanned ? '计入待规划' : '设为愿望清单'}</button>}
-                <button type="button" aria-label={`重命名 ${project.name}`} onClick={() => setRenaming({ id: project.id, name: project.name, original: project.name, favorite })}><TaskIcon name="edit" />重命名</button>
                 {!project.isDefault && <><label>移至分组<select className="tasks-move-project-select" aria-label={`移动清单 ${project.name} 到分组`} value={project.groupId ?? ''} onChange={e => void window.electronAPI.tasks.moveProject(project.id, e.target.value || null).then(() => reloadRef.current()).catch(reason => setError(String(reason)))}>
                   {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
                 </select></label>
@@ -1067,11 +1057,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             <details className="tasks-project-menu">
               <summary aria-label={`管理分组 ${group.name}`} title="管理分组"><TaskIcon name="more" /></summary>
               <div className="tasks-item-menu-popover">
-                <button type="button" onClick={e => {
-                  const summary = e.currentTarget.closest('details')?.querySelector('summary') as HTMLElement | null
-                  openGroupIconPicker(group, summary ?? e.currentTarget)
-                }}><CollectionIcon icon={group.icon} color={group.color} fallback="folder" size={15} />图标与颜色</button>
-                <button type="button" onClick={() => { setGroupRenaming({ ...group }); setNewGroup(null); setNewProject(null); setError('') }}><TaskIcon name="edit" />重命名</button>
+                <button type="button" onClick={() => { setGroupRenaming({ ...group }); setProjectEditing(null); setNewGroup(null); setNewProject(null); setError('') }}><TaskIcon name="edit" />编辑</button>
                 {!group.isDefault && <button type="button" className="tasks-item-menu-danger" onClick={() => removeGroup(group)}><TaskIcon name="trash" />删除分组</button>}
               </div>
             </details>
@@ -1324,12 +1310,36 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       </div>)}
 
       {collectionDialogOpen && <TaskCollectionDialog
-        title={groupRenaming ? '重命名分组' : newProject !== null ? '新建清单' : '新建清单分组'}
-        name={groupRenaming?.name ?? newProject ?? newGroup ?? ''}
-        onNameChange={name => { if (groupRenaming) setGroupRenaming({ ...groupRenaming, name }); else if (newProject !== null) setNewProject(name); else setNewGroup(name) }}
-        groups={newProject !== null ? groups : undefined} groupId={projectGroupId} onGroupChange={setProjectGroupId}
-        busy={projectBusy} error={error} editing={Boolean(groupRenaming)}
-        onSubmit={groupRenaming ? submitGroupRename : newProject !== null ? submitProject : submitGroup}
+        title={projectEditing ? '编辑清单' : groupRenaming ? '编辑分组' : newProject !== null ? '新建清单' : '新建清单分组'}
+        name={projectEditing?.name ?? groupRenaming?.name ?? newProject ?? newGroup ?? ''}
+        onNameChange={name => {
+          if (projectEditing) setProjectEditing({ ...projectEditing, name })
+          else if (groupRenaming) setGroupRenaming({ ...groupRenaming, name })
+          else if (newProject !== null) setNewProject(name)
+          else setNewGroup(name)
+        }}
+        groups={projectEditing && !projectEditing.isDefault ? groups : newProject !== null ? groups : undefined}
+        groupId={projectEditing ? (projectEditing.groupId ?? '') : projectGroupId}
+        onGroupChange={id => {
+          if (projectEditing) setProjectEditing({ ...projectEditing, groupId: id || null })
+          else setProjectGroupId(id)
+        }}
+        icon={projectEditing ? (projectEditing.icon ?? null) : groupRenaming ? (groupRenaming.icon ?? null) : draftIcon}
+        color={projectEditing ? (projectEditing.color ?? null) : groupRenaming ? (groupRenaming.color ?? null) : draftColor}
+        fallbackIcon={groupRenaming || newGroup !== null ? 'folder' : 'list'}
+        onIconChange={icon => {
+          if (projectEditing) setProjectEditing({ ...projectEditing, icon })
+          else if (groupRenaming) setGroupRenaming({ ...groupRenaming, icon })
+          else setDraftIcon(icon)
+        }}
+        onColorChange={color => {
+          if (projectEditing) setProjectEditing({ ...projectEditing, color })
+          else if (groupRenaming) setGroupRenaming({ ...groupRenaming, color })
+          else setDraftColor(color)
+        }}
+        busy={projectBusy} error={error} editing={Boolean(projectEditing || groupRenaming)}
+        nameLabel={projectEditing || newProject !== null ? '清单名称' : '分组名称'}
+        onSubmit={projectEditing ? submitProjectEdit : groupRenaming ? submitGroupRename : newProject !== null ? submitProject : submitGroup}
         onClose={closeCollectionDialog} />}
 
       {fieldEdit && <TaskFieldEditor task={fieldEdit.task} field={fieldEdit.field} onClose={() => setFieldEdit(null)} onSaved={saved => {
@@ -1427,7 +1437,6 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
-    {liveIconPicker && <IconPickerPopover target={liveIconPicker} onChange={patch => void applyIconAppearance(patch)} onClose={() => setIconPicker(null)} />}
     {toast && <div role="status" className="tasks-toast" data-has-undo={toast.undoTaskId ? 'true' : undefined}>
       {toast.undoTaskId && <span className="tasks-toast-check" aria-hidden="true">✓</span>}
       <span className="tasks-toast-text">{toast.text}</span>
