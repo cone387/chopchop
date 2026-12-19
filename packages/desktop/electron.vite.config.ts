@@ -1,6 +1,7 @@
-import { resolve } from 'node:path'
+﻿import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { cspPlugin } from './csp'
 
 const proxyTarget = process.env.CHOPCHOP_PROXY_TARGET || 'https://chop.cone387.top'
 
@@ -24,6 +25,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react()]
+    plugins: [react(), cspPlugin()]
   }
 })

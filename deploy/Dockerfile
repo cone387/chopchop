@@ -15,6 +15,7 @@ RUN npm install --include-workspace-root --workspace=@chopchop/shared --workspac
 COPY packages/shared ./packages/shared
 COPY packages/server ./packages/server
 COPY packages/desktop/vite.web.config.ts ./packages/desktop/vite.web.config.ts
+COPY packages/desktop/csp.ts ./packages/desktop/csp.ts
 COPY packages/desktop/src/renderer ./packages/desktop/src/renderer
 COPY packages/desktop/src/preload/index.d.ts ./packages/desktop/src/preload/index.d.ts
 

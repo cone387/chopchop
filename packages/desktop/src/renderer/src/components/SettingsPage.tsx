@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { AuthUser, UserCloudSettings } from '@chopchop/shared'
-import type { DesktopConfig, PaletteMode, UpdaterState } from '../../../preload/index.d'
+import type { DesktopConfig, DesktopShortcutStatus, PaletteMode, UpdaterState } from '../../../preload/index.d'
 import ChopChopLogo from './ChopChopLogo'
 import { chopchopClient, type NetworkState } from '../api/client'
 import {
@@ -31,10 +31,63 @@ const TABS: { id: SettingsTab; label: string; desc: string }[] = [
   { id: 'appearance', label: '外观与显示', desc: '深浅色主题与强调色板' },
   { id: 'reminders', label: '持续提醒', desc: '系统通知、托盘闪烁与默认延后' },
   { id: 'desktop', label: '桌面端行为', desc: '关闭窗口、开机自启与快捷键' },
-  { id: 'data', label: '数据与备份', desc: '导出与导入 ChouYu / ChopChop 备份' },
-  { id: 'account', label: '账号与同步', desc: 'Authentik 账号与云端实时连接' },
+  { id: 'data', label: '数据与备份', desc: '导出与恢复本地 JSON 备份' },
+  { id: 'account', label: '账号与同步', desc: '账号信息与云端实时同步' },
   { id: 'about', label: '关于 ChopChop', desc: '版本与品牌标识' }
 ]
+
+const CODE_TO_ACCEL_KEY: Record<string, string> = {
+  Space: 'Space',
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  ArrowUp: 'Up',
+  ArrowDown: 'Down',
+  ArrowLeft: 'Left',
+  ArrowRight: 'Right',
+  Tab: 'Tab',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown'
+}
+
+function keyEventToAccelerator(e: ReactKeyboardEvent): { accelerator?: string; error?: string } | null {
+  if (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta') {
+    return null
+  }
+  let mainKey = ''
+  if (/^Key[A-Z]$/.test(e.code)) mainKey = e.code.slice(3)
+  else if (/^Digit[0-9]$/.test(e.code)) mainKey = e.code.slice(5)
+  else if (/^F([1-9]|1[0-2])$/.test(e.code)) mainKey = e.code
+  else if (CODE_TO_ACCEL_KEY[e.code]) mainKey = CODE_TO_ACCEL_KEY[e.code]
+  else return { error: '暂不支持该按键，请使用字母、数字或功能键。' }
+
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(mainKey)
+  const mods: string[] = []
+  if (e.ctrlKey) mods.push('Ctrl')
+  if (e.altKey) mods.push('Alt')
+  if (e.shiftKey) mods.push('Shift')
+  if (e.metaKey) mods.push('Super')
+
+  if (mods.length === 0 && !isFunctionKey) {
+    return { error: '请至少搭配 Ctrl、Alt 或 Shift 等修饰键。' }
+  }
+  if (mods.length === 1 && mods[0] === 'Shift' && !isFunctionKey) {
+    return { error: '不能仅使用 Shift，请搭配 Ctrl 或 Alt。' }
+  }
+  return { accelerator: [...mods, mainKey].join('+') }
+}
 
 const PALETTES: { id: PaletteMode; label: string; swatch: string }[] = [
   { id: 'red', label: 'ChopChop 红', swatch: '#e5484d' },
@@ -63,10 +116,53 @@ export default function SettingsPage({
   const [backupNotice, setBackupNotice] = useState('')
   const [backupError, setBackupError] = useState('')
   const [backupBusy, setBackupBusy] = useState(false)
-  const [toggleKeyInput, setToggleKeyInput] = useState(config.shortcuts.toggleWindow)
-  const [newTaskKeyInput, setNewTaskKeyInput] = useState(config.shortcuts.newTask)
-  const [shortcutSaved, setShortcutSaved] = useState(false)
+  const [recordingField, setRecordingField] = useState<'toggleWindow' | 'newTask' | null>(null)
+  const [shortcutStatus, setShortcutStatus] = useState<DesktopShortcutStatus>({ toggleWindow: true, newTask: true })
+  const [shortcutMessage, setShortcutMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
   const [completionSoundOn, setCompletionSoundOn] = useState(() => isCompletionSoundEnabled())
+
+  useEffect(() => {
+    if (tab !== 'desktop' || !window.chopchopDesktop?.getShortcutStatus) return
+    void window.chopchopDesktop.getShortcutStatus().then(setShortcutStatus).catch(() => {})
+  }, [tab])
+
+  const applyShortcuts = async (next: { toggleWindow: string; newTask: string }) => {
+    await onUpdateConfig({ shortcuts: next })
+    const status = await window.chopchopDesktop?.getShortcutStatus().catch(() => null)
+    if (status) {
+      setShortcutStatus(status)
+      if (!status.toggleWindow || !status.newTask) {
+        setShortcutMessage({ tone: 'error', text: '部分快捷键已被系统或其他应用占用，请更换组合键。' })
+      } else {
+        setShortcutMessage({ tone: 'ok', text: '快捷键已保存并生效。' })
+      }
+    } else {
+      setShortcutMessage({ tone: 'ok', text: '快捷键已保存。' })
+    }
+  }
+
+  const handleShortcutKeyDown = (field: 'toggleWindow' | 'newTask', e: ReactKeyboardEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.key === 'Escape') {
+      setRecordingField(null)
+      setShortcutMessage(null)
+      return
+    }
+    const parsed = keyEventToAccelerator(e)
+    if (!parsed) return
+    if (parsed.error || !parsed.accelerator) {
+      setShortcutMessage({ tone: 'error', text: parsed.error || '无效的快捷键组合。' })
+      return
+    }
+    const otherField = field === 'toggleWindow' ? 'newTask' : 'toggleWindow'
+    if (parsed.accelerator.toLowerCase() === config.shortcuts[otherField].toLowerCase()) {
+      setShortcutMessage({ tone: 'error', text: '两个全局快捷键不能重复，请更换组合键。' })
+      return
+    }
+    setRecordingField(null)
+    void applyShortcuts({ ...config.shortcuts, [field]: parsed.accelerator })
+  }
 
   const displayName = user.name || user.preferredUsername || user.email || user.id
   const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U'
@@ -172,7 +268,7 @@ export default function SettingsPage({
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">界面强调色</div>
-                    <div className="cc-setting-desc">用于选中态、主按钮与交互高亮，与 ChouYu 色板保持一致。</div>
+                    <div className="cc-setting-desc">用于选中态、主按钮与交互高亮，打造专属视觉风格。</div>
                   </div>
                   <div className="cc-palette-list">
                     {PALETTES.map(p => (
@@ -187,6 +283,21 @@ export default function SettingsPage({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
+                    <div className="cc-setting-title">列表顶部快速添加输入框</div>
+                    <div className="cc-setting-desc">在列表视图顶部展示轻量输入框，输入标题后按回车即可快速新建任务。</div>
+                  </div>
+                  <label className="cc-switch">
+                    <input
+                      type="checkbox"
+                      checked={config.quickAddEnabled}
+                      onChange={e => void onUpdateConfig({ quickAddEnabled: e.target.checked })}
+                    />
+                    <span className="cc-switch-track" />
+                  </label>
                 </div>
 
                 <div className="cc-setting-row">
@@ -228,7 +339,7 @@ export default function SettingsPage({
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">推送到系统通知中心</div>
-                    <div className="cc-setting-desc">默认关闭（仅使用应用内持续提醒条与托盘闪烁）；开启后会在 Windows / macOS 通知中心弹出系统通知。</div>
+                    <div className="cc-setting-desc">开启后会在系统通知中心弹出提醒；关闭则仅使用应用内提醒与托盘闪烁。</div>
                   </div>
                   <label className="cc-switch">
                     <input
@@ -316,9 +427,9 @@ export default function SettingsPage({
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">多端推送通道（iOS / Android）</div>
-                    <div className="cc-setting-desc">云端已就绪 Expo Push（iOS Time-Sensitive 时效性通知 + Android 高优先级通知），接入移动端后自动同步设备令牌。</div>
+                    <div className="cc-setting-desc">支持 iOS 与 Android 移动端即时推送，登录移动端后自动同步提醒状态，任意一端处理全端停止。</div>
                   </div>
-                  <span className="cc-badge">服务端已就绪</span>
+                  <span className="cc-badge">多端同步支持</span>
                 </div>
               </div>
             </>
@@ -365,46 +476,74 @@ export default function SettingsPage({
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">全局唤起快捷键</div>
-                    <div className="cc-setting-desc">在任意应用中一键显示或隐藏 ChopChop 窗口（如 Alt+C、Ctrl+Shift+T）。</div>
+                    <div className="cc-setting-desc">在任意应用中一键显示或隐藏 ChopChop 窗口，点击右侧按钮直接按下组合键录制。</div>
+                    {!shortcutStatus.toggleWindow && (
+                      <div className="cc-shortcut-conflict">当前快捷键已被其他应用占用，请点击重新录制</div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input
-                      type="text"
-                      className="cc-shortcut-input"
-                      value={toggleKeyInput}
-                      onChange={e => { setToggleKeyInput(e.target.value); setShortcutSaved(false) }}
-                    />
+                  <div className="cc-shortcut-actions">
+                    <button
+                      type="button"
+                      className={`cc-shortcut-recorder${recordingField === 'toggleWindow' ? ' is-recording' : ''}${!shortcutStatus.toggleWindow ? ' is-conflict' : ''}`}
+                      onClick={() => {
+                        setShortcutMessage(null)
+                        setRecordingField(v => (v === 'toggleWindow' ? null : 'toggleWindow'))
+                      }}
+                      onBlur={() => {
+                        if (recordingField === 'toggleWindow') setRecordingField(null)
+                      }}
+                      onKeyDown={e => {
+                        if (recordingField === 'toggleWindow') handleShortcutKeyDown('toggleWindow', e)
+                      }}
+                    >
+                      {recordingField === 'toggleWindow' ? '请按下组合键… (Esc 取消)' : config.shortcuts.toggleWindow}
+                    </button>
                   </div>
                 </div>
 
                 <div className="cc-setting-row">
                   <div>
                     <div className="cc-setting-title">快速新建任务快捷键</div>
-                    <div className="cc-setting-desc">全局或窗口内随时一键唤起并打开「新建任务」弹窗（如 Alt+N）。</div>
+                    <div className="cc-setting-desc">全局或窗口内随时一键唤起并打开「新建任务」弹窗。</div>
+                    {!shortcutStatus.newTask && (
+                      <div className="cc-shortcut-conflict">当前快捷键已被其他应用占用，请点击重新录制</div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input
-                      type="text"
-                      className="cc-shortcut-input"
-                      value={newTaskKeyInput}
-                      onChange={e => { setNewTaskKeyInput(e.target.value); setShortcutSaved(false) }}
-                    />
+                  <div className="cc-shortcut-actions">
+                    <button
+                      type="button"
+                      className={`cc-shortcut-recorder${recordingField === 'newTask' ? ' is-recording' : ''}${!shortcutStatus.newTask ? ' is-conflict' : ''}`}
+                      onClick={() => {
+                        setShortcutMessage(null)
+                        setRecordingField(v => (v === 'newTask' ? null : 'newTask'))
+                      }}
+                      onBlur={() => {
+                        if (recordingField === 'newTask') setRecordingField(null)
+                      }}
+                      onKeyDown={e => {
+                        if (recordingField === 'newTask') handleShortcutKeyDown('newTask', e)
+                      }}
+                    >
+                      {recordingField === 'newTask' ? '请按下组合键… (Esc 取消)' : config.shortcuts.newTask}
+                    </button>
                     <button
                       type="button"
                       className="cc-top-btn"
                       onClick={() => {
-                        void onUpdateConfig({
-                          shortcuts: {
-                            toggleWindow: toggleKeyInput.trim() || 'Alt+C',
-                            newTask: newTaskKeyInput.trim() || 'Alt+N'
-                          }
-                        }).then(() => setShortcutSaved(true))
+                        setRecordingField(null)
+                        void applyShortcuts({ toggleWindow: 'Alt+C', newTask: 'Alt+N' })
                       }}
                     >
-                      {shortcutSaved ? '已生效' : '保存'}
+                      恢复默认
                     </button>
                   </div>
                 </div>
+
+                {shortcutMessage && (
+                  <div className={`cc-shortcut-feedback ${shortcutMessage.tone}`}>
+                    {shortcutMessage.text}
+                  </div>
+                )}
 
                 <div className="cc-setting-row">
                   <div>
@@ -421,7 +560,7 @@ export default function SettingsPage({
             <>
               <header className="cc-settings-page-head">
                 <h1>数据与备份</h1>
-                <p>全部任务实时保存在云端 PostgreSQL，同时完全兼容 ChouYu 任务 JSON 备份的导入与导出。</p>
+                <p>全部任务实时同步至云端，同时支持随时导出或恢复本地 JSON 备份。</p>
               </header>
 
               <div className="cc-setting-card">
@@ -460,8 +599,8 @@ export default function SettingsPage({
 
                 <div className="cc-setting-row">
                   <div>
-                    <div className="cc-setting-title">导入 / 恢复备份（兼容 ChouYu）</div>
-                    <div className="cc-setting-desc">支持直接导入 ChouYu 导出的任务备份 JSON，自动升级兼容旧版本重复规则。</div>
+                    <div className="cc-setting-title">导入 / 恢复备份</div>
+                    <div className="cc-setting-desc">支持导入 ChopChop 或旧版导出的任务备份 JSON 文件，自动兼容旧版重复规则。</div>
                   </div>
                   <button type="button" className="cc-top-btn" disabled={backupBusy} onClick={() => void handleImportBackup()}>
                     选择文件恢复
@@ -478,7 +617,7 @@ export default function SettingsPage({
             <>
               <header className="cc-settings-page-head">
                 <h1>账号与同步</h1>
-                <p>管理 Authentik 统一身份登录与云端 WebSocket 实时同步连接。</p>
+                <p>管理当前登录账号与云端实时同步连接。</p>
               </header>
 
               <div className="cc-setting-card">
@@ -548,7 +687,7 @@ export default function SettingsPage({
                         {updaterState?.status === 'downloaded' && `新版本 v${updaterState.availableVersion} 已下载完成，重启应用即可生效。`}
                         {updaterState?.status === 'not-available' && `当前已是最新版本（v${updaterState.currentVersion}）。`}
                         {updaterState?.status === 'error' && `检查更新失败：${updaterState.error || '请稍后重试'}`}
-                        {(!updaterState || updaterState.status === 'idle') && '通过 GitHub Releases 自动检查并安装桌面端更新。'}
+                        {(!updaterState || updaterState.status === 'idle') && '自动检查并安装 ChopChop 桌面端最新版本。'}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

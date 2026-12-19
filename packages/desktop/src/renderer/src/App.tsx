@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AuthUser, PersistentReminder, PersistentReminderAction, UserCloudSettings } from '@chopchop/shared'
 import type { DesktopConfig, PaletteMode, UpdaterState } from '../../preload/index.d'
-import ConfirmProvider from './components/common/ConfirmProvider'
+import { useConfirm } from './components/common/ConfirmProvider'
 import TasksView from './components/Tasks/TasksView'
 import ReminderDrawer from './components/ReminderDrawer'
 import SearchModal from './components/SearchModal'
 import LoginScreen from './components/LoginScreen'
 import ChopChopLogo from './components/ChopChopLogo'
 import SettingsPage from './components/SettingsPage'
-import { chopchopClient, installElectronTasksShim, type NetworkState } from './api/client'
+import SyncIssuesDialog from './components/SyncIssuesDialog'
+import WelcomeGuide, { hasSeenWelcome } from './components/WelcomeGuide'
+import { chopchopClient, installElectronTasksShim, isOfflineError, type NetworkState } from './api/client'
 import { playGentleReminderChime } from './utils/sound'
 import './App.css'
 
@@ -19,11 +21,12 @@ const FALLBACK_CONFIG: DesktopConfig = {
   deviceToken: null,
   theme: 'system',
   palette: 'default',
-  notificationsEnabled: false,
+  notificationsEnabled: true,
   trayFlashEnabled: true,
   soundEnabled: false,
   closeToTray: true,
   launchAtLogin: false,
+  quickAddEnabled: true,
   defaultSnoozeMinutes: 15,
   shortcuts: { toggleWindow: 'Alt+C', newTask: 'Alt+N' }
 }
@@ -40,14 +43,24 @@ function applyAppearance(theme: DesktopConfig['theme'], palette: PaletteMode) {
 }
 
 export default function App() {
+  const confirm = useConfirm()
   const [booting, setBooting] = useState(true)
+  /** Couldn't reach the server while signed in and nothing is cached yet: offer a retry instead of a login screen. */
+  const [bootError, setBootError] = useState<string | null>(null)
   const [config, setConfig] = useState<DesktopConfig>(FALLBACK_CONFIG)
+  const configRef = useRef(config)
+  configRef.current = config
   const [cloudSettings, setCloudSettings] = useState<UserCloudSettings>({ defaultReminderIntervalMinutes: 5 })
   const soundEnabledRef = useRef(false)
   soundEnabledRef.current = config.soundEnabled
   const [user, setUser] = useState<AuthUser | null>(null)
+  const userRef = useRef<AuthUser | null>(null)
+  userRef.current = user
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
+  const [appNotice, setAppNotice] = useState<{ text: string; action?: 'sync-issues' } | null>(null)
+  const [syncIssuesOpen, setSyncIssuesOpen] = useState(false)
+  const [welcomeOpen, setWelcomeOpen] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
   const [networkState, setNetworkState] = useState<NetworkState>(() => chopchopClient.getNetworkState())
   const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null)
@@ -91,24 +104,38 @@ export default function App() {
 
   const bootstrapSession = useCallback(async (url: string, token: string | null) => {
     chopchopClient.configure({ serverUrl: url, token })
+    setBootError(null)
     try {
       const me = await chopchopClient.getMe()
       if (me.authenticated && me.user) {
         setUser(me.user)
         setAuthError('')
         chopchopClient.connectWs()
+        if (!hasSeenWelcome()) setWelcomeOpen(true)
         await Promise.all([loadReminders(), loadCloudSettings()])
       } else {
         setUser(null)
         chopchopClient.disconnectWs()
+        if (token) setAuthError('登录已过期，请重新登录。')
       }
     } catch (err) {
       setUser(null)
-      setAuthError(err instanceof Error ? err.message : '无法连接 ChopChop 服务端。')
+      const message = err instanceof Error ? err.message : '无法连接 ChopChop 服务端。'
+      if (token && (isOfflineError(err) || (err instanceof Error && /\(5\d\d\)/.test(err.message)))) {
+        // Signed in, but the server is unreachable and nothing is cached yet: don't pretend the user is logged out.
+        setBootError(message)
+      } else {
+        setAuthError(message)
+      }
     } finally {
       setBooting(false)
     }
   }, [loadReminders, loadCloudSettings])
+
+  const retryBoot = useCallback(() => {
+    setBooting(true)
+    void bootstrapSession(configRef.current.serverUrl, configRef.current.deviceToken)
+  }, [bootstrapSession])
 
   useEffect(() => {
     let active = true
@@ -131,6 +158,14 @@ export default function App() {
     })()
     return () => { active = false }
   }, [bootstrapSession])
+
+  useEffect(() => {
+    if (config.theme !== 'system' || !window.matchMedia) return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => applyAppearance('system', config.palette)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [config.theme, config.palette])
 
   useEffect(() => {
     const unsubWs = chopchopClient.onWsStatus(setWsConnected)
@@ -157,6 +192,14 @@ export default function App() {
       setCreateTaskNonce(n => n + 1)
     })
     const unsubMax = window.chopchopDesktop?.onWindowMaximizedChanged(setIsMaximized)
+    const unsubResume = window.chopchopDesktop?.onResume?.(() => {
+      if (!userRef.current) return
+      chopchopClient.reconnectNow()
+      void loadReminders()
+    })
+    const unsubSyncFailed = chopchopClient.onSyncFailed(failed => {
+      setAppNotice({ text: `${failed.length} 项离线修改未能同步到服务器。`, action: 'sync-issues' })
+    })
     return () => {
       unsubWs()
       unsubNet()
@@ -168,8 +211,16 @@ export default function App() {
       unsubOpenReminders?.()
       unsubNewTask?.()
       unsubMax?.()
+      unsubResume?.()
+      unsubSyncFailed()
     }
   }, [loadReminders])
+
+  useEffect(() => {
+    if (!appNotice || appNotice.action) return
+    const timer = window.setTimeout(() => setAppNotice(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [appNotice])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -191,57 +242,109 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activePage])
 
-  const handleUpdateConfig = useCallback(async (patch: Partial<DesktopConfig>) => {
+  const handleUpdateConfig = useCallback(async (patch: Partial<DesktopConfig>): Promise<DesktopConfig | null> => {
     let next: DesktopConfig
-    if (window.chopchopDesktop) {
-      next = await window.chopchopDesktop.setConfig(patch)
-    } else {
-      next = { ...config, ...patch }
-      try { localStorage.setItem('chopchop:web-config:v1', JSON.stringify({ theme: next.theme, palette: next.palette, soundEnabled: next.soundEnabled, defaultSnoozeMinutes: next.defaultSnoozeMinutes })) } catch { /* ignore */ }
+    try {
+      if (window.chopchopDesktop) {
+        next = await window.chopchopDesktop.setConfig(patch)
+      } else {
+        next = { ...configRef.current, ...patch }
+        try { localStorage.setItem('chopchop:web-config:v1', JSON.stringify({ theme: next.theme, palette: next.palette, soundEnabled: next.soundEnabled, quickAddEnabled: next.quickAddEnabled, defaultSnoozeMinutes: next.defaultSnoozeMinutes })) } catch { /* ignore */ }
+      }
+    } catch (err) {
+      setAppNotice({ text: `设置保存失败：${err instanceof Error ? err.message : String(err)}` })
+      // The main process may still have applied the change in memory: resync so UI and behaviour agree.
+      const current = await window.chopchopDesktop?.getConfig().catch(() => null)
+      if (!current) return null
+      setConfig(current)
+      applyAppearance(current.theme, current.palette)
+      return current
     }
     setConfig(next)
     applyAppearance(next.theme, next.palette)
-  }, [config])
+    return next
+  }, [])
 
   const handleExchangeCode = useCallback(async (code: string) => {
     setAuthLoading(true)
     setAuthError('')
     try {
+      // exchangeCode stores the token on the client for the server it's currently configured for.
       const res = await chopchopClient.exchangeCode(code, 'ChopChop Desktop')
       await handleUpdateConfig({ deviceToken: res.token })
-      chopchopClient.configure({ serverUrl: config.serverUrl, token: res.token })
+      setBootError(null)
       setUser(res.user)
       chopchopClient.connectWs()
-      await loadReminders()
+      if (!hasSeenWelcome()) setWelcomeOpen(true)
+      await Promise.all([loadReminders(), loadCloudSettings()])
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : '登录交换失败，请重试。')
     } finally {
       setAuthLoading(false)
     }
-  }, [config.serverUrl, handleUpdateConfig, loadReminders])
+  }, [handleUpdateConfig, loadReminders, loadCloudSettings])
 
   useEffect(() => {
     const unsubCode = window.chopchopDesktop?.onAuthCode(code => {
+      // Already signed in: ignore stray codes instead of silently switching accounts.
+      if (userRef.current) return
       void handleExchangeCode(code)
     })
     return () => { unsubCode?.() }
   }, [handleExchangeCode])
 
+  // Token expired / revoked mid-session: go back to the login screen but keep unsynced offline edits.
+  useEffect(() => {
+    return chopchopClient.onUnauthorized(() => {
+      if (!userRef.current) return
+      chopchopClient.expireSession()
+      void handleUpdateConfig({ deviceToken: null })
+      window.chopchopDesktop?.setActiveReminderCount(0)
+      setReminders([])
+      setReminderDrawerOpen(false)
+      setSearchOpen(false)
+      setActivePage('tasks')
+      setUser(null)
+      const pending = chopchopClient.getNetworkState().pendingCount
+      setAuthError(pending > 0
+        ? `登录已过期，请重新登录。你的 ${pending} 项离线修改已保留，登录同一账号后会自动同步。`
+        : '登录已过期，请重新登录。')
+    })
+  }, [handleUpdateConfig])
+
   const handleSaveServerUrl = async (url: string) => {
-    await handleUpdateConfig({ serverUrl: url, deviceToken: null })
-    chopchopClient.configure({ serverUrl: url, token: null })
+    const wanted = url.trim().replace(/\/+$/, '')
+    const next = await handleUpdateConfig({ serverUrl: wanted, deviceToken: null })
+    if (!next || next.serverUrl !== wanted) {
+      throw new Error('服务器地址无效，请输入以 https:// 开头的完整地址。')
+    }
+    chopchopClient.configure({ serverUrl: next.serverUrl, token: null })
   }
 
   const handleOpenOidcLogin = async () => {
     setAuthError('')
-    if (window.chopchopDesktop) {
-      await window.chopchopDesktop.openLogin()
-    } else {
-      window.location.href = `${config.serverUrl}/auth/login?client=web`
+    try {
+      if (window.chopchopDesktop) {
+        await window.chopchopDesktop.openLogin()
+      } else {
+        window.location.href = `${chopchopClient.getServerUrl()}/auth/login?client=web`
+      }
+    } catch (err) {
+      setAuthError(`无法打开登录页面：${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
   const handleLogout = async () => {
+    let pending = chopchopClient.getNetworkState().pendingCount
+    if (pending > 0) {
+      await chopchopClient.flushOfflineQueue().catch(() => false)
+      pending = chopchopClient.getNetworkState().pendingCount
+    }
+    if (pending > 0 && !await confirm({
+      title: '还有修改未同步',
+      message: `有 ${pending} 项离线修改还没有同步到服务器，退出登录后这些修改会丢失。建议联网同步完成后再退出。`,
+      confirmLabel: '仍然退出'
+    })) return
     setActivePage('tasks')
     setSearchOpen(false)
     await chopchopClient.logout()
@@ -450,6 +553,37 @@ export default function App() {
     )
   }
 
+  if (bootError) {
+    return (
+      <div className="cc-app-shell">
+        {titlebar}
+        <div className="cc-login-wrap">
+          <div className="cc-login-card">
+            <div className="cc-login-logo-wrap"><ChopChopLogo size={52} /></div>
+            <h1 className="cc-login-title">暂时连不上服务器</h1>
+            <p className="cc-login-sub">你仍处于登录状态。请检查网络后重试，数据不会丢失。</p>
+            <button type="button" className="cc-login-btn primary" onClick={retryBoot}>
+              重新连接
+            </button>
+            <div className="cc-login-secondary-links">
+              <button
+                type="button"
+                className="cc-login-link"
+                onClick={() => {
+                  setBootError(null)
+                  setAuthError('')
+                }}
+              >
+                使用其他账号或服务器登录
+              </button>
+            </div>
+            <div className="cc-login-error" role="alert">{bootError}</div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (!user) {
     return (
       <div className="cc-app-shell">
@@ -501,35 +635,45 @@ export default function App() {
     </div>
   )
 
+  const showBanner = networkState.offline || networkState.pendingCount > 0 || networkState.failedCount > 0
+  const bannerText = networkState.offline
+    ? networkState.pendingCount > 0
+      ? `当前处于离线模式，已暂存 ${networkState.pendingCount} 项修改，联网后自动同步。`
+      : '当前处于离线模式，正在浏览本地缓存；新建、编辑、勾选和删除任务会在联网后自动同步。'
+    : networkState.pendingCount > 0
+    ? networkState.syncing
+      ? `正在同步 ${networkState.pendingCount} 项离线修改…`
+      : `有 ${networkState.pendingCount} 项离线修改待同步，稍后会自动重试。`
+    : `${networkState.failedCount} 项离线修改未能同步。`
+
   return (
-    <ConfirmProvider>
+    <>
       <div className="cc-app-shell">
         {titlebar}
 
         <main className="cc-main">
-          {(networkState.offline || networkState.pendingCount > 0) && (
+          {showBanner && (
             <div className={`cc-offline-banner${networkState.offline ? ' is-offline' : ''}`} role="status">
               <span className="cc-offline-dot" aria-hidden="true" />
-              <span className="cc-offline-text">
-                {networkState.offline
-                  ? networkState.pendingCount > 0
-                    ? `当前处于离线模式，已暂存 ${networkState.pendingCount} 项修改，联网后自动同步。`
-                    : '当前处于离线模式，正在浏览本地缓存；新增与勾选操作将在联网后自动同步。'
-                  : networkState.syncing
-                  ? `正在同步 ${networkState.pendingCount} 项离线修改…`
-                  : `有 ${networkState.pendingCount} 项离线修改待同步。`}
-              </span>
-              <button
-                type="button"
-                className="cc-offline-retry"
-                disabled={networkState.syncing}
-                onClick={() => {
-                  chopchopClient.connectWs()
-                  void chopchopClient.flushOfflineQueue()
-                }}
-              >
-                {networkState.syncing ? '同步中…' : '立即重试'}
-              </button>
+              <span className="cc-offline-text">{bannerText}</span>
+              {networkState.failedCount > 0 && (
+                <button type="button" className="cc-offline-retry" onClick={() => setSyncIssuesOpen(true)}>
+                  查看未同步项 ({networkState.failedCount})
+                </button>
+              )}
+              {(networkState.offline || networkState.pendingCount > 0) && (
+                <button
+                  type="button"
+                  className="cc-offline-retry"
+                  disabled={networkState.syncing}
+                  onClick={() => {
+                    chopchopClient.reconnectNow()
+                    void chopchopClient.flushOfflineQueue()
+                  }}
+                >
+                  {networkState.syncing ? '同步中…' : '立即重试'}
+                </button>
+              )}
             </div>
           )}
           <div className="cc-page-host" hidden={activePage !== 'tasks'}>
@@ -538,6 +682,8 @@ export default function App() {
               sidebarFooter={sidebarFooter}
               externalSidebarCollapsed={sidebarCollapsed}
               hideSidebarHeader={true}
+              quickAddEnabled={config.quickAddEnabled}
+              onToggleQuickAdd={enabled => void handleUpdateConfig({ quickAddEnabled: enabled })}
               createRequest={createTaskNonce}
               taskOpenRequest={taskOpenRequest}
               projectSelectRequest={projectSelectRequest}
@@ -553,11 +699,11 @@ export default function App() {
               wsConnected={wsConnected}
               networkState={networkState}
               updaterState={updaterState}
-              onUpdateConfig={handleUpdateConfig}
+              onUpdateConfig={async patch => { await handleUpdateConfig(patch) }}
               onUpdateCloudSettings={handleUpdateCloudSettings}
               onSyncUiPrefsToCloud={handleSyncUiPrefsToCloud}
               onReconnectWs={() => {
-                chopchopClient.connectWs()
+                chopchopClient.reconnectNow()
                 void chopchopClient.flushOfflineQueue()
               }}
               onLogout={handleLogout}
@@ -591,7 +737,36 @@ export default function App() {
             setTaskOpenRequest({ id: Date.now(), taskId })
           }}
         />
+
+        {appNotice && (
+          <div className="cc-app-notice" role="status">
+            <span>{appNotice.text}</span>
+            {appNotice.action === 'sync-issues' && (
+              <button
+                type="button"
+                className="cc-app-notice-action"
+                onClick={() => {
+                  setAppNotice(null)
+                  setSyncIssuesOpen(true)
+                }}
+              >
+                查看
+              </button>
+            )}
+            <button type="button" className="cc-app-notice-close" aria-label="关闭提示" onClick={() => setAppNotice(null)}>
+              ×
+            </button>
+          </div>
+        )}
       </div>
-    </ConfirmProvider>
+
+      <SyncIssuesDialog open={syncIssuesOpen} onClose={() => setSyncIssuesOpen(false)} />
+      <WelcomeGuide
+        open={welcomeOpen && !syncIssuesOpen}
+        isDesktop={Boolean(window.chopchopDesktop)}
+        newTaskShortcut={config.shortcuts.newTask}
+        onClose={() => setWelcomeOpen(false)}
+      />
+    </>
   )
 }

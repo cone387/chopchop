@@ -38,9 +38,8 @@ export async function saveTaskDraft(draft: Draft, fields: TaskSelectField[], api
     if (startAt !== null && draft.originalStartAt != null && Math.floor(startAt / 60000) === Math.floor(draft.originalStartAt / 60000)) startAt = draft.originalStartAt
     const dueAt = draftDueAt(draft)
     if (startAt !== null && dueAt !== null && startAt > dueAt) throw new Error('开始时间不能晚于截止时间。')
-    let reminderTimes: number[]
-    try { reminderTimes = validateReminderTimes(draftReminderTimes(draft)); repeatRuleFor(draft.recurrence, draft.repeatRule) }
-    catch (error) { throw error }
+    const reminderTimes = validateReminderTimes(draftReminderTimes(draft))
+    repeatRuleFor(draft.recurrence, draft.repeatRule)
     const repeatRule = draft.recurrence === 'custom' ? draft.repeatRule : null
     const remindAt = reminderTimes[0] ?? null
     const customFields = Object.fromEntries(fields.map(field => [field.id, draft.customFields[field.id] ?? null]))

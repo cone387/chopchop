@@ -14,6 +14,7 @@ import type {
   PushDeviceRegistration,
   TaskCreateInput,
   TaskListOptions,
+  TaskParseRequest,
   TaskSelectFieldInput,
   TaskSelectFieldUpdateInput,
   TaskUISettings,
@@ -27,6 +28,7 @@ import { AuthService } from './auth/oidc.js'
 import { RealtimeHub } from './realtime/hub.js'
 import { ExpoPushDispatcher, type PushDispatcher } from './push/expo.js'
 import { startServerScheduler, type SchedulerHandle } from './scheduler.js'
+import { parseTaskWithAi } from './ai/task-parser.js'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -99,29 +101,34 @@ export async function createChopChopApp(options: {
   // ---- Auth (Authentik OIDC + Device Token Exchange) ----
   app.get('/auth/me', async req => {
     const user = await auth.authenticateRequest(req)
+    if (user) {
+      await taskStore.ensureOnboarding(user.id).catch(() => {})
+    }
     return {
       authenticated: Boolean(user),
       user,
       oidcConfigured: auth.isOidcConfigured(),
-      devAuthBypass: config.devAuthBypass
+      devAuthBypass: config.devAuthBypass,
+      aiConfigured: Boolean(config.aiApiKey)
     }
   })
 
   app.get('/auth/login', async (req, reply) => {
-    const q = req.query as { client?: string; redirect?: string; desktop_port?: string }
+    const q = req.query as { client?: string; redirect?: string; desktop_port?: string; desktop_state?: string }
     const clientType = q.client === 'desktop' || q.client === 'mobile' ? q.client : 'web'
     const desktopPort = q.desktop_port ? Number(q.desktop_port) : undefined
-    const authUrl = await auth.createAuthorizationUrl(clientType, q.redirect, desktopPort)
+    const authUrl = await auth.createAuthorizationUrl(clientType, q.redirect, desktopPort, q.desktop_state)
     return reply.redirect(authUrl)
   })
 
   app.get('/auth/callback', async (req, reply) => {
     const fullUrl = new URL(req.url, config.appOrigin)
-    const { user, clientType, redirectTo, desktopPort } = await auth.handleCallback(fullUrl)
+    const { user, clientType, redirectTo, desktopPort, desktopState } = await auth.handleCallback(fullUrl)
     if (clientType === 'desktop' || clientType === 'mobile') {
       const code = await auth.createExchangeCode(user)
       if (clientType === 'desktop' && desktopPort) {
-        return reply.redirect(`http://127.0.0.1:${desktopPort}/callback?code=${encodeURIComponent(code)}`)
+        const stateParam = desktopState ? `&state=${encodeURIComponent(desktopState)}` : ''
+        return reply.redirect(`http://127.0.0.1:${desktopPort}/callback?code=${encodeURIComponent(code)}${stateParam}`)
       }
       const deepLink = `chopchop://auth/callback?code=${encodeURIComponent(code)}`
       reply.type('text/html; charset=utf-8').send(`<!doctype html>
@@ -168,8 +175,12 @@ export async function createChopChopApp(options: {
   })
 
   // ---- WebSocket ----
+  app.post('/api/ws-ticket', { preHandler: requireAuth }, async req => {
+    return { ticket: auth.issueWsTicket(req.authUser!), expiresInMs: 60_000 }
+  })
+
   app.get('/ws', { websocket: true }, async (socket, req) => {
-    const user = await auth.authenticateRequest(req)
+    const user = await auth.authenticateWebSocket(req)
     if (!user) {
       socket.close(4401, 'Unauthorized')
       return
@@ -183,7 +194,25 @@ export async function createChopChopApp(options: {
 
   // ---- Tasks API ----
   app.post('/api/tasks/list', { preHandler: requireAuth }, async req => {
+    await taskStore.ensureOnboarding(req.authUser!.id).catch(() => {})
     return taskStore.list(req.authUser!.id, (req.body as TaskListOptions) ?? {})
+  })
+
+  app.post('/api/tasks/parse', { preHandler: requireAuth }, async req => {
+    const body = (req.body as Partial<TaskParseRequest>) ?? {}
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!text) return { title: '', source: 'local' as const }
+    const allProjects = await taskStore.projects(req.authUser!.id)
+    const activeProjects = allProjects
+      .filter(p => !p.archivedAt)
+      .map(p => ({ id: p.id, name: p.name }))
+    return parseTaskWithAi(config, {
+      text,
+      now: body.now,
+      timezoneOffsetMinutes: body.timezoneOffsetMinutes,
+      defaultProjectId: body.defaultProjectId,
+      projects: activeProjects
+    })
   })
 
   app.get('/api/tasks/today-count', { preHandler: requireAuth }, async req => {
@@ -328,7 +357,8 @@ export async function createChopChopApp(options: {
   })
   app.delete('/api/groups/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    await taskStore.deleteGroup(req.authUser!.id, id)
+    const q = req.query as { deleteContents?: string }
+    await taskStore.deleteGroup(req.authUser!.id, id, q.deleteContents === '1' || q.deleteContents === 'true')
     broadcastTasksChanged(req.authUser!.id)
     return { ok: true }
   })

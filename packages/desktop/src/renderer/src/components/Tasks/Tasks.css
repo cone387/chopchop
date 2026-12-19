@@ -2281,3 +2281,121 @@
   border-color: color-mix(in srgb, var(--tasks-active) 30%, transparent);
   color: var(--tasks-active);
 }
+
+/* Inline Quick Add bar */
+.tasks-quick-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  margin: 0 0 10px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.tasks-quick-add:hover {
+  border-color: var(--input-border);
+}
+.tasks-quick-add:focus-within {
+  border-color: var(--tasks-active);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+  background: var(--input-bg);
+}
+.tasks-quick-add-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tasks-active);
+}
+.tasks-quick-add-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.tasks-quick-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--font-sm);
+}
+.tasks-quick-add-input::placeholder {
+  color: var(--text-muted);
+}
+.tasks-quick-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.tasks-quick-add-expand {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.tasks-quick-add-expand:hover {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+.tasks-quick-add-submit {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 0;
+  background: var(--tasks-active);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+.tasks-quick-add-submit:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.tasks-quick-add-submit:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.tasks-quick-add-kbd {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+}
+.tasks-quick-add.is-parsing {
+  border-color: color-mix(in srgb, var(--tasks-active) 50%, var(--border));
+}
+.tasks-quick-add-status {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--tasks-active);
+  white-space: nowrap;
+}
+
+.tasks-backup-path {
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--input-bg);
+  overflow-wrap: anywhere;
+  user-select: text;
+}

@@ -15,6 +15,15 @@ interface PendingOidcFlow {
   clientType: 'web' | 'desktop' | 'mobile'
   redirectTo?: string
   desktopPort?: number
+  /** Opaque value from the desktop app, echoed back on the loopback redirect so the app can reject forged callbacks. */
+  desktopState?: string
+  expiresAt: number
+}
+
+const WS_TICKET_TTL_MS = 60 * 1000
+
+interface WsTicket {
+  user: AuthUser
   expiresAt: number
 }
 
@@ -26,6 +35,7 @@ export class AuthService {
   private oidcConfig: oidc.Configuration | null = null
   private oidcInitPromise: Promise<oidc.Configuration | null> | null = null
   private readonly pendingFlows = new Map<string, PendingOidcFlow>()
+  private readonly wsTickets = new Map<string, WsTicket>()
 
   constructor(
     private readonly config: ServerConfig,
@@ -61,7 +71,7 @@ export class AuthService {
     return this.oidcInitPromise
   }
 
-  async createAuthorizationUrl(clientType: 'web' | 'desktop' | 'mobile', redirectTo?: string, desktopPort?: number): Promise<string> {
+  async createAuthorizationUrl(clientType: 'web' | 'desktop' | 'mobile', redirectTo?: string, desktopPort?: number, desktopState?: string): Promise<string> {
     const cfg = await this.getOidcConfig()
     if (!cfg || !this.config.oidcRedirectUri) {
       throw new Error('OIDC 尚未配置。')
@@ -75,11 +85,13 @@ export class AuthService {
       if (v.expiresAt < now) this.pendingFlows.delete(k)
     }
     const validPort = desktopPort && Number.isInteger(desktopPort) && desktopPort >= 1024 && desktopPort <= 65535 ? desktopPort : undefined
+    const validDesktopState = typeof desktopState === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(desktopState) ? desktopState : undefined
     this.pendingFlows.set(state, {
       codeVerifier,
       clientType,
       redirectTo,
       desktopPort: validPort,
+      desktopState: validDesktopState,
       expiresAt: now + 10 * 60 * 1000
     })
 
@@ -93,7 +105,7 @@ export class AuthService {
     return url.href
   }
 
-  async handleCallback(callbackUrl: URL): Promise<{ user: AuthUser; clientType: 'web' | 'desktop' | 'mobile'; redirectTo?: string; desktopPort?: number }> {
+  async handleCallback(callbackUrl: URL): Promise<{ user: AuthUser; clientType: 'web' | 'desktop' | 'mobile'; redirectTo?: string; desktopPort?: number; desktopState?: string }> {
     const cfg = await this.getOidcConfig()
     if (!cfg) throw new Error('OIDC 尚未配置。')
 
@@ -118,7 +130,7 @@ export class AuthService {
       ...(typeof claims.name === 'string' ? { name: claims.name } : {}),
       ...(typeof claims.preferred_username === 'string' ? { preferredUsername: claims.preferred_username } : {})
     }
-    return { user, clientType: flow.clientType, redirectTo: flow.redirectTo, desktopPort: flow.desktopPort }
+    return { user, clientType: flow.clientType, redirectTo: flow.redirectTo, desktopPort: flow.desktopPort, desktopState: flow.desktopState }
   }
 
   signSessionCookie(user: AuthUser): string {
@@ -215,18 +227,46 @@ export class AuthService {
     }
   }
 
+  /** Issues a short-lived, single-use ticket for opening the realtime WebSocket without putting the device token in a URL. */
+  issueWsTicket(user: AuthUser): string {
+    const now = Date.now()
+    for (const [k, v] of this.wsTickets.entries()) {
+      if (v.expiresAt < now) this.wsTickets.delete(k)
+    }
+    const ticket = randomBytes(24).toString('base64url')
+    this.wsTickets.set(sha256Hex(ticket), { user, expiresAt: now + WS_TICKET_TTL_MS })
+    return ticket
+  }
+
+  consumeWsTicket(ticket: string): AuthUser | null {
+    if (!ticket) return null
+    const key = sha256Hex(ticket)
+    const entry = this.wsTickets.get(key)
+    this.wsTickets.delete(key)
+    if (!entry || entry.expiresAt < Date.now()) return null
+    return entry.user
+  }
+
+  /** WebSocket handshake auth: ticket (preferred), legacy `?token=` (older desktop / mobile builds), then cookie/header. */
+  async authenticateWebSocket(req: FastifyRequest): Promise<AuthUser | null> {
+    const query = (req.query as Record<string, unknown> | undefined) ?? {}
+    if (typeof query.ticket === 'string') {
+      const user = this.consumeWsTicket(query.ticket)
+      if (user) return user
+    }
+    if (typeof query.token === 'string') {
+      const user = await this.verifyDeviceToken(query.token)
+      if (user) return user
+    }
+    return this.authenticateRequest(req)
+  }
+
+  /** HTTP auth: Bearer device token, then session cookie. Tokens in query strings are NOT accepted here. */
   async authenticateRequest(req: FastifyRequest): Promise<AuthUser | null> {
     const authHeader = req.headers.authorization
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim()
       const user = await this.verifyDeviceToken(token)
-      if (user) return user
-    }
-    const queryToken = typeof (req.query as Record<string, unknown> | undefined)?.token === 'string'
-      ? String((req.query as Record<string, unknown>).token)
-      : undefined
-    if (queryToken) {
-      const user = await this.verifyDeviceToken(queryToken)
       if (user) return user
     }
     const cookieVal = req.cookies?.[SESSION_COOKIE_NAME]

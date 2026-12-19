@@ -24,19 +24,25 @@ const currentSettings = (): TaskUISettings => ({
   sidebarSplit: localStorage.getItem(settingsKeys.sidebarSplit) ?? ''
 })
 
+const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason))
+
 export default function TaskBackupDialog({ onClose }: { onClose: () => void }) {
   const confirm = useConfirm()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [preview, setPreview] = useState<TaskBackupPreview | null>(null)
+  /** Set after a successful restore: where the automatic pre-restore copy was written. */
+  const [restoredSafetyPath, setRestoredSafetyPath] = useState<string | null>(null)
+  const isDesktop = Boolean(window.chopchopDesktop)
   const run = async (operation: () => Promise<void>) => {
     setBusy(true); setError(''); setNotice('')
-    try { await operation() } catch (reason) { setError(String(reason)) } finally { setBusy(false) }
+    try { await operation() } catch (reason) { setError(errorText(reason)) } finally { setBusy(false) }
   }
   const restore = async () => {
     if (!preview || busy) return
-    if (!await confirm({ title: '恢复任务备份', message: `将用备份中的 ${preview.taskCount} 项任务、${preview.projectCount} 个清单及视图配置替换当前任务工作区。恢复前会自动保存当前数据备份。是否继续？`, confirmLabel: '恢复备份', tone: 'primary' })) return
+    const safetyWhere = isDesktop ? '本机的 ChopChop 数据目录' : '浏览器的下载目录'
+    if (!await confirm({ title: '恢复任务备份', message: `将用备份中的 ${preview.taskCount} 项任务、${preview.projectCount} 个清单及视图配置替换当前全部任务数据。\n\n恢复前会先把当前数据自动备份到${safetyWhere}；如果这一步失败，恢复会被取消。是否继续？`, confirmLabel: '恢复备份', tone: 'primary' })) return
     await run(async () => {
       const result = await window.electronAPI.tasks.restoreBackup(preview.token, currentSettings())
       setPreview(null)
@@ -48,12 +54,26 @@ export default function TaskBackupDialog({ onClose }: { onClose: () => void }) {
           else localStorage.setItem(settingsKeys[key], value)
         }
       } catch {
-        setError(`任务数据已恢复，但界面配置保存失败。恢复前备份位于：${result.safetyBackupPath}`)
+        setError(`任务数据已恢复，但界面配置保存失败。恢复前的数据备份位于：${result.safetyBackupPath}`)
         return
       }
-      window.location.reload()
+      setRestoredSafetyPath(result.safetyBackupPath)
     })
   }
+
+  if (restoredSafetyPath !== null) {
+    return <TaskUtilityDialog title="恢复完成" busy={false} onClose={() => window.location.reload()}>
+      <p role="status">备份已恢复。恢复前的数据已自动保存到：</p>
+      <p className="tasks-backup-path">{restoredSafetyPath}</p>
+      <div className="tasks-form-actions">
+        {isDesktop && window.chopchopDesktop?.showBackupInFolder && (
+          <button type="button" onClick={() => void window.chopchopDesktop?.showBackupInFolder?.(restoredSafetyPath)}>在文件夹中显示</button>
+        )}
+        <button type="button" className="tasks-primary-action" autoFocus onClick={() => window.location.reload()}>完成并重新载入</button>
+      </div>
+    </TaskUtilityDialog>
+  }
+
   return <TaskUtilityDialog title="任务备份与恢复" busy={busy} onClose={onClose}>
     <p>备份包含任务、清单、分组、自定义字段、回收站，以及各视图的分组、排序、侧栏布局和字段显示配置。</p>
     {error && <p role="alert" className="tasks-error">{error}</p>}
@@ -63,6 +83,6 @@ export default function TaskBackupDialog({ onClose }: { onClose: () => void }) {
       <button type="button" disabled={busy} onClick={() => void run(async () => { setNotice(await window.electronAPI.tasks.exportBackup(currentSettings()) ? '任务备份已保存。' : '已取消备份。') })}>导出完整备份</button>
       <button type="button" disabled={busy} onClick={() => void run(async () => { setPreview(await window.electronAPI.tasks.selectBackup()) })}>选择备份文件</button>
     </div>
-    {preview && <div className="tasks-backup-preview"><p>备份时间：{new Date(preview.createdAt).toLocaleString()}</p><p>{preview.taskCount} 项任务 · {preview.projectCount} 个清单 · {preview.trashCount} 条回收记录</p><p>文件已校验。恢复会替换当前任务数据，并重新载入应用。</p><div className="tasks-form-actions"><button type="button" className="tasks-primary-action" disabled={busy} onClick={() => void restore()}>恢复这份备份</button></div></div>}
+    {preview && <div className="tasks-backup-preview"><p>备份时间：{new Date(preview.createdAt).toLocaleString()}</p><p>{preview.taskCount} 项任务 · {preview.projectCount} 个清单 · {preview.trashCount} 条回收记录</p><p>文件已校验。恢复会替换当前任务数据（恢复前自动备份当前数据），并重新载入应用。</p><div className="tasks-form-actions"><button type="button" className="tasks-primary-action" disabled={busy} onClick={() => void restore()}>恢复这份备份</button></div></div>}
   </TaskUtilityDialog>
 }

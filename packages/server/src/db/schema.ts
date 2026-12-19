@@ -165,6 +165,11 @@ CREATE TABLE IF NOT EXISTS user_ui_settings (
   settings_json TEXT NOT NULL,
   updated_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_onboarding (
+  user_id TEXT PRIMARY KEY,
+  seeded_at BIGINT NOT NULL
+);
 `
 
 export async function initializeSchema(pool: Pool | PoolClient): Promise<void> {

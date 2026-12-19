@@ -87,7 +87,7 @@ export default function TaskContextMenu({
         ))}
       </div>
       <div className="tasks-context-sep" role="separator" />
-      <button type="button" role="menuitem" onClick={() => { isDone ? onReopen(task.id) : onComplete(task.id); onClose() }}>
+      <button type="button" role="menuitem" onClick={() => { if (isDone) onReopen(task.id); else onComplete(task.id); onClose() }}>
         {isDone ? '恢复为未完成' : '标记为已完成'}
       </button>
       {!isDone && (

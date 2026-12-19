@@ -12,6 +12,10 @@ export interface ServerConfig {
   sessionSecret: string
   expoPushAccessToken: string | null
   defaultReminderIntervalMinutes: number
+  aiApiKey: string | null
+  aiBaseUrl: string
+  aiModel: string
+  aiTimeoutMs: number
   devAuthBypass: boolean
   devUserId: string
 }
@@ -22,6 +26,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     1,
     Math.min(1440, Number(env.REMINDER_DEFAULT_INTERVAL_MINUTES || 5) || 5)
   )
+  const aiTimeoutMs = Math.max(2000, Math.min(30000, Number(env.AI_TIMEOUT_MS || 8000) || 8000))
   return {
     port: Number.isFinite(port) && port > 0 ? port : 3410,
     host: env.HOST || '0.0.0.0',
@@ -36,6 +41,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     sessionSecret: env.SESSION_SECRET || 'dev-insecure-session-secret-change-me',
     expoPushAccessToken: env.EXPO_PUSH_ACCESS_TOKEN?.trim() || null,
     defaultReminderIntervalMinutes,
+    aiApiKey: env.AI_API_KEY?.trim() || null,
+    aiBaseUrl: (env.AI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+    aiModel: env.AI_MODEL?.trim() || 'gpt-4o-mini',
+    aiTimeoutMs,
     devAuthBypass: env.DEV_AUTH_BYPASS === 'true',
     devUserId: env.DEV_USER_ID?.trim() || 'dev-user'
   }

@@ -1,57 +1,32 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { TrayFlasher } from './tray-flasher'
 import { DesktopUpdater } from './updater'
+import { NotificationBatcher, type ReminderNotificationPayload } from './notification-batcher'
+import {
+  parseStoredConfig,
+  sanitizeConfigPatch,
+  type DesktopConfig,
+  type DesktopShortcuts,
+  type WindowBounds
+} from './config'
 
-export type PaletteMode = 'default' | 'red' | 'blue' | 'green' | 'orange' | 'pink'
+export type { DesktopConfig, DesktopShortcuts, PaletteMode, WindowBounds } from './config'
 
-export interface WindowBounds {
-  width: number
-  height: number
-  x?: number
-  y?: number
-  maximized?: boolean
+export interface DesktopShortcutStatus {
+  toggleWindow: boolean
+  newTask: boolean
 }
 
-export interface DesktopShortcuts {
-  toggleWindow: string
-  newTask: string
-}
+const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
+const SAFETY_BACKUPS_TO_KEEP = 10
 
-export interface DesktopConfig {
-  serverUrl: string
-  deviceToken: string | null
-  theme: 'light' | 'dark' | 'system'
-  palette: PaletteMode
-  notificationsEnabled: boolean
-  trayFlashEnabled: boolean
-  soundEnabled: boolean
-  closeToTray: boolean
-  launchAtLogin: boolean
-  defaultSnoozeMinutes: number
-  shortcuts: DesktopShortcuts
-  windowBounds?: WindowBounds
-}
-
-const DEFAULT_SHORTCUTS: DesktopShortcuts = {
-  toggleWindow: process.platform === 'win32' ? 'Alt+C' : 'CommandOrControl+Shift+T',
-  newTask: process.platform === 'win32' ? 'Alt+N' : 'CommandOrControl+Shift+N'
-}
-
-const DEFAULT_CONFIG: DesktopConfig = {
-  serverUrl: 'https://chop.cone387.top',
-  deviceToken: null,
-  theme: 'system',
-  palette: 'default',
-  notificationsEnabled: false,
-  trayFlashEnabled: true,
-  soundEnabled: false,
-  closeToTray: true,
-  launchAtLogin: false,
-  defaultSnoozeMinutes: 15,
-  shortcuts: DEFAULT_SHORTCUTS
+let lastShortcutStatus: DesktopShortcutStatus = {
+  toggleWindow: true,
+  newTask: true
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -61,28 +36,200 @@ const updater = new DesktopUpdater(() => mainWindow)
 let isQuitting = false
 let pendingAuthCode: string | null = null
 let loopbackAuthServer: Server | null = null
+let loopbackTimeout: ReturnType<typeof setTimeout> | null = null
+/** Login started from this app is in progress until this timestamp; auth codes arriving outside it are ignored. */
+let loginPendingUntil = 0
 let activeReminderCount = 0
+let cachedConfig: DesktopConfig | null = null
 
-function startLoopbackAuthServer(): Promise<number> {
+// ---------------------------------------------------------------------------
+// Config persistence (device token encrypted with the OS keychain via safeStorage)
+// ---------------------------------------------------------------------------
+
+const configPath = () => join(app.getPath('userData'), 'chopchop-config.json')
+
+function canEncrypt(): boolean {
+  try {
+    return safeStorage.isEncryptionAvailable()
+  } catch {
+    return false
+  }
+}
+
+function decryptToken(enc: unknown): string | null {
+  if (typeof enc !== 'string' || !enc) return null
+  try {
+    return safeStorage.decryptString(Buffer.from(enc, 'base64'))
+  } catch {
+    return null
+  }
+}
+
+function loadDesktopConfig(): DesktopConfig {
+  if (cachedConfig) return cachedConfig
+  let parsed: Record<string, unknown> = {}
+  let needsMigration = false
+  try {
+    const file = configPath()
+    if (existsSync(file)) parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+  } catch {
+    parsed = {}
+  }
+  const encToken = decryptToken(parsed.deviceTokenEnc)
+  if (encToken) {
+    parsed.deviceToken = encToken
+  } else if (typeof parsed.deviceToken === 'string' && parsed.deviceToken && canEncrypt()) {
+    // Legacy plaintext token on disk: re-save encrypted.
+    needsMigration = true
+  }
+  cachedConfig = parseStoredConfig(parsed, process.platform)
+  if (needsMigration) persistConfig(cachedConfig)
+  return cachedConfig
+}
+
+function persistConfig(config: DesktopConfig) {
+  const { deviceToken, ...rest } = config
+  const onDisk: Record<string, unknown> = { ...rest }
+  if (deviceToken) {
+    if (canEncrypt()) onDisk.deviceTokenEnc = safeStorage.encryptString(deviceToken).toString('base64')
+    else onDisk.deviceToken = deviceToken // No keychain available (e.g. some Linux setups): best effort.
+  }
+  const dir = app.getPath('userData')
+  mkdirSync(dir, { recursive: true })
+  const file = configPath()
+  const tmp = `${file}.tmp`
+  // Write-then-rename so a crash mid-write never corrupts the config (and silently logs the user out).
+  writeFileSync(tmp, JSON.stringify(onDisk, null, 2), { encoding: 'utf8', mode: 0o600 })
+  renameSync(tmp, file)
+}
+
+function registerGlobalShortcuts(shortcuts: DesktopShortcuts): DesktopShortcutStatus {
+  globalShortcut.unregisterAll()
+  const status: DesktopShortcutStatus = {
+    toggleWindow: false,
+    newTask: false
+  }
+  if (shortcuts.toggleWindow) {
+    try {
+      status.toggleWindow = globalShortcut.register(shortcuts.toggleWindow, () => {
+        if (mainWindow?.isVisible() && mainWindow.isFocused()) {
+          mainWindow.hide()
+        } else {
+          showMainWindow()
+        }
+      })
+    } catch {
+      status.toggleWindow = false
+    }
+  }
+  if (shortcuts.newTask && shortcuts.newTask !== shortcuts.toggleWindow) {
+    try {
+      status.newTask = globalShortcut.register(shortcuts.newTask, () => {
+        showMainWindow()
+        mainWindow?.webContents.send('desktop:new-task')
+      })
+    } catch {
+      status.newTask = false
+    }
+  }
+  lastShortcutStatus = status
+  return status
+}
+
+/** Applies an already-validated patch. With `strict`, a failed disk write is reported to the caller. */
+function applyConfigPatch(patch: Partial<DesktopConfig>, strict = false): DesktopConfig {
+  const prev = loadDesktopConfig()
+  const next: DesktopConfig = {
+    ...prev,
+    ...patch,
+    shortcuts: patch.shortcuts ? { ...prev.shortcuts, ...patch.shortcuts } : prev.shortcuts
+  }
+  cachedConfig = next
+  let persistError: unknown = null
+  try {
+    persistConfig(next)
+  } catch (err) {
+    // Disk full / permission problem: keep the in-memory config so the session continues working.
+    persistError = err
+  }
+  if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) {
+    try { app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin }) } catch { /* ignore */ }
+  }
+  if (patch.trayFlashEnabled === false) {
+    flasher?.stop()
+  } else if (patch.trayFlashEnabled === true && activeReminderCount > 0) {
+    flasher?.start()
+  }
+  if (patch.shortcuts) {
+    registerGlobalShortcuts(next.shortcuts)
+  }
+  if (strict && persistError) {
+    throw new Error(`设置已生效，但无法写入磁盘，重启后可能丢失：${persistError instanceof Error ? persistError.message : String(persistError)}`)
+  }
+  return next
+}
+
+// ---------------------------------------------------------------------------
+// Login (system browser + loopback redirect, protected by a one-time state value)
+// ---------------------------------------------------------------------------
+
+function stopLoopbackAuthServer() {
+  if (loopbackTimeout) {
+    clearTimeout(loopbackTimeout)
+    loopbackTimeout = null
+  }
   if (loopbackAuthServer) {
     try { loopbackAuthServer.close() } catch { /* ignore */ }
     loopbackAuthServer = null
   }
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a)
+  const bb = Buffer.from(b)
+  return ab.length === bb.length && timingSafeEqual(ab, bb)
+}
+
+/**
+ * Stores the code and pings the renderer, which pulls it via `auth:takePendingCode`. Pull-based delivery means a code
+ * is never lost if it arrives while the renderer is still loading/reloading.
+ */
+function deliverAuthCode(code: string) {
+  loginPendingUntil = 0
+  pendingAuthCode = code
+  showMainWindow()
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('auth:code-available')
+  }
+}
+
+const LOGIN_PAGE_STYLE = 'body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111318;color:#f3f4f6}.card{background:#1b1f27;padding:32px;border-radius:16px;text-align:center;max-width:380px}h2{margin:0 0 8px}p{margin:0;color:#9ca3af;font-size:14px}'
+
+function loginPage(title: string, message: string, autoClose: boolean): string {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>ChopChop ${title}</title><style>${LOGIN_PAGE_STYLE}</style></head><body><div class="card"><h2>${title}</h2><p>${message}</p></div>${autoClose ? '<script>setTimeout(()=>window.close(),1200)</script>' : ''}</body></html>`
+}
+
+function startLoopbackAuthServer(expectedState: string): Promise<number> {
+  stopLoopbackAuthServer()
   return new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1')
-      const code = url.searchParams.get('code')
-      if (url.pathname === '/callback' && code) {
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        res.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>ChopChop 登录成功</title><style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111318;color:#f3f4f6}.card{background:#1b1f27;padding:32px;border-radius:16px;text-align:center;max-width:380px}h2{margin:0 0 8px}p{margin:0;color:#9ca3af;font-size:14px}</style></head><body><div class="card"><h2>登录成功</h2><p>已自动登录 ChopChop 桌面端，可以关闭此标签页。</p></div><script>setTimeout(()=>window.close(),1200)</script></body></html>`)
-        server.close()
-        loopbackAuthServer = null
-        showMainWindow()
-        mainWindow?.webContents.send('auth:code', code)
-      } else {
-        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
-        res.end('Missing auth code')
+      if (url.pathname !== '/callback') {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Not found')
+        return
       }
+      const code = url.searchParams.get('code')
+      const state = url.searchParams.get('state') ?? ''
+      if (!code || !safeEqual(state, expectedState)) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(loginPage('登录校验失败', '登录请求无效或已过期，请回到 ChopChop 重新点击登录。', false))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(loginPage('登录成功', '已自动登录 ChopChop 桌面端，可以关闭此标签页。', true))
+      stopLoopbackAuthServer()
+      deliverAuthCode(code)
     })
     server.on('error', reject)
     server.listen(0, '127.0.0.1', () => {
@@ -92,92 +239,32 @@ function startLoopbackAuthServer(): Promise<number> {
         return
       }
       loopbackAuthServer = server
+      // Don't leave a listener around forever if the user abandons the browser login.
+      loopbackTimeout = setTimeout(stopLoopbackAuthServer, LOGIN_TIMEOUT_MS)
       resolve(addr.port)
     })
   })
 }
 
-const configPath = () => join(app.getPath('userData'), 'chopchop-config.json')
-
-function loadDesktopConfig(): DesktopConfig {
+function handleDeepLink(urlStr: string) {
   try {
-    const file = configPath()
-    if (!existsSync(file)) return { ...DEFAULT_CONFIG }
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<DesktopConfig>
-    return {
-      serverUrl: typeof parsed.serverUrl === 'string' && parsed.serverUrl.trim()
-        ? parsed.serverUrl.trim().replace(/\/+$/, '')
-        : DEFAULT_CONFIG.serverUrl,
-      deviceToken: typeof parsed.deviceToken === 'string' && parsed.deviceToken.trim() ? parsed.deviceToken : null,
-      theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : 'system',
-      palette: parsed.palette === 'red' || parsed.palette === 'blue' || parsed.palette === 'green' || parsed.palette === 'orange' || parsed.palette === 'pink' ? parsed.palette : 'default',
-      notificationsEnabled: typeof parsed.notificationsEnabled === 'boolean' ? parsed.notificationsEnabled : false,
-      trayFlashEnabled: typeof parsed.trayFlashEnabled === 'boolean' ? parsed.trayFlashEnabled : true,
-      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : false,
-      closeToTray: typeof parsed.closeToTray === 'boolean' ? parsed.closeToTray : true,
-      launchAtLogin: typeof parsed.launchAtLogin === 'boolean' ? parsed.launchAtLogin : false,
-      defaultSnoozeMinutes: typeof parsed.defaultSnoozeMinutes === 'number' && parsed.defaultSnoozeMinutes >= 1 ? parsed.defaultSnoozeMinutes : 15,
-      shortcuts: {
-        toggleWindow: typeof parsed.shortcuts?.toggleWindow === 'string' && parsed.shortcuts.toggleWindow.trim()
-          ? parsed.shortcuts.toggleWindow.trim()
-          : DEFAULT_SHORTCUTS.toggleWindow,
-        newTask: typeof parsed.shortcuts?.newTask === 'string' && parsed.shortcuts.newTask.trim()
-          ? parsed.shortcuts.newTask.trim()
-          : DEFAULT_SHORTCUTS.newTask
-      },
-      ...(parsed.windowBounds && typeof parsed.windowBounds.width === 'number' && typeof parsed.windowBounds.height === 'number'
-        ? { windowBounds: parsed.windowBounds }
-        : {})
-    }
+    const parsed = new URL(urlStr)
+    if (parsed.protocol !== 'chopchop:') return
+    const code = parsed.searchParams.get('code')
+    if (!code) return
+    // Only accept auth codes while a login we started is pending, so a random web page can't
+    // silently sign the user into someone else's account via a crafted chopchop:// link.
+    if (Date.now() > loginPendingUntil) return
+    stopLoopbackAuthServer()
+    deliverAuthCode(code)
   } catch {
-    return { ...DEFAULT_CONFIG }
+    // Ignore malformed URLs
   }
 }
 
-function registerGlobalShortcuts(shortcuts: DesktopShortcuts) {
-  globalShortcut.unregisterAll()
-  if (shortcuts.toggleWindow) {
-    try {
-      globalShortcut.register(shortcuts.toggleWindow, () => {
-        if (mainWindow?.isVisible() && mainWindow.isFocused()) {
-          mainWindow.hide()
-        } else {
-          showMainWindow()
-        }
-      })
-    } catch { /* ignore invalid accelerator */ }
-  }
-  if (shortcuts.newTask && shortcuts.newTask !== shortcuts.toggleWindow) {
-    try {
-      globalShortcut.register(shortcuts.newTask, () => {
-        showMainWindow()
-        mainWindow?.webContents.send('desktop:new-task')
-      })
-    } catch { /* ignore invalid accelerator */ }
-  }
-}
-
-function saveDesktopConfig(patch: Partial<DesktopConfig>): DesktopConfig {
-  const prev = loadDesktopConfig()
-  const next: DesktopConfig = {
-    ...prev,
-    ...patch,
-    shortcuts: patch.shortcuts ? { ...prev.shortcuts, ...patch.shortcuts } : prev.shortcuts
-  }
-  if (next.serverUrl) next.serverUrl = next.serverUrl.trim().replace(/\/+$/, '')
-  mkdirSync(app.getPath('userData'), { recursive: true })
-  writeFileSync(configPath(), JSON.stringify(next, null, 2), 'utf8')
-  if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) {
-    try { app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin }) } catch { /* ignore */ }
-  }
-  if (patch.trayFlashEnabled === false) {
-    flasher?.stop()
-  }
-  if (patch.shortcuts) {
-    registerGlobalShortcuts(next.shortcuts)
-  }
-  return next
-}
+// ---------------------------------------------------------------------------
+// Windows, tray, notifications
+// ---------------------------------------------------------------------------
 
 function resolveResource(filename: string): string {
   const candidates = [
@@ -210,24 +297,6 @@ function showMainWindow(focusTaskId?: string) {
   }
 }
 
-function handleDeepLink(urlStr: string) {
-  try {
-    const parsed = new URL(urlStr)
-    if (parsed.protocol !== 'chopchop:') return
-    const code = parsed.searchParams.get('code')
-    if (code) {
-      pendingAuthCode = code
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        showMainWindow()
-        mainWindow.webContents.send('auth:code', code)
-        pendingAuthCode = null
-      }
-    }
-  } catch {
-    // Ignore malformed URLs
-  }
-}
-
 function resolveInitialBounds(saved?: WindowBounds): { width: number; height: number; x?: number; y?: number; maximized: boolean } {
   const width = saved && Number.isFinite(saved.width) && saved.width >= 375 ? Math.round(saved.width) : 1180
   const height = saved && Number.isFinite(saved.height) && saved.height >= 560 ? Math.round(saved.height) : 780
@@ -244,6 +313,43 @@ function resolveInitialBounds(saved?: WindowBounds): { width: number; height: nu
     }
   }
   return { width, height, x, y, maximized: Boolean(saved?.maximized) }
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value)
+    return u.protocol === 'https:' || u.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+/** True if `target` is the app's own renderer page (dev server or packaged file). */
+function isAppUrl(target: string): boolean {
+  try {
+    const t = new URL(target)
+    const devUrl = process.env.ELECTRON_RENDERER_URL
+    if (devUrl) return t.origin === new URL(devUrl).origin
+    return t.protocol === 'file:'
+  } catch {
+    return false
+  }
+}
+
+function hardenWebContents(win: BrowserWindow) {
+  const contents = win.webContents
+  // Links with target=_blank / window.open: open http(s) in the system browser, never inside the app.
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isHttpUrl(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  // Never let the app window itself navigate away to a remote page.
+  contents.on('will-navigate', (event, url) => {
+    if (isAppUrl(url)) return
+    event.preventDefault()
+    if (isHttpUrl(url)) void shell.openExternal(url)
+  })
+  contents.on('will-attach-webview', event => event.preventDefault())
 }
 
 function createWindow() {
@@ -263,9 +369,13 @@ function createWindow() {
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false
     }
   })
+  hardenWebContents(mainWindow)
 
   if (initial.maximized) {
     mainWindow.maximize()
@@ -276,7 +386,7 @@ function createWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) return
     const maximized = mainWindow.isMaximized()
     const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds()
-    saveDesktopConfig({
+    applyConfigPatch({
       windowBounds: {
         width: bounds.width,
         height: bounds.height,
@@ -288,7 +398,7 @@ function createWindow() {
   }
   const schedulePersistBounds = () => {
     if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
-    saveBoundsTimer = setTimeout(persistBounds, 300)
+    saveBoundsTimer = setTimeout(persistBounds, 500)
   }
 
   mainWindow.on('resize', schedulePersistBounds)
@@ -304,18 +414,25 @@ function createWindow() {
 
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
-    if (pendingAuthCode) {
-      mainWindow?.webContents.send('auth:code', pendingAuthCode)
-      pendingAuthCode = null
-    }
+  })
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return
+    // Renderer crashed: reload instead of leaving the user with a blank window.
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
+    }, 500)
   })
 
   mainWindow.on('close', event => {
-    const cfg = loadDesktopConfig()
-    if (!isQuitting && cfg.closeToTray) {
+    if (!isQuitting && loadDesktopConfig().closeToTray) {
       event.preventDefault()
       mainWindow?.hide()
     }
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -337,6 +454,13 @@ function setupTray() {
 
   const menu = Menu.buildFromTemplate([
     { label: '打开 ChopChop', click: () => showMainWindow() },
+    {
+      label: '新建任务',
+      click: () => {
+        showMainWindow()
+        mainWindow?.webContents.send('desktop:new-task')
+      }
+    },
     { type: 'separator' },
     {
       label: '退出',
@@ -356,6 +480,61 @@ function setupTray() {
   })
 }
 
+const notificationBatcher = new NotificationBatcher({
+  windowMs: 3000,
+  show: item => {
+    if (!Notification.isSupported()) return
+    try {
+      const notification = new Notification({ title: item.title, body: item.body })
+      notification.on('click', () => {
+        if (item.summary || !item.taskId) {
+          showMainWindow()
+          mainWindow?.webContents.send('desktop:open-reminders')
+        } else {
+          showMainWindow(item.taskId)
+        }
+      })
+      notification.show()
+    } catch {
+      // Ignore OS notification errors (e.g. notifications disabled at OS level)
+    }
+  }
+})
+
+function sanitizeNotificationPayload(payload: unknown): ReminderNotificationPayload | null {
+  if (!payload || typeof payload !== 'object') return null
+  const p = payload as Record<string, unknown>
+  const body = typeof p.body === 'string' ? p.body.slice(0, 500) : ''
+  if (!body) return null
+  return {
+    title: typeof p.title === 'string' && p.title ? p.title.slice(0, 120) : 'ChopChop 任务提醒',
+    body,
+    ...(typeof p.taskId === 'string' && p.taskId.length <= 200 ? { taskId: p.taskId } : {})
+  }
+}
+
+function saveSafetyBackup(content: string): string {
+  const dir = join(app.getPath('userData'), 'backups')
+  mkdirSync(dir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const file = join(dir, `chopchop-before-restore-${stamp}.json`)
+  writeFileSync(file, content, 'utf8')
+  // Keep only the newest few automatic backups.
+  try {
+    const old = readdirSync(dir)
+      .filter(name => name.startsWith('chopchop-before-restore-') && name.endsWith('.json'))
+      .sort()
+      .reverse()
+      .slice(SAFETY_BACKUPS_TO_KEEP)
+    for (const name of old) unlinkSync(join(dir, name))
+  } catch { /* ignore cleanup errors */ }
+  return file
+}
+
+// ---------------------------------------------------------------------------
+// App lifecycle
+// ---------------------------------------------------------------------------
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
@@ -373,12 +552,23 @@ if (!gotLock) {
     handleDeepLink(url)
   })
 
+  // Defense in depth for any webContents that might ever be created.
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-attach-webview', event => event.preventDefault())
+  })
+
   app.whenReady().then(() => {
+    // The renderer needs no browser permissions except notifications/clipboard writes.
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(permission === 'notifications' || permission === 'clipboard-sanitized-write')
+    })
+
     const bootLink = process.argv.find(arg => arg.startsWith('chopchop://'))
     if (bootLink) handleDeepLink(bootLink)
 
     ipcMain.handle('config:get', () => loadDesktopConfig())
-    ipcMain.handle('config:set', (_event, patch: Partial<DesktopConfig>) => saveDesktopConfig(patch))
+    ipcMain.handle('config:set', (_event, patch: unknown) => applyConfigPatch(sanitizeConfigPatch(patch, loadDesktopConfig()), true))
+    ipcMain.handle('shortcuts:status', () => lastShortcutStatus)
     ipcMain.handle('window:minimize', () => { mainWindow?.minimize() })
     ipcMain.handle('window:toggleMaximize', () => {
       if (!mainWindow) return false
@@ -389,16 +579,28 @@ if (!gotLock) {
     ipcMain.handle('window:close', () => { mainWindow?.close() })
     ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized() ?? false)
 
+    ipcMain.handle('auth:takePendingCode', () => {
+      const code = pendingAuthCode
+      pendingAuthCode = null
+      return code
+    })
+
     ipcMain.handle('auth:openLogin', async () => {
       const cfg = loadDesktopConfig()
-      const port = await startLoopbackAuthServer()
-      await shell.openExternal(`${cfg.serverUrl}/auth/login?client=desktop&desktop_port=${port}`)
+      const state = randomBytes(24).toString('base64url')
+      const port = await startLoopbackAuthServer(state)
+      loginPendingUntil = Date.now() + LOGIN_TIMEOUT_MS
+      const loginUrl = new URL(`${cfg.serverUrl}/auth/login`)
+      loginUrl.searchParams.set('client', 'desktop')
+      loginUrl.searchParams.set('desktop_port', String(port))
+      loginUrl.searchParams.set('desktop_state', state)
+      await shell.openExternal(loginUrl.toString())
       return { ok: true }
     })
 
-    ipcMain.on('reminders:setActiveCount', (_event, count: number) => {
+    ipcMain.on('reminders:setActiveCount', (_event, count: unknown) => {
       const cfg = loadDesktopConfig()
-      const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+      const n = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
       activeReminderCount = n
       if (n > 0) {
         if (cfg.trayFlashEnabled) flasher?.start()
@@ -410,26 +612,14 @@ if (!gotLock) {
       }
     })
 
-    let lastOsNotifyAt = 0
-    ipcMain.on('reminders:notify', (_event, payload: { title: string; body: string; taskId?: string }) => {
-      const cfg = loadDesktopConfig()
-      if (!cfg.notificationsEnabled || !Notification.isSupported()) return
-      const now = Date.now()
-      if (now - lastOsNotifyAt < 3000) return
-      lastOsNotifyAt = now
-      try {
-        const notification = new Notification({
-          title: payload.title || 'ChopChop 任务提醒',
-          body: payload.body
-        })
-        notification.on('click', () => showMainWindow(payload.taskId))
-        notification.show()
-      } catch {
-        // Ignore OS notification errors
-      }
+    ipcMain.on('reminders:notify', (_event, payload: unknown) => {
+      if (!loadDesktopConfig().notificationsEnabled) return
+      const clean = sanitizeNotificationPayload(payload)
+      if (clean) notificationBatcher.push(clean)
     })
 
-    ipcMain.handle('backup:saveFile', async (_event, content: string) => {
+    ipcMain.handle('backup:saveFile', async (_event, content: unknown) => {
+      if (typeof content !== 'string') return null
       const result = await dialog.showSaveDialog({
         title: '导出 ChopChop 任务备份',
         defaultPath: `chopchop-backup-${new Date().toISOString().slice(0, 10)}.json`,
@@ -440,9 +630,20 @@ if (!gotLock) {
       return result.filePath
     })
 
+    ipcMain.handle('backup:saveSafety', (_event, content: unknown) => {
+      if (typeof content !== 'string' || !content) throw new Error('备份内容为空。')
+      return saveSafetyBackup(content)
+    })
+
+    ipcMain.handle('backup:showFolder', (_event, filePath: unknown) => {
+      if (typeof filePath !== 'string') return
+      const backupsDir = join(app.getPath('userData'), 'backups')
+      if (filePath.startsWith(backupsDir)) shell.showItemInFolder(filePath)
+    })
+
     ipcMain.handle('backup:openFile', async () => {
       const result = await dialog.showOpenDialog({
-        title: '选择 ChouYu / ChopChop 任务备份',
+        title: '选择 ChopChop 任务备份',
         properties: ['openFile'],
         filters: [{ name: 'JSON 备份文件', extensions: ['json'] }]
       })
@@ -458,6 +659,12 @@ if (!gotLock) {
       updater.quitAndInstall()
     })
 
+    // After sleep / screen unlock the WebSocket is usually dead: tell the renderer to reconnect immediately
+    // so persistent reminders keep flowing.
+    const notifyResume = () => mainWindow?.webContents.send('desktop:resume')
+    powerMonitor.on('resume', notifyResume)
+    powerMonitor.on('unlock-screen', notifyResume)
+
     setupTray()
     createWindow()
     registerGlobalShortcuts(loadDesktopConfig().shortcuts)
@@ -467,6 +674,8 @@ if (!gotLock) {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll()
     flasher?.dispose()
+    notificationBatcher.flush()
+    stopLoopbackAuthServer()
   })
 
   app.on('before-quit', () => {

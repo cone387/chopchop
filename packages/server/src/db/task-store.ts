@@ -296,7 +296,104 @@ function computeDoneGroupKey(task: TaskRecord, grouping: TaskGroupingQuery, now:
 }
 
 export class PostgresTaskStore {
+  private readonly onboardedUsers = new Set<string>()
   constructor(private readonly pool: Pool) {}
+
+  async ensureOnboarding(userId: string, now = Date.now()): Promise<boolean> {
+    if (this.onboardedUsers.has(userId)) return false
+    const seeded = await this.withTx(async client => {
+      const claim = await client.query(
+        `INSERT INTO user_onboarding (user_id, seeded_at) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING RETURNING user_id`,
+        [userId, now]
+      )
+      if (!claim.rowCount) return false
+
+      // Skip seeding for existing accounts that already have tasks, projects, or trash
+      const existing = await client.query(
+        `SELECT 1 FROM tasks WHERE user_id = $1
+         UNION ALL SELECT 1 FROM task_projects WHERE user_id = $1
+         UNION ALL SELECT 1 FROM task_trash WHERE user_id = $1
+         LIMIT 1`,
+        [userId]
+      )
+      if (existing.rowCount) return false
+
+      const groupId = randomUUID()
+      const projectId = randomUUID()
+      await client.query(
+        `INSERT INTO task_groups (user_id, id, name, icon, color, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [userId, groupId, '我的清单', 'folder', null, now]
+      )
+      await client.query(
+        `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, icon, color, archived_at, created_at)
+         VALUES ($1, $2, $3, $4, 0, 0, $5, $6, NULL, $7)`,
+        [userId, projectId, '默认清单', groupId, 'inbox', null, now]
+      )
+
+      const todayAt = (hour: number) => {
+        const d = new Date(now)
+        d.setHours(hour, 0, 0, 0)
+        return d.getTime()
+      }
+
+      const samples: Array<{
+        title: string
+        note: string
+        priority: TaskPriority
+        dueAt: number
+        checklist: TaskChecklistItem[]
+        createdAt: number
+      }> = [
+        {
+          title: '试试在顶部输入框随手记一条任务',
+          note: '直接输入自然语言回车，例如「明天下午3点开周会 高优 提前半小时提醒」，ChopChop 会自动识别时间、提醒与优先级。',
+          priority: 'high',
+          dueAt: todayAt(18),
+          checklist: [
+            { id: randomUUID(), title: '在顶部输入框输入一句话并按回车', done: false, dueAt: null, reminders: [] },
+            { id: randomUUID(), title: '点击右侧「展开详情」可补充更多字段', done: false, dueAt: null, reminders: [] }
+          ],
+          createdAt: now + 3
+        },
+        {
+          title: '体验核心功能：到期持续提醒',
+          note: '为任务设置提醒时间后，到期未处理会持续通过通知与托盘提醒你；点击右上角铃铛可随时延后、调整间隔或标记完成。',
+          priority: 'medium',
+          dueAt: todayAt(20),
+          checklist: [],
+          createdAt: now + 2
+        },
+        {
+          title: '按 Ctrl+K 全局秒搜，勾选完成体验今日清零',
+          note: '按 Ctrl+K 可随时搜索任意待办、清单或已完成记录；按 Alt+N 全局随时新建任务。把这 3 条引导任务都勾选完成，看看今日清零效果吧！',
+          priority: 'low',
+          dueAt: todayAt(21),
+          checklist: [],
+          createdAt: now + 1
+        }
+      ]
+
+      for (const s of samples) {
+        await client.query(
+          `INSERT INTO tasks (
+            user_id, id, title, note, project_id, priority, status,
+            start_at, due_at, remind_at, remind_fired_at, next_remind_at,
+            recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at, recurrence_generated_at,
+            reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
+          ) VALUES (
+            $1, $2, $3, $4, $5, $6, 'open',
+            NULL, $7, NULL, NULL, NULL,
+            'none', NULL, NULL, 1, $7, NULL,
+            '[]', $8, NULL, '{}', $9, $9, NULL
+          )`,
+          [userId, randomUUID(), s.title, s.note, projectId, s.priority, s.dueAt, JSON.stringify(s.checklist), s.createdAt]
+        )
+      }
+      return true
+    })
+    this.onboardedUsers.add(userId)
+    return seeded
+  }
 
   private async withTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect()
@@ -1028,19 +1125,40 @@ export class PostgresTaskStore {
     return this.rowToGroup(r)
   }
 
-  async deleteGroup(userId: string, id: string, now = Date.now()): Promise<void> {
+  /**
+   * Moves a group to the trash. With `deleteContents`, every project in it (archived ones included) and all of their
+   * tasks go into the same trash entry so they can be restored together; otherwise projects move to "no group".
+   */
+  async deleteGroup(userId: string, id: string, deleteContents = false, now = Date.now()): Promise<void> {
     await this.withTx(async client => {
       const grpRes = await client.query(`SELECT * FROM task_groups WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, id])
       const grp = grpRes.rows[0]
       if (!grp) return
-      const projsRes = await client.query(`SELECT id FROM task_projects WHERE user_id = $1 AND group_id = $2`, [userId, id])
-      const movedProjectIds = projsRes.rows.map(r => r.id)
-      const payload = { groups: [grp], projects: [], fields: [], tasks: [], movedProjectIds }
-      await client.query(
-        `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'group', $3, $4, 0, $5)`,
-        [userId, randomUUID(), grp.name, now, JSON.stringify(payload)]
-      )
-      await client.query(`UPDATE task_projects SET group_id = NULL WHERE user_id = $1 AND group_id = $2`, [userId, id])
+      if (deleteContents) {
+        const projsRes = await client.query(`SELECT * FROM task_projects WHERE user_id = $1 AND group_id = $2 FOR UPDATE`, [userId, id])
+        const projectIds = projsRes.rows.map(r => String(r.id))
+        const tasksRes = projectIds.length
+          ? await client.query(`SELECT * FROM tasks WHERE user_id = $1 AND project_id = ANY($2::text[])`, [userId, projectIds])
+          : { rows: [] as Record<string, unknown>[] }
+        const payload = { groups: [grp], projects: projsRes.rows, fields: [], tasks: tasksRes.rows }
+        await client.query(
+          `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'group', $3, $4, $5, $6)`,
+          [userId, randomUUID(), grp.name, now, tasksRes.rows.length, JSON.stringify(payload)]
+        )
+        if (projectIds.length) {
+          await client.query(`DELETE FROM tasks WHERE user_id = $1 AND project_id = ANY($2::text[])`, [userId, projectIds])
+          await client.query(`DELETE FROM task_projects WHERE user_id = $1 AND id = ANY($2::text[])`, [userId, projectIds])
+        }
+      } else {
+        const projsRes = await client.query(`SELECT id FROM task_projects WHERE user_id = $1 AND group_id = $2`, [userId, id])
+        const movedProjectIds = projsRes.rows.map(r => r.id)
+        const payload = { groups: [grp], projects: [], fields: [], tasks: [], movedProjectIds }
+        await client.query(
+          `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'group', $3, $4, 0, $5)`,
+          [userId, randomUUID(), grp.name, now, JSON.stringify(payload)]
+        )
+        await client.query(`UPDATE task_projects SET group_id = NULL WHERE user_id = $1 AND group_id = $2`, [userId, id])
+      }
       await client.query(`UPDATE task_views SET group_id = NULL WHERE user_id = $1 AND group_id = $2`, [userId, id])
       await client.query(`DELETE FROM task_groups WHERE user_id = $1 AND id = $2`, [userId, id])
     })
@@ -1314,7 +1432,7 @@ export class PostgresTaskStore {
       for (const t of tasks) {
         let recurrence = String(t.recurrence ?? 'none')
         let repeatRuleStr = t.repeat_rule != null ? String(t.repeat_rule) : null
-        let note = t.note != null ? String(t.note) : ''
+        const note = t.note != null ? String(t.note) : ''
         if (backup.schemaVersion === 9 && String(t.id).startsWith('dida:') && t.status === 'open' && recurrence === 'none') {
           const match = /原重复规则：([^\r\n]+)/.exec(note)
           const parsed = match ? parseImportedRepeatRule(match[1]) : null
