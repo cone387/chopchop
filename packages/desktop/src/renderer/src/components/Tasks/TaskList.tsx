@@ -181,6 +181,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
             }}>
             <summary {...layoutOrder.handle(columnOrderScope, column.key, columnIds)} {...layoutOrder.drop(columnOrderScope, column.key, columnIds)}><TaskIcon name="chevron" /><span title={boardGroupMode === 'custom' && column.key ? '双击修改分组名称' : undefined} onDoubleClick={event => { event.stopPropagation(); renameDisplayGroup(column.key) }}>{column.label}</span><span className="tasks-count">{column.totalCount}</span></summary>
             <ul role="list" className={`tasks-list${selection === 'done' ? ' tasks-list-done' : ''}`} aria-label={column.label}>{column.tasks.map(renderTask)}</ul>
+            {column.tasks.length === 0 && boardGroupMode === 'custom' && column.key && <p className="tasks-group-empty">暂无任务，可拖动任务到这里</p>}
           </details>{renderDisplayGroupActions(column.key)}</div>)}
           </div>
         : <ul role="list" className={`tasks-list${selection === 'done' ? ' tasks-list-done' : ''}`} aria-label={selection === 'done' ? '已完成任务' : '任务列表'}>

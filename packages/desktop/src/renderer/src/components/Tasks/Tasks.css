@@ -246,9 +246,11 @@
   display: inline-flex; align-items: center; gap: var(--space-2); height: 34px; border-radius: var(--radius-md) 0 0 var(--radius-md); padding: 0 var(--space-5); font-size: var(--font-md); font-weight: 500; cursor: pointer;
 }
 .tasks-create:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.tasks-create:not(:only-child) { border-right: 0; }
 .tasks-create:only-child { border-radius: var(--radius-md); }
 .tasks-toolbar .tasks-create-options > summary {
-  width: 30px; height: 34px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 34px; padding: 0; box-sizing: border-box;
   border: 1px solid var(--accent);
   border-left: 1px solid color-mix(in srgb, var(--on-accent) 26%, transparent);
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
@@ -264,6 +266,7 @@
 }
 .tasks-create-options .tasks-item-menu-popover,
 .tasks-heading-menu .tasks-item-menu-popover { left: 0; right: auto; min-width: 156px; }
+.tasks-create-options .tasks-item-menu-popover button { display: flex; align-items: center; gap: var(--space-3); }
 
 .tasks-fields-toggle { appearance: none; border: 1px solid var(--border); background: var(--bg-primary); color: var(--text-secondary); border-radius: var(--radius-lg); padding: var(--space-2) var(--space-5); font-size: var(--font-xs); cursor: pointer; }
 .tasks-fields-toggle:hover { background: var(--hover-bg); color: var(--text-primary); }
@@ -277,10 +280,10 @@
 .tasks-tool-menu summary::-webkit-details-marker { display: none; }
 .tasks-tool-menu summary:hover, .tasks-tool-menu[open] summary { background: var(--hover-bg); color: var(--text-primary); }
 .tasks-heading-menu > summary,
-.tasks-toolbar .tasks-tool-menu > summary,
+.tasks-toolbar .tasks-tool-menu:not(.tasks-create-options) > summary,
 .tasks-toolbar .tasks-fields-toggle { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; box-sizing: border-box; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; }
 .tasks-heading-menu > summary:hover,
-.tasks-toolbar .tasks-tool-menu > summary:hover,
+.tasks-toolbar .tasks-tool-menu:not(.tasks-create-options) > summary:hover,
 .tasks-toolbar .tasks-fields-toggle:hover { background: var(--hover-bg); color: var(--text-primary); }
 .tasks-toolbar .tasks-tool-menu:not(.tasks-create-options) > summary { width: auto; padding: 0 var(--space-4); gap: var(--space-3); white-space: nowrap; font-size: var(--font-md); }
 .tasks-toolbar .tasks-tool-menu > summary[data-active] { background: var(--tasks-selected-bg); color: var(--tasks-active); font-weight: 500; }
@@ -976,6 +979,7 @@
 .tasks-content-group > summary::-webkit-details-marker { display: none; }
 .tasks-content-group:not([open]) > summary > svg { transform: rotate(-90deg); }
 .tasks-content-group > summary .tasks-count { float: none; background: transparent; }
+.tasks-group-empty { margin: var(--space-2) 0 var(--space-3); padding: var(--space-4) var(--space-5); border: 1px dashed var(--border); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--font-xs); }
 .tasks-display-group-add { align-self: flex-start; flex-shrink: 0; display: inline-flex; align-items: center; gap: var(--space-3); margin: var(--space-4) 0; padding: var(--space-4) var(--space-4-5); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--font-xs); cursor: pointer; }
 .tasks-display-group-add:hover { background: var(--hover-bg); color: var(--text-primary); }
 

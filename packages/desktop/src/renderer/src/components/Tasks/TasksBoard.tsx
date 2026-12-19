@@ -78,7 +78,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
   }).map(column => groupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', Date.now()) } : column)
   const orderedColumns = previewOrder ? [...baseColumns].sort((a, b) => previewOrder.indexOf(a.key) - previewOrder.indexOf(b.key)) : baseColumns
   const columns = hideEmptyGroups && orderedColumns.some(c => c.tasks.length > 0 || c.totalCount > 0)
-    ? orderedColumns.filter(c => c.tasks.length > 0 || c.totalCount > 0)
+    ? orderedColumns.filter(c => (groupMode === 'custom' && Boolean(c.key)) || c.tasks.length > 0 || c.totalCount > 0)
     : orderedColumns
   // Animate layout changes without changing the board's grouping or sort order.
   useLayoutEffect(() => {

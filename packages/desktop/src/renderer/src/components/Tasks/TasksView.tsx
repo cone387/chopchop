@@ -767,7 +767,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const orderedProjects = orderedGroups.flatMap(group => layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => project.groupId === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id))
   const groupingProjects = [...orderedProjects, ...projects.filter(project => !orderedProjects.some(item => item.id === project.id))]
   const listColumns = layoutOrder.sort(columnOrderScope, groupTasks(listTasks, groupingProjects, fields, boardGroupMode, groupFieldId, now, customGroups, doneCounts, weekPeriod), column => column.key)
-    .filter(column => !hideEmptyGroups || column.totalCount > 0 || column.tasks.length > 0)
+    .filter(column => !hideEmptyGroups || (boardGroupMode === 'custom' && Boolean(column.key)) || column.totalCount > 0 || column.tasks.length > 0)
     .map(column => boardGroupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', now) } : column)
   const columnIds = listColumns.map(column => column.key)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
@@ -1310,7 +1310,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           </div>
         </div>
       )}
-      {listIsEmpty && !isBoardMode && !draft && hasLoaded && (todayCelebration && selection === 'today' && filterCount === 0 && !query.trim()
+      {listIsEmpty && !isBoardMode && !draft && hasLoaded && !(listGrouped && boardGroupMode === 'custom' && customGroups.length > 0) && (todayCelebration && selection === 'today' && filterCount === 0 && !query.trim()
         ? <div className="tasks-empty tasks-empty-celebrate" role="status">
             <span className="tasks-empty-icon-celebrate" aria-hidden="true">
               <svg className="tasks-chopchop-mark tasks-chopchop-mark-lg" viewBox="0 0 64 64" fill="none">
@@ -1471,7 +1471,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             reopeningMode={reopeningMode}
             onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
             onEditField={editField} onMove={persistTaskMove} />
-        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
+        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
     {toast && <div role="status" className="tasks-toast" data-has-undo={toast.undoTaskId ? 'true' : undefined}>

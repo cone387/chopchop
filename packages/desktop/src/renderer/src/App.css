@@ -497,10 +497,12 @@
 }
 
 .tasks-main .tasks-create-options > summary {
+  width: 28px;
   height: 30px;
+  padding: 0;
 }
 
-.tasks-main .tasks-toolbar .tasks-tool-menu > summary,
+.tasks-main .tasks-toolbar .tasks-tool-menu:not(.tasks-create-options) > summary,
 .tasks-main .tasks-toolbar .tasks-fields-toggle {
   height: 30px;
   padding: 0 var(--space-4);
@@ -509,7 +511,7 @@
   border-color: transparent;
 }
 
-.tasks-main .tasks-toolbar .tasks-tool-menu > summary:hover,
+.tasks-main .tasks-toolbar .tasks-tool-menu:not(.tasks-create-options) > summary:hover,
 .tasks-main .tasks-toolbar .tasks-fields-toggle:hover {
   background: var(--hover-bg);
 }
