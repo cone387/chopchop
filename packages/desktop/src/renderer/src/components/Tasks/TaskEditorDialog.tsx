@@ -6,7 +6,7 @@ import TaskDateTimePicker from '../common/DateTimePicker'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
 import { useConfirm } from '../common/ConfirmProvider'
 import type { RemindChoiceId, TaskChecklistItem, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskRecurrence, TaskSelectField } from '@chopchop/shared'
-import { PRIORITY_LABELS, REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
+import { PRIORITY_LABELS, RECURRENCE_LABELS, REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
 import TaskDatePicker from './TaskDatePicker'
 import TaskSelect from './TaskSelect'
 import TaskIcon from './TaskIcon'
@@ -28,9 +28,9 @@ const REPEAT_QUICK_CHOICES: { id: TaskRecurrence; label: string }[] = [
   { id: 'weekly', label: '每周' },
   { id: 'monthly', label: '每月' },
   { id: 'yearly', label: '每年' },
-  { id: 'lunarYearly', label: '农历' },
   { id: 'custom', label: '自定义' }
 ]
+const REPEAT_QUICK_IDS = new Set<TaskRecurrence>(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'yearly'])
 
 function readRecentProjectIds(): string[] {
   try {
@@ -97,20 +97,14 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
   const [projectError, setProjectError] = useState('')
   const [newItem, setNewItem] = useState('')
   const [itemsExpanded, setItemsExpanded] = useState(true)
-  const [itemDialogOpen, setItemDialogOpen] = useState(false)
-  const [newItemDue, setNewItemDue] = useState('')
-  const [newItemRemind, setNewItemRemind] = useState<RemindChoiceId>('none')
-  const itemDialogRef = useRef<HTMLDialogElement>(null)
-  const itemBackdropDown = useRef(false)
+  const newItemInputRef = useRef<HTMLInputElement>(null)
   const [draggedItem, setDraggedItem] = useState<string | null>(null)
   const [dropItem, setDropItem] = useState<{ id: string; after: boolean } | null>(null)
   const isOutsideDialog = (event: MouseEvent<HTMLDialogElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
   }
-  useEffect(() => { if (active && itemDialogOpen) itemDialogRef.current?.showModal() }, [active, itemDialogOpen])
   useEffect(() => { if (active && scheduleDialog) scheduleDialogRef.current?.showModal() }, [active, scheduleDialog])
-  const closeItemDialog = () => { setItemDialogOpen(false); setNewItem(''); setNewItemDue(''); setNewItemRemind('none') }
   const original = useRef(JSON.stringify(draft))
   const confirm = useConfirm()
   const closing = useRef(false)
@@ -166,13 +160,12 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     next.splice(next.findIndex(value => value.id === target) + Number(after), 0, item)
     onChange({ ...draft, checklist: next })
   }
-  const addItem = (event: FormEvent) => {
-    event.preventDefault(); event.stopPropagation()
-    if (!newItem.trim() || busy || (draft.checklist?.length ?? 0) >= 100) return
-    const dueAt = itemDueAt(newItemDue)
-    const at = remindAtFromChoice(newItemRemind, dueAt)
-    onChange({ ...draft, checklist: [...draft.checklist ?? [], { id: crypto.randomUUID(), title: newItem.trim(), done: false, dueAt, reminders: at === null ? [] : [{ at, firedAt: null }] }] })
-    closeItemDialog()
+  const addInlineItem = () => {
+    const title = newItem.trim()
+    if (!title || busy || (draft.checklist?.length ?? 0) >= 100) return
+    onChange({ ...draft, checklist: [...draft.checklist ?? [], { id: crypto.randomUUID(), title, done: false, dueAt: null, reminders: [] }] })
+    setNewItem('')
+    requestAnimationFrame(() => newItemInputRef.current?.focus())
   }
   const projectPickerId = useId()
   const projectPickerRef = useRef<HTMLDetailsElement>(null)
@@ -357,18 +350,30 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
           <div className="tasks-composer-prop-row">
             <span className="tasks-composer-prop-label">重复</span>
             <div className="tasks-composer-prop-controls" role="group" aria-label="任务重复">
-              {REPEAT_QUICK_CHOICES.map(choice => (
-                <button key={choice.id} type="button" className="tasks-inline-option"
-                  data-tone={choice.id === 'none' ? 'neutral' : 'repeat'}
-                  disabled={busy || (choice.id !== 'none' && due === null)}
-                  title={choice.id !== 'none' && due === null ? '请先设置截止时间' : undefined}
-                  aria-haspopup={choice.id === 'custom' ? 'dialog' : undefined}
-                  aria-pressed={draft.recurrence === choice.id}
-                  onClick={() => {
-                    applyRecurrence(choice.id)
-                    if (choice.id === 'custom' && due !== null) setScheduleDialog('repeat')
-                  }}>{choice.label}</button>
-              ))}
+              {REPEAT_QUICK_CHOICES.map(choice => {
+                const isCustomBtn = choice.id === 'custom'
+                const isSpecialActive = isCustomBtn && !REPEAT_QUICK_IDS.has(draft.recurrence)
+                const label = isSpecialActive && draft.recurrence !== 'custom'
+                  ? RECURRENCE_LABELS[draft.recurrence]
+                  : choice.label
+                return (
+                  <button key={choice.id} type="button" className="tasks-inline-option"
+                    data-tone={choice.id === 'none' ? 'neutral' : 'repeat'}
+                    disabled={busy || (choice.id !== 'none' && due === null)}
+                    title={choice.id !== 'none' && due === null ? '请先设置截止时间' : undefined}
+                    aria-haspopup={isCustomBtn ? 'dialog' : undefined}
+                    aria-pressed={isCustomBtn ? isSpecialActive : draft.recurrence === choice.id}
+                    onClick={() => {
+                      if (isCustomBtn) {
+                        if (due === null) return
+                        if (REPEAT_QUICK_IDS.has(draft.recurrence)) applyRecurrence('custom')
+                        setScheduleDialog('repeat')
+                      } else {
+                        applyRecurrence(choice.id)
+                      }
+                    }}>{label}</button>
+                )
+              })}
             </div>
           </div>
           {displayGroups.length > 0 && <div className="tasks-composer-prop-row">
@@ -398,7 +403,7 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
           </div>}
         </div>
         <section className="tasks-checklist-editor" aria-label="子项" aria-disabled={busy}>
-          <div className="tasks-checklist-heading"><button type="button" className="tasks-checklist-collapse" aria-expanded={itemsExpanded} aria-controls="tasks-editor-checklist" onClick={() => setItemsExpanded(value => !value)}><span className="tasks-disclosure-icon" data-expanded={itemsExpanded}><TaskIcon name="disclosure" /></span>子项 {draft.checklist?.filter(item => item.done).length ?? 0}/{draft.checklist?.length ?? 0}</button><button type="button" aria-label="新增子项" title="新增子项" disabled={busy || (draft.checklist?.length ?? 0) >= 100} onClick={() => { setItemsExpanded(true); setItemDialogOpen(true) }}><TaskIcon name="plus" /></button></div>
+          <div className="tasks-checklist-heading"><button type="button" className="tasks-checklist-collapse" aria-expanded={itemsExpanded} aria-controls="tasks-editor-checklist" onClick={() => setItemsExpanded(value => !value)}><span className="tasks-disclosure-icon" data-expanded={itemsExpanded}><TaskIcon name="disclosure" /></span>子项 {draft.checklist?.filter(item => item.done).length ?? 0}/{draft.checklist?.length ?? 0}</button><button type="button" aria-label="新增子项" title="新增子项" disabled={busy || (draft.checklist?.length ?? 0) >= 100} onClick={() => { setItemsExpanded(true); requestAnimationFrame(() => newItemInputRef.current?.focus()) }}><TaskIcon name="plus" /></button></div>
           <div id="tasks-editor-checklist" className="tasks-checklist-items" hidden={!itemsExpanded}>
           {(draft.checklist ?? []).map((item, index, items) => <div key={item.id} className="tasks-checklist-row" data-checklist-id={item.id} data-card-insert={dropItem?.id === item.id ? (dropItem.after ? 'after' : 'before') : undefined}
             onDragOver={event => { if (!draggedItem || busy) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); setDropItem({ id: item.id, after: event.clientY > rect.top + rect.height / 2 }) }}
@@ -424,6 +429,31 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
             </select>}
             <button type="button" className="tasks-checklist-delete" disabled={busy} aria-label={`删除子项 ${item.title}`} onClick={() => onChange({ ...draft, checklist: draft.checklist!.filter(value => value.id !== item.id) })}>×</button>
           </div>)}
+          {(draft.checklist?.length ?? 0) < 100 && (
+            <div className="tasks-checklist-add-row">
+              <span className="tasks-checklist-add-icon" aria-hidden="true"><TaskIcon name="plus" /></span>
+              <input
+                ref={newItemInputRef}
+                className="tasks-checklist-add-input"
+                aria-label="添加新子项"
+                placeholder="输入子项名称，按 Enter 添加…"
+                maxLength={200}
+                disabled={busy}
+                value={newItem}
+                onChange={event => setNewItem(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    addInlineItem()
+                  }
+                }}
+              />
+              {newItem.trim() && (
+                <button type="button" className="tasks-checklist-add-btn" disabled={busy} onClick={addInlineItem}>添加</button>
+              )}
+            </div>
+          )}
           </div>
         </section>
         <div className="tasks-form-actions"><span className="tasks-composer-hint">{draft.id ? "修改后保存即可更新任务" : "填写标题即可创建任务"}</span>
@@ -451,21 +481,5 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
             <button type="button" className="tasks-custom-schedule-done" onClick={() => setScheduleDialog(null)}>完成</button>
           </div>
         </div>
-      </dialog>}
-      {active && itemDialogOpen && <dialog ref={itemDialogRef} className="tasks-dialog tasks-subitem-dialog" aria-labelledby="tasks-subitem-title"
-        onCancel={event => { event.preventDefault(); closeItemDialog() }}
-        onKeyDown={event => event.stopPropagation()}
-        onMouseDown={event => { itemBackdropDown.current = event.target === event.currentTarget && isOutsideDialog(event) }}
-        onClick={event => {
-          if (itemBackdropDown.current && event.target === event.currentTarget && isOutsideDialog(event)) closeItemDialog()
-          itemBackdropDown.current = false
-        }}>
-        <header className="tasks-dialog-header"><h2 id="tasks-subitem-title">新增子项</h2><button type="button" aria-label="关闭新增子项弹窗" onClick={closeItemDialog}>×</button></header>
-        <form className="tasks-form" onSubmit={addItem}>
-          <label>子项名称<input aria-label="新子项名称" autoFocus required maxLength={200} value={newItem} onChange={event => setNewItem(event.target.value)} /></label>
-          <div className="tasks-select-field"><span>截止时间</span><TaskDateTimePicker label="新子项截止时间" value={newItemDue} onChange={value => { setNewItemDue(value); setNewItemRemind('none') }} /></div>
-          <label>提醒<select aria-label="新子项提醒" disabled={!newItemDue} value={newItemRemind} onChange={event => setNewItemRemind(event.target.value as RemindChoiceId)}>{REMIND_CHOICES.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}</select></label>
-          <div className="tasks-form-actions"><button type="button" onClick={closeItemDialog}>取消</button><button type="submit" disabled={busy || !newItem.trim()}>保存</button></div>
-        </form>
       </dialog>}</>
 }

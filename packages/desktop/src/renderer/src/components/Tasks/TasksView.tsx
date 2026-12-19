@@ -187,6 +187,20 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const timer = window.setTimeout(() => setToast(null), toast.undoTaskId ? 4200 : 3200)
     return () => window.clearTimeout(timer)
   }, [toast])
+  useEffect(() => {
+    if (!active || !toast?.undoTaskId) return
+    const onUndoKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'z') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.closest('input, textarea, select, [contenteditable="true"]') || document.querySelector('dialog:modal, .tasks-dialog'))) return
+      event.preventDefault()
+      const id = toast.undoTaskId!
+      setToast(null)
+      reopen(id)
+    }
+    window.addEventListener('keydown', onUndoKey)
+    return () => window.removeEventListener('keydown', onUndoKey)
+  }, [active, toast])
   useEffect(() => () => {
     if (todayCelebrationTimer.current !== null) window.clearTimeout(todayCelebrationTimer.current)
   }, [])
@@ -198,6 +212,76 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     onTaskCompleted: (task, delayMs) => checkTodayClearedRef.current(task, delayMs),
     onError: setError, onNotice: showNotice, confirm
   })
+  const postponeTask = (task: TaskRecord, target: 'tomorrow' | 'nextWeek') => {
+    const [dayStart] = taskScheduleBounds(target, Date.now())
+    const targetDay = new Date(dayStart)
+    const oldDue = task.dueAt !== null ? new Date(task.dueAt) : null
+    const nextDue = new Date(
+      targetDay.getFullYear(),
+      targetDay.getMonth(),
+      targetDay.getDate(),
+      oldDue ? oldDue.getHours() : 9,
+      oldDue ? oldDue.getMinutes() : 0,
+      0,
+      0
+    ).getTime()
+    const nextStart = task.startAt != null && task.dueAt !== null
+      ? nextDue - (task.dueAt - task.startAt)
+      : task.startAt
+    const prevTasks = tasks
+    setTasks(current => current.map(item => item.id === task.id ? { ...item, dueAt: nextDue, startAt: nextStart, updatedAt: Date.now() } : item))
+    showNotice(target === 'tomorrow' ? '已推迟到明天。' : '已推迟到下周。')
+    void window.electronAPI.tasks.update(task.id, {
+      dueAt: nextDue,
+      ...(nextStart !== task.startAt ? { startAt: nextStart } : {}),
+      expectedUpdatedAt: task.updatedAt
+    }).then(saved => {
+      setTasks(current => current.map(item => item.id === saved.id ? saved : item))
+    }).catch(reason => {
+      setTasks(prevTasks)
+      setError(reason instanceof Error ? reason.message : String(reason))
+    })
+  }
+
+  const setTaskPriority = (task: TaskRecord, priority: TaskPriority) => {
+    if (task.priority === priority) return
+    const prevTasks = tasks
+    const prevDone = doneTasks
+    const apply = (list: TaskRecord[]) => list.map(item => item.id === task.id ? { ...item, priority, updatedAt: Date.now() } : item)
+    if (task.status === 'done') setDoneTasks(apply)
+    else setTasks(apply)
+    void window.electronAPI.tasks.update(task.id, { priority, expectedUpdatedAt: task.updatedAt })
+      .then(saved => {
+        if (saved.status === 'done') setDoneTasks(current => current.map(item => item.id === saved.id ? saved : item))
+        else setTasks(current => current.map(item => item.id === saved.id ? saved : item))
+      })
+      .catch(reason => {
+        setTasks(prevTasks)
+        setDoneTasks(prevDone)
+        setError(reason instanceof Error ? reason.message : String(reason))
+      })
+  }
+
+  const duplicateTask = (task: TaskRecord) => {
+    void window.electronAPI.tasks.create({
+      title: `${task.title}（副本）`,
+      note: task.note,
+      projectId: task.projectId,
+      priority: task.priority,
+      startAt: task.startAt ?? null,
+      dueAt: task.dueAt,
+      recurrence: task.recurrence,
+      repeatRule: task.repeatRule ?? null,
+      customFields: task.customFields,
+      checklist: task.checklist?.map(item => ({ ...item, id: crypto.randomUUID(), done: false }))
+    }).then(created => {
+      setTasks(current => [created, ...current.filter(item => item.id !== created.id)])
+      showNotice('已复制任务。')
+    }).catch(reason => {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    })
+  }
+
   const completingMode: 'exit' | 'stay' = exitOnComplete ? 'exit' : 'stay'
   const reopeningMode: 'exit' | 'stay' = exitOnReopen ? 'exit' : 'stay'
   const [navConfig, setNavConfig] = useState<TaskNavConfig>(() => { try { return parseTaskNavConfig(localStorage.getItem(TASK_VIEW_CONFIG_KEY)) } catch { return defaultTaskNavConfig() } })
@@ -1235,19 +1319,22 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             onEdit={task => setDraft(draftFromTask(task))}
             onComplete={complete}
             onReopen={reopen}
+            onPostpone={postponeTask}
+            onPriority={setTaskPriority}
+            onDuplicate={duplicateTask}
             completingTasks={completingTasks}
             completingMode={completingMode}
             reopeningTasks={reopeningTasks}
             reopeningMode={reopeningMode}
             onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
             onEditField={editField} onMove={persistTaskMove} />
-        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
+        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
     {toast && <div role="status" className="tasks-toast" data-has-undo={toast.undoTaskId ? 'true' : undefined}>
       {toast.undoTaskId && <span className="tasks-toast-check" aria-hidden="true">✓</span>}
       <span className="tasks-toast-text">{toast.text}</span>
-      {toast.undoTaskId && <button type="button" className="tasks-toast-undo" onClick={() => { const id = toast.undoTaskId!; setToast(null); reopen(id) }}>撤销</button>}
+      {toast.undoTaskId && <button type="button" className="tasks-toast-undo" title="撤销 (Ctrl+Z)" onClick={() => { const id = toast.undoTaskId!; setToast(null); reopen(id) }}>撤销</button>}
       <button type="button" className="tasks-toast-close" aria-label="关闭提示" onClick={() => setToast(null)}>×</button>
     </div>}
   </div></ChecklistDisplayContext.Provider>

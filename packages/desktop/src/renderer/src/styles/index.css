@@ -173,6 +173,24 @@
  * variants. The dark combos below outrank the neutral dark blocks above by
  * specificity ((0,3,0) vs (0,2,0)), so source order is safe.
  */
+:root[data-palette='red'] {
+  --accent: #e5484d;
+  --accent-hover: #cf3b40;
+  --focus-ring: rgba(229, 72, 77, 0.24);
+  --user-msg-bg: #fcebeb;
+  --hover-bg: rgba(229, 72, 77, 0.06);
+  --hljs-keyword: #cf3b40;
+}
+
+:root[data-theme='dark'][data-palette='red'] {
+  --accent: #ff6b70;
+  --accent-hover: #ff8a8e;
+  --focus-ring: rgba(255, 107, 112, 0.34);
+  --user-msg-bg: rgba(229, 72, 77, 0.2);
+  --hover-bg: rgba(255, 138, 142, 0.08);
+  --hljs-keyword: #ff8a8e;
+}
+
 :root[data-palette='purple'] {
   --accent: #6c5ce7;
   --accent-hover: #5b4bc4;

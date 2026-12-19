@@ -318,12 +318,38 @@ export class ChopChopClient {
           const savedPath = await window.chopchopDesktop.saveBackupFile(json)
           return Boolean(savedPath)
         }
-        return false
+        const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `chopchop-backup-${new Date().toISOString().slice(0, 10)}.json`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+        return true
       },
 
       selectBackup: async (): Promise<TaskBackupPreview | null> => {
-        if (!window.chopchopDesktop) return null
-        const raw = await window.chopchopDesktop.openBackupFile()
+        let raw: string | null = null
+        if (window.chopchopDesktop) {
+          raw = await window.chopchopDesktop.openBackupFile()
+        } else {
+          raw = await new Promise<string | null>(resolve => {
+            const input = document.createElement('input')
+            input.type = 'file'
+            input.accept = '.json,application/json'
+            input.onchange = () => {
+              const file = input.files?.[0]
+              if (!file) { resolve(null); return }
+              const reader = new FileReader()
+              reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null)
+              reader.onerror = () => resolve(null)
+              reader.readAsText(file, 'utf8')
+            }
+            input.click()
+          })
+        }
         if (!raw) return null
         const parsed = JSON.parse(raw) as {
           format?: string

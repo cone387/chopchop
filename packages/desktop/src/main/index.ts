@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { TrayFlasher } from './tray-flasher'
 
-export type PaletteMode = 'default' | 'blue' | 'green' | 'orange' | 'pink'
+export type PaletteMode = 'default' | 'red' | 'blue' | 'green' | 'orange' | 'pink'
 
 export interface WindowBounds {
   width: number
@@ -108,7 +108,7 @@ function loadDesktopConfig(): DesktopConfig {
         : DEFAULT_CONFIG.serverUrl,
       deviceToken: typeof parsed.deviceToken === 'string' && parsed.deviceToken.trim() ? parsed.deviceToken : null,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : 'system',
-      palette: parsed.palette === 'blue' || parsed.palette === 'green' || parsed.palette === 'orange' || parsed.palette === 'pink' ? parsed.palette : 'default',
+      palette: parsed.palette === 'red' || parsed.palette === 'blue' || parsed.palette === 'green' || parsed.palette === 'orange' || parsed.palette === 'pink' ? parsed.palette : 'default',
       notificationsEnabled: typeof parsed.notificationsEnabled === 'boolean' ? parsed.notificationsEnabled : false,
       trayFlashEnabled: typeof parsed.trayFlashEnabled === 'boolean' ? parsed.trayFlashEnabled : true,
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : false,

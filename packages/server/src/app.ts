@@ -1,7 +1,10 @@
 import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
 import cors from '@fastify/cors'
+import fastifyStatic from '@fastify/static'
 import websocket from '@fastify/websocket'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { Pool } from 'pg'
 import type Redis from 'ioredis'
 import type {
@@ -433,6 +436,24 @@ export async function createChopChopApp(options: {
     await reminderStore.unregisterDevice(req.authUser!.id, token)
     return { ok: true }
   })
+
+  // ---- Web SPA Static Hosting ----
+  const webDistDir = process.env.WEB_DIST_DIR
+    ? resolve(process.env.WEB_DIST_DIR)
+    : resolve(process.cwd(), 'packages/desktop/dist-web')
+  if (existsSync(webDistDir)) {
+    await app.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: '/'
+    })
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api/') || req.url.startsWith('/auth/') || req.url.startsWith('/ws') || req.url === '/healthz') {
+        reply.code(404).send({ error: 'Not Found' })
+        return
+      }
+      return reply.sendFile('index.html')
+    })
+  }
 
   const scheduler = options.enableScheduler !== false
     ? startServerScheduler({

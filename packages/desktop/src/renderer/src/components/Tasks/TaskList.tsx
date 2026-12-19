@@ -7,6 +7,7 @@ import type { BoardColumn } from './taskGrouping'
 import type { EditableTaskField } from './TaskFieldEditor'
 import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
 import TaskCompleteButton from './TaskCompleteButton'
+import TaskContextMenu from './TaskContextMenu'
 import TaskIcon from './TaskIcon'
 
 
@@ -29,6 +30,9 @@ interface TaskListModel {
   complete(id: string): void
   reopen(id: string): void
   remove(id: string): Promise<void>
+  onPostpone(task: TaskRecord, target: 'tomorrow' | 'nextWeek'): void
+  onPriority(task: TaskRecord, priority: TaskRecord['priority']): void
+  onDuplicate(task: TaskRecord): void
   completingTasks: Record<string, TaskRecord>
   completingMode: 'exit' | 'stay'
   reopeningTasks: Record<string, TaskRecord>
@@ -52,10 +56,11 @@ const dueLabel = (at: number): string =>
 
 /** List presentation and drag feedback; all mutations are single-task callbacks. */
 export default function TaskList({ model }: { model: TaskListModel }) {
-  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
+  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
   const [listDraggingTask, setListDraggingTask] = useState<string | null>(null)
   const [listCardTarget, setListCardTarget] = useState<{ id: string; after: boolean } | null>(null)
   const [listDropGroup, setListDropGroup] = useState<string | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ task: TaskRecord; x: number; y: number } | null>(null)
   const finishListDrag = () => { setListDraggingTask(null); setListCardTarget(null); setListDropGroup(null) }
   useEffect(finishListDrag, [selection, listGrouped, boardGroupMode, groupFieldId])
   const canDrag = selection !== 'done'
@@ -93,9 +98,26 @@ export default function TaskList({ model }: { model: TaskListModel }) {
             event.currentTarget.focus({ preventScroll: true })
             onEdit(task)
           }}
+          onContextMenu={event => {
+            if ((event.target as Element).closest('input, textarea, select')) return
+            event.preventDefault()
+            setContextMenu({ task, x: event.clientX, y: event.clientY })
+          }}
           onKeyDown={event => {
-            if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return
-            event.preventDefault(); onEdit(task)
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter') {
+              event.preventDefault(); onEdit(task)
+            } else if (event.key === ' ') {
+              event.preventDefault()
+              if (task.status === 'done') reopen(task.id)
+              else complete(task.id)
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              const items = Array.from(document.querySelectorAll<HTMLLIElement>('.tasks-item[data-task-id]'))
+              const idx = items.indexOf(event.currentTarget)
+              const next = items[idx + (event.key === 'ArrowDown' ? 1 : -1)]
+              next?.focus()
+            }
           }}>
           <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? reopen(task.id) : complete(task.id)} />
           <div className="tasks-item-body">
@@ -110,18 +132,37 @@ export default function TaskList({ model }: { model: TaskListModel }) {
             {!hiddenFields.includes('note') && task.note && <p className="tasks-item-note" title={task.note}>{task.note}</p>}
             <TaskCardMeta onEditField={editField} task={task} projects={projects} fields={displayFields} onOpenProject={openProject} onSource={setSourcePreview} expandableFields />
           </div>
-              <details className="tasks-item-menu">
-                <summary aria-label={`更多操作 ${task.title}`} title="更多操作"><TaskIcon name="more" /></summary>
-                <div className="tasks-item-menu-popover">
-                  <button type="button" onClick={() => onEdit(task)}>编辑任务</button>
-                  <button type="button" className="tasks-item-menu-danger" onClick={() => remove(task.id)}>删除任务</button>
-                </div>
-              </details>
+              <div className="tasks-item-actions">
+                {task.status !== 'done' && (
+                  <button
+                    type="button"
+                    className="tasks-item-quick-btn"
+                    title="推迟到明天"
+                    aria-label={`将 ${task.title} 推迟到明天`}
+                    onClick={event => { event.stopPropagation(); onPostpone(task, 'tomorrow') }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="2" y="3.5" width="12" height="10.5" rx="2" />
+                      <path d="M5 1.8v3M11 1.8v3M2 7h12" />
+                      <path d="M7.5 10.5h3.5m0 0-1.5-1.5m1.5 1.5-1.5 1.5" />
+                    </svg>
+                  </button>
+                )}
+                <details className="tasks-item-menu">
+                  <summary aria-label={`更多操作 ${task.title}`} title="更多操作"><TaskIcon name="more" /></summary>
+                  <div className="tasks-item-menu-popover">
+                    <button type="button" onClick={() => onEdit(task)}>编辑任务</button>
+                    {task.status !== 'done' && <button type="button" onClick={() => onPostpone(task, 'tomorrow')}>推迟到明天</button>}
+                    <button type="button" onClick={() => onDuplicate(task)}>复制任务</button>
+                    <button type="button" className="tasks-item-menu-danger" onClick={() => remove(task.id)}>删除任务</button>
+                  </div>
+                </details>
+              </div>
         </li>
   }
 
 
-  return (listGrouped
+  return <>{(listGrouped
         ? <div className="tasks-grouped-list">{listColumns.map(column => <div className="tasks-content-group-shell" key={column.key || 'none'} data-drop-target={listDropGroup === column.key || undefined}
             onDragOver={event => { if (listDraggingTask && canMoveToColumn(listDraggingTask, column) && event.dataTransfer.types.includes('application/x-chouyu-list-task')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setListDropGroup(column.key) } }}
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setListDropGroup(null) }}
@@ -144,5 +185,20 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           </div>
         : <ul role="list" className={`tasks-list${selection === 'done' ? ' tasks-list-done' : ''}`} aria-label={selection === 'done' ? '已完成任务' : '任务列表'}>
         {listTasks.map(renderTask)}
-      </ul>)
+      </ul>)}
+      {contextMenu && (
+        <TaskContextMenu
+          task={contextMenu.task}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          onEdit={onEdit}
+          onComplete={complete}
+          onReopen={reopen}
+          onPostpone={onPostpone}
+          onPriority={onPriority}
+          onDuplicate={onDuplicate}
+          onRemove={id => void remove(id)}
+        />
+      )}</>
 }

@@ -110,9 +110,14 @@ export default function App() {
   useEffect(() => {
     let active = true
     ;(async () => {
-      const cfg = window.chopchopDesktop
-        ? await window.chopchopDesktop.getConfig()
-        : { ...FALLBACK_CONFIG, serverUrl: window.location.origin }
+      let cfg: DesktopConfig
+      if (window.chopchopDesktop) {
+        cfg = await window.chopchopDesktop.getConfig()
+      } else {
+        let savedWeb: Partial<DesktopConfig> = {}
+        try { savedWeb = JSON.parse(localStorage.getItem('chopchop:web-config:v1') || '{}') as Partial<DesktopConfig> } catch { /* ignore */ }
+        cfg = { ...FALLBACK_CONFIG, ...savedWeb, serverUrl: window.location.origin, deviceToken: null }
+      }
       if (!active) return
       setConfig(cfg)
       applyAppearance(cfg.theme, cfg.palette)
@@ -181,9 +186,13 @@ export default function App() {
   }, [activePage])
 
   const handleUpdateConfig = useCallback(async (patch: Partial<DesktopConfig>) => {
-    const next = window.chopchopDesktop
-      ? await window.chopchopDesktop.setConfig(patch)
-      : { ...config, ...patch }
+    let next: DesktopConfig
+    if (window.chopchopDesktop) {
+      next = await window.chopchopDesktop.setConfig(patch)
+    } else {
+      next = { ...config, ...patch }
+      try { localStorage.setItem('chopchop:web-config:v1', JSON.stringify({ theme: next.theme, palette: next.palette, soundEnabled: next.soundEnabled, defaultSnoozeMinutes: next.defaultSnoozeMinutes })) } catch { /* ignore */ }
+    }
     setConfig(next)
     applyAppearance(next.theme, next.palette)
   }, [config])

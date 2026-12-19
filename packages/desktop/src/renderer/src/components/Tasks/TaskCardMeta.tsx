@@ -18,8 +18,14 @@ export default function TaskCardMeta({ task, projects, fields, expandableFields 
     <span className="task-card-properties">
       <button type="button" className={`task-card-priority task-card-priority-${task.priority} tasks-card-field-button`} aria-label={`修改 ${task.title} 的优先级`} onClick={() => onEditField?.(task, 'priority')}>{PRIORITY_LABELS[task.priority]}优先级</button>
       {project && <button type="button" className="task-card-project" title={project.name} aria-label={`打开清单 ${project.name}`} onClick={() => onOpenProject(project.id)}>{project.name}</button>}
-      {task.recurrence !== 'none' && <span className="task-card-detail">{repeatDescription(task.recurrence, task.repeatRule)}</span>}
-      {task.remindAt !== null && <span className="task-card-detail">{task.remindFiredAt !== null ? '已提醒' : '有提醒'}</span>}
+      {task.recurrence !== 'none' && <span className="task-card-detail task-card-detail-icon">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12.5 5.5A5 5 0 0 0 3.7 4.2M3.5 10.5a5 5 0 0 0 8.8 1.3" /><path d="M12.5 2.5v3h-3M3.5 13.5v-3h3" /></svg>
+        {repeatDescription(task.recurrence, task.repeatRule)}
+      </span>}
+      {task.remindAt !== null && <span className="task-card-detail task-card-detail-icon">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4.5 6.5a3.5 3.5 0 0 1 7 0c0 3 1.5 4.2 1.5 4.2H3s1.5-1.2 1.5-4.2Z" /><path d="M6.8 13a1.3 1.3 0 0 0 2.4 0" /></svg>
+        {task.remindFiredAt !== null ? '已提醒' : '有提醒'}
+      </span>}
       {!!overdueItems.length && <span className="task-card-detail tasks-subitem-overdue" title={overdueItems.map(item => item.title).join('、')}>{overdueItems.length} 个子项过期</span>}
       {task.source && onSource && <button type="button" className="task-card-project" title={task.source.label} onClick={() => onSource(task.source!)}>回看来源</button>}
     </span>

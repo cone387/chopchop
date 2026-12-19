@@ -35,6 +35,7 @@ const TABS: { id: SettingsTab; label: string; desc: string }[] = [
 ]
 
 const PALETTES: { id: PaletteMode; label: string; swatch: string }[] = [
+  { id: 'red', label: 'ChopChop 红', swatch: '#e5484d' },
   { id: 'default', label: '默认蓝', swatch: '#0a74da' },
   { id: 'blue', label: '钴蓝', swatch: '#2563eb' },
   { id: 'green', label: '翠绿', swatch: '#15803d' },

@@ -40,6 +40,8 @@ export default function LoginScreen({
     await onExchangeCode(manualCode.trim())
   }
 
+  const isDesktop = Boolean(window.chopchopDesktop)
+
   return (
     <div className="cc-login-wrap">
       <div className="cc-login-card">
@@ -47,16 +49,18 @@ export default function LoginScreen({
         <h1 className="cc-login-title">ChopChop</h1>
         <p className="cc-login-sub">一个接一个，麻溜搞定。</p>
 
-        <div className="cc-login-field">
-          <label htmlFor="cc-server-url">服务端地址</label>
-          <input
-            id="cc-server-url"
-            type="url"
-            value={urlInput}
-            onChange={e => setUrlInput(e.target.value)}
-            placeholder="https://chop.cone387.top"
-          />
-        </div>
+        {isDesktop && (
+          <div className="cc-login-field">
+            <label htmlFor="cc-server-url">服务端地址</label>
+            <input
+              id="cc-server-url"
+              type="url"
+              value={urlInput}
+              onChange={e => setUrlInput(e.target.value)}
+              placeholder="https://chop.cone387.top"
+            />
+          </div>
+        )}
 
         <button
           type="button"
@@ -67,26 +71,30 @@ export default function LoginScreen({
           {loading ? '正在登录…' : '通过 Authentik 登录'}
         </button>
 
-        <button
-          type="button"
-          className="cc-login-link"
-          onClick={() => setShowManual(v => !v)}
-        >
-          {showManual ? '隐藏手动输入登录码' : '浏览器未自动跳回？手动输入登录码'}
-        </button>
-
-        {showManual && (
-          <form className="cc-manual-form" onSubmit={e => void handleManualSubmit(e)}>
-            <input
-              type="text"
-              value={manualCode}
-              onChange={e => setManualCode(e.target.value)}
-              placeholder="粘贴回调页显示的一次性登录码"
-            />
-            <button type="submit" className="cc-login-btn" disabled={loading || !manualCode.trim()}>
-              确认登录
+        {isDesktop && (
+          <>
+            <button
+              type="button"
+              className="cc-login-link"
+              onClick={() => setShowManual(v => !v)}
+            >
+              {showManual ? '隐藏手动输入登录码' : '浏览器未自动跳回？手动输入登录码'}
             </button>
-          </form>
+
+            {showManual && (
+              <form className="cc-manual-form" onSubmit={e => void handleManualSubmit(e)}>
+                <input
+                  type="text"
+                  value={manualCode}
+                  onChange={e => setManualCode(e.target.value)}
+                  placeholder="粘贴回调页显示的一次性登录码"
+                />
+                <button type="submit" className="cc-login-btn" disabled={loading || !manualCode.trim()}>
+                  确认登录
+                </button>
+              </form>
+            )}
+          </>
         )}
 
         {error && <div className="cc-login-error">{error}</div>}

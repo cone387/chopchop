@@ -315,6 +315,15 @@
   border-radius: var(--radius-xl);
   background: var(--bg-secondary);
   border: 1px solid var(--border);
+  transition: transform 240ms cubic-bezier(0.4, 0, 0.2, 1), opacity 240ms ease, border-color 180ms ease;
+}
+.cc-drawer-card[data-exiting] {
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(18px) scale(0.98);
+}
+.cc-drawer-card[data-exiting='done'] {
+  border-color: color-mix(in srgb, var(--brand-mint) 55%, var(--border));
 }
 
 .cc-drawer-card-info {
@@ -609,11 +618,15 @@
   flex-shrink: 0;
 }
 
-/* Board peek: keep fixed column width so the next column visibly peeks from the right edge */
+/* Board columns: comfortable width range (272px–380px), peeks next column when 4+ */
 .tasks-main .tasks-board-column {
-  flex: 0 0 268px;
-  min-width: 252px;
-  max-width: 280px;
+  flex: 1 0 280px;
+  min-width: 272px;
+  max-width: 380px;
+}
+
+.tasks-main .tasks-board-column:only-child {
+  max-width: 440px;
 }
 
 .tasks-load-more-sentinel {

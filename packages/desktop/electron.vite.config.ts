@@ -2,6 +2,8 @@ import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
+const proxyTarget = process.env.CHOPCHOP_PROXY_TARGET || 'https://chop.cone387.top'
+
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin({ exclude: ['@chopchop/shared'] })]
@@ -10,6 +12,13 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin({ exclude: ['@chopchop/shared'] })]
   },
   renderer: {
+    server: {
+      proxy: {
+        '/api': { target: proxyTarget, changeOrigin: true, secure: true },
+        '/auth': { target: proxyTarget, changeOrigin: true, secure: true },
+        '/ws': { target: proxyTarget, changeOrigin: true, secure: true, ws: true }
+      }
+    },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

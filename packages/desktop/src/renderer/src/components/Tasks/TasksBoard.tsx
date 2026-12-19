@@ -6,6 +6,7 @@ import type { TaskSource } from '@chopchop/shared'
 import { formatTaskDue, sortTasks } from '@chopchop/shared'
 import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
 import TaskCompleteButton from './TaskCompleteButton'
+import TaskContextMenu from './TaskContextMenu'
 import type { TaskDisplayGroup } from './taskViewPreferences'
 
 import { groupTasks, taskGroupMove, type BoardColumn, type BoardGroupMode } from './taskGrouping'
@@ -42,6 +43,9 @@ interface TasksBoardProps {
   onEdit: (task: TaskRecord) => void
   onRemove: (id: string) => void
   onComplete: (id: string) => void
+  onPostpone: (task: TaskRecord, target: 'tomorrow' | 'nextWeek') => void
+  onPriority: (task: TaskRecord, priority: TaskRecord['priority']) => void
+  onDuplicate: (task: TaskRecord) => void
   completingTasks?: Record<string, TaskRecord>
   completingMode?: 'exit' | 'stay'
   reopeningTasks?: Record<string, TaskRecord>
@@ -49,7 +53,7 @@ interface TasksBoardProps {
   onMove: (id: string, patch: TaskUpdateInput, targetId: string | null, after: boolean, groupId?: string) => Promise<void>
 }
 
-export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', onMove, onCreate, onReopen }: TasksBoardProps) {
+export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', onMove, onCreate, onReopen }: TasksBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
   const positions = useRef(new Map<string, DOMRect>())
   const scrollFrame = useRef<number | null>(null)
@@ -65,6 +69,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
   const [dropColumn, setDropColumn] = useState<string | null>(null)
   const [draggingColumn, setDraggingColumn] = useState<string | null>(null)
   const [columnTarget, setColumnTarget] = useState<{ key: string; after: boolean } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ task: TaskRecord; x: number; y: number } | null>(null)
   const scope = JSON.stringify([orderScope, groupMode, groupMode === 'field' ? groupFieldId : null])
   const measuredScope = useRef(scope)
   const baseColumns = groupTasks(tasks, projects, groupingFields, groupMode, groupFieldId, Date.now(), customGroups, doneCounts, weekPeriod).sort((a, b) => {
@@ -253,6 +258,11 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
             const isCompleting = task.id in completingTasks
             const isReopening = task.id in reopeningTasks
             return <li key={task.id} className="tasks-board-card" data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
+              onContextMenu={event => {
+                if ((event.target as Element).closest('input, textarea, select')) return
+                event.preventDefault()
+                setContextMenu({ task, x: event.clientX, y: event.clientY })
+              }}
               onClick={event => {
                 if ((event.target as Element).closest('button, summary, a, input, select, textarea') || window.getSelection()?.toString()) return
                 onEdit(task)
@@ -287,5 +297,20 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
       </section>
     })}
     {groupMode === 'custom' && <button type="button" className="tasks-display-group-add" onClick={onNewGroup}><TaskIcon name="plus" />新建分组</button>}
-  </div></>
+  </div>
+  {contextMenu && (
+    <TaskContextMenu
+      task={contextMenu.task}
+      x={contextMenu.x}
+      y={contextMenu.y}
+      onClose={() => setContextMenu(null)}
+      onEdit={onEdit}
+      onComplete={onComplete}
+      onReopen={onReopen}
+      onPostpone={onPostpone}
+      onPriority={onPriority}
+      onDuplicate={onDuplicate}
+      onRemove={onRemove}
+    />
+  )}</>
 }

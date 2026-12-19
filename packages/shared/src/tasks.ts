@@ -236,7 +236,21 @@ export const REMIND_CHOICES = [
 ] as const
 export type RemindChoiceId = (typeof REMIND_CHOICES)[number]['id']
 
-export const RECURRENCE_LABELS: Record<TaskRecurrence, string> = { none: '不重复', daily: '每天', weekly: '每周', monthly: '每月', yearly: '每年', weekdays: '工作日（周一至周五）', lunarYearly: '每年农历', custom: '自定义' }
+export const RECURRENCE_LABELS: Record<TaskRecurrence, string> = {
+  none: '不重复',
+  daily: '每天',
+  weekly: '每周',
+  monthly: '每月',
+  yearly: '每年',
+  weekdays: '工作日（周一至周五）',
+  weekends: '每周末',
+  legalWorkdays: '法定工作日',
+  legalHolidays: '法定节假日',
+  lunarMonthly: '农历每月',
+  lunarYearly: '农历每年',
+  ebbinghaus: '艾宾浩斯记忆法',
+  custom: '自定义'
+}
 
 export function nextRecurrenceDueAt(dueAt: number, recurrence: TaskRecurrence, anchorAt = dueAt, notBefore?: number): number | null {
   return nextTaskOccurrence(dueAt, recurrence, null, anchorAt, Number.isFinite(notBefore) ? notBefore! : dueAt)

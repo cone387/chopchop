@@ -1,6 +1,6 @@
 import type { TasksAPI } from '@chopchop/shared'
 
-export type PaletteMode = 'default' | 'blue' | 'green' | 'orange' | 'pink'
+export type PaletteMode = 'default' | 'red' | 'blue' | 'green' | 'orange' | 'pink'
 
 export interface DesktopShortcuts {
   toggleWindow: string

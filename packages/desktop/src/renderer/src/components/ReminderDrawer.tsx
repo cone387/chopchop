@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { PersistentReminder, PersistentReminderAction } from '@chopchop/shared'
+import { playTaskCompleteSound } from '../utils/sound'
 
 interface Props {
   open: boolean
@@ -26,6 +27,7 @@ export default function ReminderDrawer({
   onOpenTask
 }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [exiting, setExiting] = useState<Record<string, 'done' | 'dismiss'>>({})
   const [ackAllBusy, setAckAllBusy] = useState(false)
 
   useEffect(() => {
@@ -44,8 +46,24 @@ export default function ReminderDrawer({
 
   const runAction = async (r: PersistentReminder, action: PersistentReminderAction, minutes?: number) => {
     setBusyId(r.id)
+    const shouldAnimate = action === 'done' || action === 'ack' || action === 'snooze'
+    if (action === 'done') playTaskCompleteSound()
+    if (shouldAnimate) {
+      setExiting(prev => ({ ...prev, [r.id]: action === 'done' ? 'done' : 'dismiss' }))
+      const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (!reduced) await new Promise(resolve => window.setTimeout(resolve, 260))
+    }
     try {
       await onAct(r.id, r.revision, action, minutes)
+    } catch (err) {
+      if (shouldAnimate) {
+        setExiting(prev => {
+          const next = { ...prev }
+          delete next[r.id]
+          return next
+        })
+      }
+      throw err
     } finally {
       setBusyId(null)
     }
@@ -61,7 +79,7 @@ export default function ReminderDrawer({
   }
 
   const renderCard = (r: PersistentReminder) => (
-    <div key={r.id} className="cc-drawer-card">
+    <div key={r.id} className="cc-drawer-card" data-exiting={exiting[r.id]}>
       <div
         className="cc-drawer-card-info"
         onClick={() => {
