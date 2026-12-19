@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import type { AuthUser, UserCloudSettings } from '@chopchop/shared'
-import type { DesktopConfig, PaletteMode } from '../../../preload/index.d'
+import type { DesktopConfig, PaletteMode, UpdaterState } from '../../../preload/index.d'
 import ChopChopLogo from './ChopChopLogo'
-import { chopchopClient } from '../api/client'
+import { chopchopClient, type NetworkState } from '../api/client'
 import {
   isCompletionSoundEnabled,
   playGentleReminderChime,
@@ -17,6 +17,8 @@ interface Props {
   cloudSettings: UserCloudSettings
   user: AuthUser
   wsConnected: boolean
+  networkState: NetworkState
+  updaterState: UpdaterState | null
   onUpdateConfig(patch: Partial<DesktopConfig>): Promise<void>
   onUpdateCloudSettings(patch: Partial<UserCloudSettings>): Promise<void>
   onSyncUiPrefsToCloud(): Promise<void>
@@ -48,6 +50,8 @@ export default function SettingsPage({
   cloudSettings,
   user,
   wsConnected,
+  networkState,
+  updaterState,
   onUpdateConfig,
   onUpdateCloudSettings,
   onSyncUiPrefsToCloud,
@@ -497,10 +501,18 @@ export default function SettingsPage({
                     <div className="cc-setting-desc">{chopchopClient.getServerUrl()}</div>
                   </div>
                   <div className="cc-sync-status">
-                    <span className={`cc-ws-dot ${wsConnected ? 'online' : 'offline'}`} />
-                    <span>{wsConnected ? '实时同步已连接' : '正在重连…'}</span>
+                    <span className={`cc-ws-dot ${networkState.offline ? 'offline' : wsConnected ? 'online' : 'offline'}`} />
+                    <span>
+                      {networkState.offline
+                        ? `离线模式${networkState.pendingCount > 0 ? `（${networkState.pendingCount} 项待同步）` : ''}`
+                        : networkState.syncing
+                        ? '正在同步离线修改…'
+                        : wsConnected
+                        ? '实时同步已连接'
+                        : '正在重连…'}
+                    </span>
                     <button type="button" className="cc-top-btn" onClick={onReconnectWs}>
-                      重连
+                      {networkState.pendingCount > 0 ? '立即同步' : '重连'}
                     </button>
                   </div>
                 </div>
@@ -518,9 +530,62 @@ export default function SettingsPage({
               <div className="cc-setting-card cc-about-card">
                 <ChopChopLogo size={72} />
                 <div className="cc-about-name">ChopChop</div>
-                <div className="cc-setting-desc">版本 0.1.0 · 点击上方图标可放大预览</div>
+                <div className="cc-setting-desc">
+                  版本 {updaterState?.currentVersion ?? '0.1.0'} · 点击上方图标可放大预览
+                </div>
                 <div className="cc-setting-desc">跨端个人待办与持续提醒助手（Desktop · iOS · Android · Web）</div>
               </div>
+
+              {window.chopchopDesktop?.updater && (
+                <div className="cc-setting-card">
+                  <div className="cc-setting-row">
+                    <div>
+                      <div className="cc-setting-title">桌面端自动更新</div>
+                      <div className="cc-setting-desc">
+                        {updaterState?.status === 'checking' && '正在检查最新版本…'}
+                        {updaterState?.status === 'available' && `发现新版本 v${updaterState.availableVersion}，可立即下载更新。`}
+                        {updaterState?.status === 'downloading' && `正在下载新版本… ${updaterState.percent ?? 0}%`}
+                        {updaterState?.status === 'downloaded' && `新版本 v${updaterState.availableVersion} 已下载完成，重启应用即可生效。`}
+                        {updaterState?.status === 'not-available' && `当前已是最新版本（v${updaterState.currentVersion}）。`}
+                        {updaterState?.status === 'error' && `检查更新失败：${updaterState.error || '请稍后重试'}`}
+                        {(!updaterState || updaterState.status === 'idle') && '通过 GitHub Releases 自动检查并安装桌面端更新。'}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {updaterState?.status === 'available' ? (
+                        <button
+                          type="button"
+                          className="cc-rem-btn primary"
+                          onClick={() => void window.chopchopDesktop?.updater?.download()}
+                        >
+                          下载 v{updaterState.availableVersion}
+                        </button>
+                      ) : updaterState?.status === 'downloaded' ? (
+                        <button
+                          type="button"
+                          className="cc-rem-btn primary"
+                          onClick={() => void window.chopchopDesktop?.updater?.install()}
+                        >
+                          重启并安装
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="cc-top-btn"
+                          disabled={updaterState?.status === 'checking' || updaterState?.status === 'downloading'}
+                          onClick={() => void window.chopchopDesktop?.updater?.check()}
+                        >
+                          {updaterState?.status === 'checking'
+                            ? '检查中…'
+                            : updaterState?.status === 'downloading'
+                            ? `下载中 ${updaterState.percent ?? 0}%`
+                            : '检查更新'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { TrayFlasher } from './tray-flasher'
+import { DesktopUpdater } from './updater'
 
 export type PaletteMode = 'default' | 'red' | 'blue' | 'green' | 'orange' | 'pink'
 
@@ -56,6 +57,7 @@ const DEFAULT_CONFIG: DesktopConfig = {
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let flasher: TrayFlasher | null = null
+const updater = new DesktopUpdater(() => mainWindow)
 let isQuitting = false
 let pendingAuthCode: string | null = null
 let loopbackAuthServer: Server | null = null
@@ -448,9 +450,18 @@ if (!gotLock) {
       return readFileSync(result.filePaths[0], 'utf8')
     })
 
+    ipcMain.handle('updater:getState', () => updater.getState())
+    ipcMain.handle('updater:check', () => updater.checkForUpdates(false))
+    ipcMain.handle('updater:download', () => updater.downloadUpdate())
+    ipcMain.handle('updater:install', () => {
+      isQuitting = true
+      updater.quitAndInstall()
+    })
+
     setupTray()
     createWindow()
     registerGlobalShortcuts(loadDesktopConfig().shortcuts)
+    updater.init()
   })
 
   app.on('will-quit', () => {

@@ -6,16 +6,37 @@ import type {
   ServerWsEvent,
   TaskBackupPreview,
   TaskCreateInput,
+  TaskGroup,
   TaskListOptions,
+  TaskListResult,
+  TaskProject,
+  TaskRecord,
+  TaskSelectField,
   TaskSelectFieldInput,
   TaskSelectFieldUpdateInput,
   TasksAPI,
   TasksReminderEvent,
   TaskUISettings,
   TaskUpdateInput,
+  TaskView,
   TaskViewInput,
   UserCloudSettings
 } from '@chopchop/shared'
+import {
+  applyQueueToListResult,
+  buildLocalTaskFromCreate,
+  clearSnapshot,
+  enqueueOfflineMutation,
+  isNetworkError,
+  readOfflineQueue,
+  readSnapshot,
+  updateSnapshot,
+  writeOfflineQueue,
+  type NetworkState,
+  type OfflineMutation
+} from './offlineCache'
+
+export type { NetworkState }
 
 export interface ChopChopClientState {
   serverUrl: string
@@ -27,6 +48,7 @@ type ReminderEventListener = (payload: TasksReminderEvent) => void
 type OpenPanelListener = (taskId?: string) => void
 type PersistentReminderListener = (reminders: PersistentReminder[], activeCount: number) => void
 type WsStatusListener = (connected: boolean) => void
+type NetworkStateListener = (state: NetworkState) => void
 
 export class ChopChopClient {
   private serverUrl = 'https://chop.cone387.top'
@@ -35,6 +57,13 @@ export class ChopChopClient {
   private hasConnectedOnce = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
+  private flushing = false
+  private networkState: NetworkState = {
+    offline: typeof navigator !== 'undefined' ? navigator.onLine === false : false,
+    pendingCount: 0,
+    syncing: false,
+    lastSyncedAt: null
+  }
 
   private readonly changedListeners = new Set<ChangedListener>()
   private readonly reminderListeners = new Set<ReminderEventListener>()
@@ -43,11 +72,48 @@ export class ChopChopClient {
   private readonly alertListeners = new Set<(reminder: PersistentReminder) => void>()
   private readonly wsStatusListeners = new Set<WsStatusListener>()
   private readonly reconnectListeners = new Set<() => void>()
+  private readonly networkListeners = new Set<NetworkStateListener>()
   private readonly pendingBackups = new Map<string, string>()
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('offline', () => {
+        this.setNetworkState({ offline: true })
+      })
+      window.addEventListener('online', () => {
+        this.setNetworkState({ offline: false })
+        void this.flushOfflineQueue().then(() => {
+          for (const fn of this.changedListeners) fn()
+          for (const fn of this.reconnectListeners) fn()
+        })
+      })
+    }
+  }
+
+  private setNetworkState(patch: Partial<NetworkState>) {
+    this.networkState = { ...this.networkState, ...patch }
+    for (const fn of this.networkListeners) fn(this.networkState)
+  }
+
+  getNetworkState(): NetworkState {
+    return this.networkState
+  }
+
+  onNetworkState(listener: NetworkStateListener): () => void {
+    this.networkListeners.add(listener)
+    listener(this.networkState)
+    return () => this.networkListeners.delete(listener)
+  }
 
   configure(state: ChopChopClientState) {
     this.serverUrl = state.serverUrl.replace(/\/+$/, '')
     this.token = state.token
+    const snap = readSnapshot(this.serverUrl)
+    const queue = readOfflineQueue(this.serverUrl)
+    this.setNetworkState({
+      pendingCount: queue.length,
+      lastSyncedAt: snap?.updatedAt ?? null
+    })
   }
 
   getServerUrl(): string {
@@ -59,11 +125,23 @@ export class ChopChopClient {
       ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...(this.token ? { Authorization: `Bearer ${this.token}` } : {})
     }
-    const res = await fetch(`${this.serverUrl}${path}`, {
-      ...init,
-      credentials: 'include',
-      headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) }
-    })
+    let res: Response
+    try {
+      res = await fetch(`${this.serverUrl}${path}`, {
+        ...init,
+        credentials: 'include',
+        headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) }
+      })
+    } catch (err) {
+      if (isNetworkError(err)) {
+        this.setNetworkState({ offline: true })
+        throw new Error('当前处于离线状态，无法连接到服务器。')
+      }
+      throw err
+    }
+    if (this.networkState.offline) {
+      this.setNetworkState({ offline: false })
+    }
     if (!res.ok) {
       let msg = `请求失败 (${res.status})`
       try {
@@ -76,10 +154,92 @@ export class ChopChopClient {
     return res.json() as Promise<T>
   }
 
+  async flushOfflineQueue(): Promise<boolean> {
+    if (this.flushing) return false
+    const queue = readOfflineQueue(this.serverUrl)
+    if (!queue.length) {
+      this.setNetworkState({ pendingCount: 0, syncing: false })
+      return false
+    }
+    this.flushing = true
+    this.setNetworkState({ syncing: true })
+    const remaining: OfflineMutation[] = []
+    const idMap = new Map<string, string>()
+    let syncedAny = false
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        const item = queue[i]
+        try {
+          if (item.kind === 'create') {
+            const created = await this.request<TaskRecord>('/api/tasks', {
+              method: 'POST',
+              body: JSON.stringify(item.input)
+            })
+            idMap.set(item.tempId, created.id)
+          } else {
+            const realId = idMap.get(item.taskId) ?? item.taskId
+            if (realId.startsWith('offline:')) {
+              remaining.push(item)
+              continue
+            }
+            if (item.kind === 'update') {
+              await this.request(`/api/tasks/${encodeURIComponent(realId)}`, {
+                method: 'PATCH',
+                body: JSON.stringify(item.patch)
+              })
+            } else if (item.kind === 'complete') {
+              await this.request(`/api/tasks/${encodeURIComponent(realId)}/complete`, { method: 'POST' })
+            } else if (item.kind === 'reopen') {
+              await this.request(`/api/tasks/${encodeURIComponent(realId)}/reopen`, { method: 'POST' })
+            } else if (item.kind === 'checklist') {
+              await this.request(`/api/tasks/${encodeURIComponent(realId)}/checklist/${encodeURIComponent(item.itemId)}`, {
+                method: 'POST',
+                body: JSON.stringify({ done: item.done })
+              })
+            }
+          }
+          syncedAny = true
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            remaining.push(...queue.slice(i))
+            break
+          }
+          // Drop non-network 4xx errors so one stale item doesn't block the queue forever
+        }
+      }
+      writeOfflineQueue(this.serverUrl, remaining)
+      this.setNetworkState({
+        pendingCount: remaining.length,
+        syncing: false,
+        ...(syncedAny ? { lastSyncedAt: Date.now() } : {})
+      })
+      return syncedAny
+    } finally {
+      this.flushing = false
+      this.setNetworkState({ syncing: false })
+    }
+  }
+
   // ---- Auth ----
 
   async getMe(): Promise<{ authenticated: boolean; user: AuthUser | null; oidcConfigured: boolean; devAuthBypass: boolean }> {
-    return this.request('/auth/me')
+    try {
+      const res = await this.request<{ authenticated: boolean; user: AuthUser | null; oidcConfigured: boolean; devAuthBypass: boolean }>('/auth/me')
+      if (res.authenticated && res.user) {
+        updateSnapshot(this.serverUrl, { user: res.user })
+      }
+      return res
+    } catch (err) {
+      if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+        const snap = readSnapshot(this.serverUrl)
+        const canOfflineResume = Boolean(snap?.user) && (!window.chopchopDesktop || Boolean(this.token))
+        if (canOfflineResume && snap?.user) {
+          this.setNetworkState({ offline: true })
+          return { authenticated: true, user: snap.user, oidcConfigured: true, devAuthBypass: false }
+        }
+      }
+      throw err
+    }
   }
 
   async exchangeCode(code: string, deviceName = 'ChopChop Desktop'): Promise<{ token: string; user: AuthUser }> {
@@ -92,9 +252,13 @@ export class ChopChopClient {
   async logout(): Promise<void> {
     try {
       await this.request('/auth/logout', { method: 'POST' })
+    } catch {
+      // ignore network error during logout
     } finally {
+      clearSnapshot(this.serverUrl)
       this.disconnectWs()
       this.token = null
+      this.setNetworkState({ pendingCount: 0, syncing: false, lastSyncedAt: null })
     }
   }
 
@@ -193,8 +357,18 @@ export class ChopChopClient {
       this.hasConnectedOnce = true
       for (const fn of this.wsStatusListeners) fn(true)
       if (isReconnect) {
-        for (const fn of this.changedListeners) fn()
-        for (const fn of this.reconnectListeners) fn()
+        this.setNetworkState({ offline: false })
+        void this.flushOfflineQueue().finally(() => {
+          for (const fn of this.changedListeners) fn()
+          for (const fn of this.reconnectListeners) fn()
+        })
+      } else {
+        this.setNetworkState({ offline: false })
+        void this.flushOfflineQueue().then(synced => {
+          if (synced) {
+            for (const fn of this.changedListeners) fn()
+          }
+        })
       }
     }
 
@@ -253,20 +427,157 @@ export class ChopChopClient {
 
   createTasksAPI(): TasksAPI {
     return {
-      list: (options?: TaskListOptions) => this.request('/api/tasks/list', { method: 'POST', body: JSON.stringify(options ?? {}) }),
+      list: async (options?: TaskListOptions): Promise<TaskListResult> => {
+        try {
+          const res = await this.request<TaskListResult>('/api/tasks/list', { method: 'POST', body: JSON.stringify(options ?? {}) })
+          const isUnfiltered = !options?.doneQuery && !options?.donePriorities?.length && !options?.doneProjectIds?.length
+          if (isUnfiltered) {
+            updateSnapshot(this.serverUrl, { list: res })
+            this.setNetworkState({ lastSyncedAt: Date.now() })
+          }
+          const queue = readOfflineQueue(this.serverUrl)
+          return queue.length ? applyQueueToListResult(res, queue) : res
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const snap = readSnapshot(this.serverUrl)
+            if (snap?.list) {
+              return applyQueueToListResult(snap.list, readOfflineQueue(this.serverUrl))
+            }
+          }
+          throw err
+        }
+      },
       todayCount: async () => (await this.request<{ count: number }>('/api/tasks/today-count')).count,
       statistics: (range: DashboardRange) => this.request(`/api/tasks/statistics?range=${range}`),
-      get: (id: string) => this.request(`/api/tasks/${encodeURIComponent(id)}`),
+      get: async (id: string) => {
+        try {
+          return await this.request<TaskRecord | null>(`/api/tasks/${encodeURIComponent(id)}`)
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const snap = readSnapshot(this.serverUrl)
+            if (snap?.list) {
+              const merged = applyQueueToListResult(snap.list, readOfflineQueue(this.serverUrl))
+              return merged.open.find(t => t.id === id) ?? merged.done.find(t => t.id === id) ?? null
+            }
+          }
+          throw err
+        }
+      },
       onChanged: (callback: () => void) => {
         this.changedListeners.add(callback)
         return () => this.changedListeners.delete(callback)
       },
-      create: (input: TaskCreateInput) => this.request('/api/tasks', { method: 'POST', body: JSON.stringify(input) }),
-      update: (id: string, patch: TaskUpdateInput) => this.request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-      setChecklistItemDone: (id: string, itemId: string, done: boolean) =>
-        this.request(`/api/tasks/${encodeURIComponent(id)}/checklist/${encodeURIComponent(itemId)}`, { method: 'POST', body: JSON.stringify({ done }) }),
-      complete: (id: string) => this.request(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
-      reopen: (id: string) => this.request(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST' }),
+      create: async (input: TaskCreateInput): Promise<TaskRecord> => {
+        try {
+          return await this.request<TaskRecord>('/api/tasks', { method: 'POST', body: JSON.stringify(input) })
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const tempId = `offline:${crypto.randomUUID()}`
+            const now = Date.now()
+            const q = enqueueOfflineMutation(this.serverUrl, {
+              id: crypto.randomUUID(),
+              kind: 'create',
+              tempId,
+              input,
+              createdAt: now
+            })
+            this.setNetworkState({ offline: true, pendingCount: q.length })
+            return buildLocalTaskFromCreate(tempId, input, now)
+          }
+          throw err
+        }
+      },
+      update: async (id: string, patch: TaskUpdateInput): Promise<TaskRecord> => {
+        try {
+          return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const now = Date.now()
+            const q = enqueueOfflineMutation(this.serverUrl, {
+              id: crypto.randomUUID(),
+              kind: 'update',
+              taskId: id,
+              patch,
+              createdAt: now
+            })
+            this.setNetworkState({ offline: true, pendingCount: q.length })
+            const snap = readSnapshot(this.serverUrl)
+            const merged = snap?.list ? applyQueueToListResult(snap.list, q) : null
+            const updated = merged?.open.find(t => t.id === id) ?? merged?.done.find(t => t.id === id)
+            if (updated) return updated
+            return buildLocalTaskFromCreate(id, { title: patch.title ?? '' }, now)
+          }
+          throw err
+        }
+      },
+      setChecklistItemDone: async (id: string, itemId: string, done: boolean): Promise<TaskRecord> => {
+        try {
+          return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/checklist/${encodeURIComponent(itemId)}`, { method: 'POST', body: JSON.stringify({ done }) })
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const now = Date.now()
+            const q = enqueueOfflineMutation(this.serverUrl, {
+              id: crypto.randomUUID(),
+              kind: 'checklist',
+              taskId: id,
+              itemId,
+              done,
+              createdAt: now
+            })
+            this.setNetworkState({ offline: true, pendingCount: q.length })
+            const snap = readSnapshot(this.serverUrl)
+            const merged = snap?.list ? applyQueueToListResult(snap.list, q) : null
+            const updated = merged?.open.find(t => t.id === id) ?? merged?.done.find(t => t.id === id)
+            if (updated) return updated
+            return buildLocalTaskFromCreate(id, { title: '' }, now)
+          }
+          throw err
+        }
+      },
+      complete: async (id: string): Promise<TaskRecord> => {
+        try {
+          return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const now = Date.now()
+            const q = enqueueOfflineMutation(this.serverUrl, {
+              id: crypto.randomUUID(),
+              kind: 'complete',
+              taskId: id,
+              createdAt: now
+            })
+            this.setNetworkState({ offline: true, pendingCount: q.length })
+            const snap = readSnapshot(this.serverUrl)
+            const merged = snap?.list ? applyQueueToListResult(snap.list, q) : null
+            const updated = merged?.done.find(t => t.id === id)
+            if (updated) return updated
+            return { ...buildLocalTaskFromCreate(id, { title: '' }, now), status: 'done', completedAt: now }
+          }
+          throw err
+        }
+      },
+      reopen: async (id: string): Promise<TaskRecord> => {
+        try {
+          return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST' })
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const now = Date.now()
+            const q = enqueueOfflineMutation(this.serverUrl, {
+              id: crypto.randomUUID(),
+              kind: 'reopen',
+              taskId: id,
+              createdAt: now
+            })
+            this.setNetworkState({ offline: true, pendingCount: q.length })
+            const snap = readSnapshot(this.serverUrl)
+            const merged = snap?.list ? applyQueueToListResult(snap.list, q) : null
+            const updated = merged?.open.find(t => t.id === id)
+            if (updated) return updated
+            return buildLocalTaskFromCreate(id, { title: '' }, now)
+          }
+          throw err
+        }
+      },
       remove: (id: string) => this.request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
       completeOverdue: async (seriesId: string, ids: string[]) => {
         await this.request('/api/tasks/overdue/complete', { method: 'POST', body: JSON.stringify({ seriesId, ids }) })
@@ -275,7 +586,19 @@ export class ChopChopClient {
         await this.request('/api/tasks/overdue/delete', { method: 'POST', body: JSON.stringify({ seriesId, ids }) })
       },
 
-      projects: () => this.request('/api/projects'),
+      projects: async (): Promise<TaskProject[]> => {
+        try {
+          const res = await this.request<TaskProject[]>('/api/projects')
+          updateSnapshot(this.serverUrl, { projects: res })
+          return res
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const snap = readSnapshot(this.serverUrl)
+            if (snap?.projects) return snap.projects
+          }
+          throw err
+        }
+      },
       createProject: (name: string, groupId?: string | null) =>
         this.request('/api/projects', { method: 'POST', body: JSON.stringify({ name, groupId }) }),
       renameProject: (id: string, name: string) =>
@@ -292,7 +615,19 @@ export class ChopChopClient {
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) }),
       deleteProject: (id: string) => this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-      groups: () => this.request('/api/groups'),
+      groups: async (): Promise<TaskGroup[]> => {
+        try {
+          const res = await this.request<TaskGroup[]>('/api/groups')
+          updateSnapshot(this.serverUrl, { groups: res })
+          return res
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const snap = readSnapshot(this.serverUrl)
+            if (snap?.groups) return snap.groups
+          }
+          throw err
+        }
+      },
       createGroup: (name: string) => this.request('/api/groups', { method: 'POST', body: JSON.stringify({ name }) }),
       renameGroup: (id: string, name: string) =>
         this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
@@ -300,13 +635,37 @@ export class ChopChopClient {
         this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       deleteGroup: (id: string) => this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-      views: () => this.request('/api/views'),
+      views: async (): Promise<TaskView[]> => {
+        try {
+          const res = await this.request<TaskView[]>('/api/views')
+          updateSnapshot(this.serverUrl, { views: res })
+          return res
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const snap = readSnapshot(this.serverUrl)
+            if (snap?.views) return snap.views
+          }
+          throw err
+        }
+      },
       createView: (input: TaskViewInput) => this.request('/api/views', { method: 'POST', body: JSON.stringify(input) }),
       updateView: (id: string, patch: Partial<TaskViewInput>) =>
         this.request(`/api/views/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
       deleteView: (id: string) => this.request(`/api/views/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-      fields: () => this.request('/api/fields'),
+      fields: async (): Promise<TaskSelectField[]> => {
+        try {
+          const res = await this.request<TaskSelectField[]>('/api/fields')
+          updateSnapshot(this.serverUrl, { fields: res })
+          return res
+        } catch (err) {
+          if (isNetworkError(err) || (err instanceof Error && err.message.includes('离线'))) {
+            const snap = readSnapshot(this.serverUrl)
+            if (snap?.fields) return snap.fields
+          }
+          throw err
+        }
+      },
       createField: (input: TaskSelectFieldInput) => this.request('/api/fields', { method: 'POST', body: JSON.stringify(input) }),
       updateField: (id: string, patch: TaskSelectFieldUpdateInput) =>
         this.request(`/api/fields/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),

@@ -7,6 +7,23 @@ export interface DesktopShortcuts {
   newTask: string
 }
 
+export type UpdaterStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface UpdaterState {
+  status: UpdaterStatus
+  currentVersion: string
+  availableVersion?: string
+  percent?: number
+  error?: string
+}
+
 export interface DesktopConfig {
   serverUrl: string
   deviceToken: string | null
@@ -38,6 +55,13 @@ export interface ChopChopDesktopBridge {
   closeWindow(): Promise<void>
   isWindowMaximized(): Promise<boolean>
   onWindowMaximizedChanged(callback: (maximized: boolean) => void): () => void
+  updater?: {
+    getState(): Promise<UpdaterState>
+    check(): Promise<UpdaterState>
+    download(): Promise<UpdaterState>
+    install(): Promise<void>
+    onState(callback: (state: UpdaterState) => void): () => void
+  }
 }
 
 declare global {

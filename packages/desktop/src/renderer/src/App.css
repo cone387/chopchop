@@ -1946,3 +1946,81 @@
   border: 1px solid var(--border);
   background: var(--bg-panel);
 }
+
+/* ---- Offline Banner, Update Pill & Self-hosted Login Toggle ---- */
+.cc-offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--warning-bg);
+  border-bottom: 1px solid var(--warning-border);
+  color: var(--warning);
+  font-size: var(--font-xs);
+  flex: none;
+}
+.cc-offline-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.cc-offline-text {
+  flex: 1;
+  min-width: 0;
+}
+.cc-offline-retry {
+  flex: none;
+  padding: 2px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warning-border);
+  background: var(--bg-panel);
+  color: var(--warning);
+  font-size: 11px;
+  cursor: pointer;
+}
+.cc-offline-retry:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.cc-update-pill {
+  -webkit-app-region: no-drag;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cc-update-pill:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.cc-login-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cc-login-reset-url {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+}
+.cc-login-reset-url:hover {
+  text-decoration: underline;
+}
+.cc-login-secondary-links {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}

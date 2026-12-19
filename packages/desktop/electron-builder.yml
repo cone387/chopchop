@@ -25,3 +25,8 @@ mac:
   target:
     - dmg
   category: public.app-category.productivity
+publish:
+  provider: github
+  owner: cone387
+  repo: chopchop
+  releaseType: release

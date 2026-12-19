@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AuthUser, PersistentReminder, PersistentReminderAction, UserCloudSettings } from '@chopchop/shared'
-import type { DesktopConfig, PaletteMode } from '../../preload/index.d'
+import type { DesktopConfig, PaletteMode, UpdaterState } from '../../preload/index.d'
 import ConfirmProvider from './components/common/ConfirmProvider'
 import TasksView from './components/Tasks/TasksView'
 import ReminderDrawer from './components/ReminderDrawer'
@@ -8,7 +8,7 @@ import SearchModal from './components/SearchModal'
 import LoginScreen from './components/LoginScreen'
 import ChopChopLogo from './components/ChopChopLogo'
 import SettingsPage from './components/SettingsPage'
-import { chopchopClient, installElectronTasksShim } from './api/client'
+import { chopchopClient, installElectronTasksShim, type NetworkState } from './api/client'
 import { playGentleReminderChime } from './utils/sound'
 import './App.css'
 
@@ -49,6 +49,8 @@ export default function App() {
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
+  const [networkState, setNetworkState] = useState<NetworkState>(() => chopchopClient.getNetworkState())
+  const [updaterState, setUpdaterState] = useState<UpdaterState | null>(null)
   const [isMaximized, setIsMaximized] = useState(false)
   const [reminders, setReminders] = useState<PersistentReminder[]>([])
   const [reminderDrawerOpen, setReminderDrawerOpen] = useState(false)
@@ -132,6 +134,9 @@ export default function App() {
 
   useEffect(() => {
     const unsubWs = chopchopClient.onWsStatus(setWsConnected)
+    const unsubNet = chopchopClient.onNetworkState(setNetworkState)
+    const unsubUpdater = window.chopchopDesktop?.updater?.onState(setUpdaterState)
+    void window.chopchopDesktop?.updater?.getState().then(setUpdaterState).catch(() => {})
     const unsubRem = chopchopClient.onPersistentReminders(list => setReminders(list))
     const unsubAlert = chopchopClient.onReminderAlert(() => {
       if (soundEnabledRef.current) playGentleReminderChime()
@@ -154,6 +159,8 @@ export default function App() {
     const unsubMax = window.chopchopDesktop?.onWindowMaximizedChanged(setIsMaximized)
     return () => {
       unsubWs()
+      unsubNet()
+      unsubUpdater?.()
       unsubRem()
       unsubAlert()
       unsubReconnect()
@@ -324,6 +331,22 @@ export default function App() {
       )}
 
       <div className="cc-titlebar-right">
+        {user && (updaterState?.status === 'available' || updaterState?.status === 'downloaded') && (
+          <button
+            type="button"
+            className="cc-update-pill"
+            title={updaterState.status === 'downloaded' ? `重启安装 v${updaterState.availableVersion}` : `发现新版本 v${updaterState.availableVersion}`}
+            onClick={() => {
+              if (updaterState.status === 'downloaded') {
+                void window.chopchopDesktop?.updater?.install()
+              } else {
+                setActivePage('settings')
+              }
+            }}
+          >
+            {updaterState.status === 'downloaded' ? `重启更新 v${updaterState.availableVersion}` : `新版本 v${updaterState.availableVersion}`}
+          </button>
+        )}
         {user && (
           <>
             <button
@@ -448,12 +471,18 @@ export default function App() {
 
   const sidebarFooter = (
     <div className="cc-sidebar-footer">
-      <div className="cc-sidebar-user" title={`${displayName} · ${wsConnected ? '云端实时同步已连接' : '正在重连云端同步…'}`}>
+      <div className="cc-sidebar-user" title={`${displayName} · ${networkState.offline ? '当前离线，浏览本地缓存' : wsConnected ? '云端实时同步已连接' : '正在重连云端同步…'}`}>
         <span className="cc-user-avatar">{avatarLetter}</span>
         <div className="cc-sidebar-user-meta">
           <span className="cc-sidebar-username">{displayName}</span>
-          <span className={`cc-sidebar-sync-text ${wsConnected ? 'online' : 'offline'}`}>
-            {wsConnected ? '已同步' : '重连中…'}
+          <span className={`cc-sidebar-sync-text ${networkState.offline ? 'offline' : wsConnected ? 'online' : 'offline'}`}>
+            {networkState.offline
+              ? networkState.pendingCount > 0 ? `离线 · ${networkState.pendingCount} 项待同步` : '离线模式'
+              : networkState.syncing
+              ? '同步中…'
+              : wsConnected
+              ? '已同步'
+              : '重连中…'}
           </span>
         </div>
       </div>
@@ -478,6 +507,31 @@ export default function App() {
         {titlebar}
 
         <main className="cc-main">
+          {(networkState.offline || networkState.pendingCount > 0) && (
+            <div className={`cc-offline-banner${networkState.offline ? ' is-offline' : ''}`} role="status">
+              <span className="cc-offline-dot" aria-hidden="true" />
+              <span className="cc-offline-text">
+                {networkState.offline
+                  ? networkState.pendingCount > 0
+                    ? `当前处于离线模式，已暂存 ${networkState.pendingCount} 项修改，联网后自动同步。`
+                    : '当前处于离线模式，正在浏览本地缓存；新增与勾选操作将在联网后自动同步。'
+                  : networkState.syncing
+                  ? `正在同步 ${networkState.pendingCount} 项离线修改…`
+                  : `有 ${networkState.pendingCount} 项离线修改待同步。`}
+              </span>
+              <button
+                type="button"
+                className="cc-offline-retry"
+                disabled={networkState.syncing}
+                onClick={() => {
+                  chopchopClient.connectWs()
+                  void chopchopClient.flushOfflineQueue()
+                }}
+              >
+                {networkState.syncing ? '同步中…' : '立即重试'}
+              </button>
+            </div>
+          )}
           <div className="cc-page-host" hidden={activePage !== 'tasks'}>
             <TasksView
               active={activePage === 'tasks'}
@@ -497,10 +551,15 @@ export default function App() {
               cloudSettings={cloudSettings}
               user={user}
               wsConnected={wsConnected}
+              networkState={networkState}
+              updaterState={updaterState}
               onUpdateConfig={handleUpdateConfig}
               onUpdateCloudSettings={handleUpdateCloudSettings}
               onSyncUiPrefsToCloud={handleSyncUiPrefsToCloud}
-              onReconnectWs={() => chopchopClient.connectWs()}
+              onReconnectWs={() => {
+                chopchopClient.connectWs()
+                void chopchopClient.flushOfflineQueue()
+              }}
               onLogout={handleLogout}
               onBack={() => setActivePage('tasks')}
             />
