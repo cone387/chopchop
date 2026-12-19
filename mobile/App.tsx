@@ -14,6 +14,9 @@ import ProjectsScreen from './src/screens/ProjectsScreen';
 import StatsScreen from './src/screens/StatsScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import ReminderModal from './src/components/ReminderModal';
+import SyncIssuesModal from './src/components/SyncIssuesModal';
+import WelcomeGuideModal from './src/components/WelcomeGuideModal';
+import ErrorBoundary from './src/components/ErrorBoundary';
 
 configureForegroundNotifications();
 
@@ -87,6 +90,8 @@ function MainTabs() {
         </Tab.Navigator>
 
         <ReminderModal />
+        <SyncIssuesModal />
+        <WelcomeGuideModal />
       </View>
     </NavigationContainer>
   );
@@ -115,13 +120,15 @@ function RootRouter() {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <ThemeProvider>
-        <AppProvider>
-          <RootRouter />
-        </AppProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <ThemeProvider>
+          <AppProvider>
+            <RootRouter />
+          </AppProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }
 

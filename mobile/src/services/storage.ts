@@ -1,12 +1,15 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
+import type { AuthUser } from '@chopchop/shared';
 
 const TOKEN_KEY = 'chopchop_device_token';
 const SERVER_URL_KEY = 'chopchop_server_url';
 const THEME_KEY = 'chopchop_theme_pref';
 const PUSH_TOKEN_KEY = 'chopchop_push_token';
 const UI_PREF_KEY = 'chopchop_mobile_ui_pref';
+const CACHED_USER_KEY = 'chopchop_cached_user';
+const WELCOME_SEEN_KEY = 'chopchop_welcome_guide_seen';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
@@ -100,4 +103,37 @@ export async function getMobileUIPrefs(): Promise<MobileUIPreferences> {
 
 export async function setMobileUIPrefs(prefs: MobileUIPreferences): Promise<void> {
   await AsyncStorage.setItem(UI_PREF_KEY, JSON.stringify(prefs));
+}
+
+export async function getCachedUser(): Promise<AuthUser | null> {
+  try {
+    const raw = await AsyncStorage.getItem(CACHED_USER_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setCachedUser(user: AuthUser | null): Promise<void> {
+  if (user) {
+    await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+  } else {
+    await AsyncStorage.removeItem(CACHED_USER_KEY);
+  }
+}
+
+export async function getWelcomeGuideSeen(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(WELCOME_SEEN_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setWelcomeGuideSeen(seen: boolean): Promise<void> {
+  if (seen) {
+    await AsyncStorage.setItem(WELCOME_SEEN_KEY, '1');
+  } else {
+    await AsyncStorage.removeItem(WELCOME_SEEN_KEY);
+  }
 }

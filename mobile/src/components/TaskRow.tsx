@@ -9,6 +9,7 @@ import {
 } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { formatDueLabel } from '../utils/taskHelpers';
+import IconBadge from './IconBadge';
 
 interface TaskRowProps {
   task: TaskRecord;
@@ -167,7 +168,13 @@ export default function TaskRow({
 
             {project && !project.isDefault ? (
               <View style={[styles.pill, { backgroundColor: colors.bgSecondary }]}>
-                <Ionicons name="folder-outline" size={11} color={colors.textMuted} />
+                <IconBadge
+                  icon={project.icon}
+                  color={project.color}
+                  fallbackIcon="folder-outline"
+                  fallbackColor={colors.textMuted}
+                  size={11}
+                />
                 <Text style={[styles.pillText, { color: colors.textSecondary }]} numberOfLines={1}>
                   {project.name}
                 </Text>

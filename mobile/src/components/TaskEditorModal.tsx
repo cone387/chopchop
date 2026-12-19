@@ -29,12 +29,17 @@ import {
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { endOfDay, formatDueLabel } from '../utils/taskHelpers';
+import IconBadge from './IconBadge';
 
 export interface TaskEditorSeed {
   title?: string;
+  note?: string;
   priority?: TaskPriority;
   dueAt?: number | null;
   projectId?: string | null;
+  recurrence?: TaskRecurrence;
+  reminderTimes?: number[];
+  checklist?: { title: string }[];
 }
 
 interface TaskEditorModalProps {
@@ -48,10 +53,15 @@ const RECURRENCE_OPTIONS: TaskRecurrence[] = [
   'none',
   'daily',
   'weekdays',
+  'weekends',
+  'legalWorkdays',
+  'legalHolidays',
   'weekly',
   'monthly',
   'yearly',
+  'lunarMonthly',
   'lunarYearly',
+  'ebbinghaus',
 ];
 
 function inferRemindChoice(dueAt: number | null, remindAt: number | null): RemindChoiceId {
@@ -93,13 +103,21 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setCustomFields({ ...(task.customFields ?? {}) });
     } else {
       setTitle(seed?.title ?? '');
-      setNote('');
+      setNote(seed?.note ?? '');
       setPriority(seed?.priority ?? 'medium');
       setProjectId(seed?.projectId ?? null);
       setDueAt(seed?.dueAt ?? null);
-      setRemindChoice('none');
-      setRecurrence('none');
-      setChecklist([]);
+      setRemindChoice(inferRemindChoice(seed?.dueAt ?? null, seed?.reminderTimes?.[0] ?? null));
+      setRecurrence(seed?.recurrence ?? 'none');
+      setChecklist(
+        seed?.checklist
+          ? seed.checklist.map((item, idx) => ({
+              id: `seed_${Date.now()}_${idx}`,
+              title: item.title,
+              done: false,
+            }))
+          : []
+      );
       setCustomFields({});
     }
     setNewChecklistText('');
@@ -299,9 +317,18 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                     ]}
                     onPress={() => setProjectId(p.id)}
                   >
-                    <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
-                      {p.name}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <IconBadge
+                        icon={p.icon}
+                        color={p.color}
+                        fallbackIcon="folder-outline"
+                        fallbackColor={active ? colors.accent : colors.textMuted}
+                        size={13}
+                      />
+                      <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
+                        {p.name}
+                      </Text>
+                    </View>
                   </Pressable>
                 );
               })}

@@ -4,33 +4,55 @@ import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
 import * as Notifications from 'expo-notifications';
 import * as Haptics from 'expo-haptics';
-import type {
-  AuthUser,
-  PersistentReminder,
-  PersistentReminderActionInput,
-  TaskCreateInput,
-  TaskGroup,
-  TaskProject,
-  TaskRecord,
-  TaskSelectField,
-  TaskSelectFieldInput,
-  TaskSelectFieldUpdateInput,
-  TaskUpdateInput,
-  TaskView,
-  TaskViewInput,
-  UserCloudSettings,
+import {
+  parseTaskLocally,
+  type AuthUser,
+  type PersistentReminder,
+  type PersistentReminderActionInput,
+  type TaskCreateInput,
+  type TaskGroup,
+  type TaskParseRequest,
+  type TaskParseResult,
+  type TaskProject,
+  type TaskRecord,
+  type TaskSelectField,
+  type TaskSelectFieldInput,
+  type TaskSelectFieldUpdateInput,
+  type TaskUpdateInput,
+  type TaskView,
+  type TaskViewInput,
+  type UserCloudSettings,
 } from '@chopchop/shared';
-import { apiClient } from '../services/api';
+import { apiClient, isNetworkError, type ApiError } from '../services/api';
 import {
   DEFAULT_UI_PREFS,
+  getCachedUser,
   getMobileUIPrefs,
   getStoredServerUrl,
   getStoredToken,
+  getWelcomeGuideSeen,
+  setCachedUser,
   setMobileUIPrefs,
   setStoredServerUrl,
   setStoredToken,
+  setWelcomeGuideSeen,
   type MobileUIPreferences,
 } from '../services/storage';
+import {
+  clearOfflineCache,
+  createMutationId,
+  enqueueMutation,
+  loadMutationQueue,
+  loadOfflineSnapshot,
+  loadSyncIssues,
+  recordSyncIssue,
+  remapTempTaskId,
+  saveMutationQueue,
+  saveOfflineSnapshot,
+  saveSyncIssues,
+  type OfflineMutation,
+  type SyncIssue,
+} from '../services/offlineCache';
 import {
   NOTIFICATION_ACTION_ACK,
   NOTIFICATION_ACTION_DONE,
@@ -52,7 +74,16 @@ interface AppContextValue {
   serverUrl: string;
   oidcConfigured: boolean;
   devAuthBypass: boolean;
+  aiConfigured: boolean;
   wsConnected: boolean;
+  isOffline: boolean;
+  pendingSyncCount: number;
+  syncIssues: SyncIssue[];
+  syncIssuesOpen: boolean;
+  setSyncIssuesOpen: (open: boolean) => void;
+  welcomeGuideOpen: boolean;
+  setWelcomeGuideOpen: (open: boolean) => void;
+  dismissWelcomeGuide: () => void;
   pushStatus: PushRegistrationStatus | null;
 
   // Data
@@ -89,6 +120,11 @@ interface AppContextValue {
 
   // Data actions
   refreshAll: (silent?: boolean) => Promise<void>;
+  flushOfflineQueue: () => Promise<void>;
+  retrySyncIssue: (issueId: string) => Promise<void>;
+  dismissSyncIssue: (issueId: string) => Promise<void>;
+  clearAllSyncIssues: () => Promise<void>;
+  parseTaskText: (text: string, defaultProjectId?: string | null) => Promise<TaskParseResult>;
   loadMoreDone: () => Promise<void>;
   createTask: (input: TaskCreateInput) => Promise<TaskRecord>;
   updateTask: (id: string, input: TaskUpdateInput) => Promise<TaskRecord>;
@@ -102,6 +138,7 @@ interface AppContextValue {
   // Reminders
   actOnReminder: (id: string, input: PersistentReminderActionInput) => Promise<void>;
   ackAllReminders: () => Promise<void>;
+  loadReminderHistory: (limit?: number) => Promise<PersistentReminder[]>;
 
   // Projects / Groups / Views / Fields / Settings
   createProject: (name: string, groupId?: string | null) => Promise<TaskProject>;
@@ -113,10 +150,16 @@ interface AppContextValue {
       isFavorite?: boolean;
       excludeFromUnplanned?: boolean;
       archived?: boolean;
+      icon?: string | null;
+      color?: string | null;
     }
   ) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
   createGroup: (name: string) => Promise<TaskGroup>;
+  updateGroup: (
+    id: string,
+    patch: { name?: string; icon?: string | null; color?: string | null }
+  ) => Promise<void>;
   renameGroup: (id: string, name: string) => Promise<void>;
   deleteGroup: (id: string) => Promise<void>;
   createView: (input: TaskViewInput) => Promise<TaskView>;
@@ -137,7 +180,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [serverUrl, setServerUrl] = useState('https://chop.cone387.top');
   const [oidcConfigured, setOidcConfigured] = useState(true);
   const [devAuthBypass, setDevAuthBypass] = useState(false);
+  const [aiConfigured, setAiConfigured] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncIssues, setSyncIssues] = useState<SyncIssue[]>([]);
+  const [syncIssuesOpen, setSyncIssuesOpen] = useState(false);
+  const [welcomeGuideOpen, setWelcomeGuideOpen] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushRegistrationStatus | null>(null);
 
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
@@ -166,10 +215,125 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   doneLimitRef.current = doneLimit;
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  const doneTasksRef = useRef(doneTasks);
+  doneTasksRef.current = doneTasks;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const userRef = useRef(user);
+  userRef.current = user;
+  const serverUrlRef = useRef(serverUrl);
+  serverUrlRef.current = serverUrl;
+  const flushingRef = useRef(false);
+
+  const applySnapshot = useCallback((snap: {
+    tasks: TaskRecord[];
+    doneTasks: TaskRecord[];
+    totalDone: number;
+    projects: TaskProject[];
+    groups: TaskGroup[];
+    views: TaskView[];
+    fields: TaskSelectField[];
+    reminders: PersistentReminder[];
+    activeReminderCount: number;
+    cloudSettings: UserCloudSettings;
+  }) => {
+    setTasks(snap.tasks);
+    setDoneTasks(snap.doneTasks);
+    setTotalDone(snap.totalDone);
+    setProjects(snap.projects);
+    setGroups(snap.groups);
+    setViews(snap.views);
+    setFields(snap.fields);
+    setReminders(snap.reminders);
+    setActiveReminderCount(snap.activeReminderCount);
+    setCloudSettings(snap.cloudSettings);
+    void updateAppBadgeCount(snap.activeReminderCount);
+  }, []);
+
+  const executeMutation = useCallback(async (mutation: OfflineMutation): Promise<{ createdId?: string }> => {
+    switch (mutation.type) {
+      case 'createTask': {
+        const created = await apiClient.createTask(mutation.input);
+        return { createdId: created.id };
+      }
+      case 'updateTask':
+        await apiClient.updateTask(mutation.taskId, mutation.input);
+        return {};
+      case 'completeTask':
+        await apiClient.completeTask(mutation.taskId);
+        return {};
+      case 'reopenTask':
+        await apiClient.reopenTask(mutation.taskId);
+        return {};
+      case 'deleteTask':
+        await apiClient.deleteTask(mutation.taskId);
+        return {};
+      case 'toggleChecklist':
+        await apiClient.setChecklistItemDone(mutation.taskId, mutation.itemId, mutation.done);
+        return {};
+      case 'actOnReminder':
+        await apiClient.actOnReminder(mutation.reminderId, mutation.input);
+        return {};
+      case 'ackAllReminders':
+        await apiClient.ackAllReminders();
+        return {};
+    }
+  }, []);
+
+  const flushOfflineQueue = useCallback(async () => {
+    if (flushingRef.current) return;
+    flushingRef.current = true;
+    try {
+      let queue = await loadMutationQueue();
+      if (queue.length === 0) {
+        setPendingSyncCount(0);
+        return;
+      }
+      let idx = 0;
+      while (idx < queue.length) {
+        const current = queue[idx];
+        try {
+          const result = await executeMutation(current);
+          queue.splice(idx, 1);
+          if (current.type === 'createTask' && result.createdId) {
+            queue = remapTempTaskId(queue, current.tempId, result.createdId);
+          }
+          await saveMutationQueue(queue);
+          setPendingSyncCount(queue.length);
+          setIsOffline(false);
+        } catch (err) {
+          const apiErr = err as ApiError;
+          if (apiErr.status === 401) {
+            setAuthenticated(false);
+            setUser(null);
+            apiClient.disconnectWs();
+            return;
+          }
+          if (isNetworkError(err)) {
+            setIsOffline(true);
+            return;
+          }
+          // Non-network 4xx/5xx error: move to SyncIssues so it doesn't block subsequent mutations
+          queue.splice(idx, 1);
+          await saveMutationQueue(queue);
+          setPendingSyncCount(queue.length);
+          const issues = await recordSyncIssue(
+            current,
+            apiErr.message || '服务器拒绝该更改',
+            apiErr.status
+          );
+          setSyncIssues(issues);
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+  }, [executeMutation]);
 
   const refreshAll = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
+      await flushOfflineQueue();
       const [taskRes, projectList, groupList, viewList, fieldList, reminderRes, settingsRes] =
         await Promise.all([
           apiClient.listTasks({ includeDone: true, doneLimit: doneLimitRef.current }),
@@ -180,30 +344,101 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           apiClient.listReminders(),
           apiClient.getCloudSettings(),
         ]);
-      setTasks(taskRes.open);
-      setDoneTasks(taskRes.done);
-      setTotalDone(taskRes.totalDone);
-      setProjects(projectList);
-      setGroups(groupList);
-      setViews(viewList);
-      setFields(fieldList);
-      setReminders(reminderRes.reminders);
-      setActiveReminderCount(reminderRes.activeCount);
-      setCloudSettings(settingsRes);
-      void updateAppBadgeCount(reminderRes.activeCount);
+      const snap = {
+        tasks: taskRes.open,
+        doneTasks: taskRes.done,
+        totalDone: taskRes.totalDone,
+        projects: projectList,
+        groups: groupList,
+        views: viewList,
+        fields: fieldList,
+        reminders: reminderRes.reminders,
+        activeReminderCount: reminderRes.activeCount,
+        cloudSettings: settingsRes,
+      };
+      applySnapshot(snap);
+      setIsOffline(false);
+      if (userRef.current) {
+        void saveOfflineSnapshot({
+          serverUrl: serverUrlRef.current,
+          userId: userRef.current.id,
+          cachedAt: Date.now(),
+          ...snap,
+        });
+      }
     } catch (err) {
-      const e = err as Error & { status?: number };
+      const e = err as ApiError;
       if (e.status === 401) {
         setAuthenticated(false);
         setUser(null);
         apiClient.disconnectWs();
+      } else if (isNetworkError(err)) {
+        setIsOffline(true);
       } else {
         setError(e.message || '同步数据失败');
       }
     } finally {
       if (!silent) setRefreshing(false);
     }
+  }, [applySnapshot, flushOfflineQueue]);
+
+  const queueOfflineMutation = useCallback(async (mutation: OfflineMutation) => {
+    const nextQueue = await enqueueMutation(mutation);
+    setPendingSyncCount(nextQueue.length);
+    setIsOffline(true);
   }, []);
+
+  const retrySyncIssue = useCallback(async (issueId: string) => {
+    const target = syncIssues.find(i => i.id === issueId);
+    if (!target) return;
+    const remaining = syncIssues.filter(i => i.id !== issueId);
+    await saveSyncIssues(remaining);
+    setSyncIssues(remaining);
+    await queueOfflineMutation(target.mutation);
+    await refreshAll(true);
+  }, [syncIssues, queueOfflineMutation, refreshAll]);
+
+  const dismissSyncIssue = useCallback(async (issueId: string) => {
+    const remaining = syncIssues.filter(i => i.id !== issueId);
+    await saveSyncIssues(remaining);
+    setSyncIssues(remaining);
+  }, [syncIssues]);
+
+  const clearAllSyncIssues = useCallback(async () => {
+    await saveSyncIssues([]);
+    setSyncIssues([]);
+  }, []);
+
+  const dismissWelcomeGuide = useCallback(() => {
+    setWelcomeGuideOpen(false);
+    void setWelcomeGuideSeen(true);
+  }, []);
+
+  const parseTaskText = useCallback(
+    async (text: string, defaultProjectId?: string | null): Promise<TaskParseResult> => {
+      const trimmed = text.trim();
+      const activeProjectHints = projectsRef.current
+        .filter(p => !p.archivedAt)
+        .map(p => ({ id: p.id, name: p.name }));
+      const req: TaskParseRequest = {
+        text: trimmed,
+        now: Date.now(),
+        timezoneOffsetMinutes: -new Date().getTimezoneOffset(),
+        defaultProjectId,
+        projects: activeProjectHints,
+      };
+      if (!trimmed) return { title: '', source: 'local' };
+      if (!isOffline) {
+        try {
+          return await apiClient.parseTask(req);
+        } catch {
+          // Fall back cleanly to local parser
+        }
+      }
+      return parseTaskLocally(req);
+    },
+    [isOffline]
+  );
 
   const refreshPushRegistration = useCallback(async () => {
     const status = await registerForPushNotificationsAsync();
@@ -214,28 +449,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const bootstrapSession = useCallback(
     async (url: string, token: string | null) => {
       apiClient.configure(url, token);
+      const [cachedUser, queue, issues, guideSeen] = await Promise.all([
+        getCachedUser(),
+        loadMutationQueue(),
+        loadSyncIssues(),
+        getWelcomeGuideSeen(),
+      ]);
+      setPendingSyncCount(queue.length);
+      setSyncIssues(issues);
+
+      // Hydrate cached data immediately if we have a stored token & user
+      let hydratedFromCache = false;
+      if (token && cachedUser) {
+        const snap = await loadOfflineSnapshot(url, cachedUser.id);
+        if (snap) {
+          applySnapshot(snap);
+          setUser(cachedUser);
+          setAuthenticated(true);
+          hydratedFromCache = true;
+        }
+      }
+
       try {
         const me = await apiClient.getMe();
         setOidcConfigured(me.oidcConfigured);
         setDevAuthBypass(me.devAuthBypass);
+        setAiConfigured(Boolean(me.aiConfigured));
+        setIsOffline(false);
         if (me.authenticated && me.user) {
           setAuthenticated(true);
           setUser(me.user);
+          void setCachedUser(me.user);
+          if (!guideSeen) setWelcomeGuideOpen(true);
           apiClient.connectWs();
           await refreshAll(true);
           void refreshPushRegistration();
         } else {
           setAuthenticated(false);
           setUser(null);
+          void setCachedUser(null);
           apiClient.disconnectWs();
         }
       } catch (err) {
-        setAuthenticated(false);
-        setUser(null);
-        setError(err instanceof Error ? err.message : '无法连接到 ChopChop 服务器');
+        if (hydratedFromCache && isNetworkError(err)) {
+          setIsOffline(true);
+          apiClient.connectWs();
+        } else {
+          setAuthenticated(false);
+          setUser(null);
+          setError(err instanceof Error ? err.message : '无法连接到 ChopChop 服务器');
+        }
       }
     },
-    [refreshAll, refreshPushRegistration]
+    [applySnapshot, refreshAll, refreshPushRegistration]
   );
 
   // Initial bootstrap
@@ -260,7 +526,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // WebSocket listeners
   useEffect(() => {
-    const offStatus = apiClient.onWsStatus(setWsConnected);
+    const offStatus = apiClient.onWsStatus(connected => {
+      setWsConnected(connected);
+      if (connected) {
+        setIsOffline(false);
+        void refreshAll(true);
+      }
+    });
     const offEvent = apiClient.onWsEvent(event => {
       if (event.type === 'tasks:changed') {
         void refreshAll(true);
@@ -351,9 +623,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
       const res = await apiClient.exchangeCode(trimmed, deviceName);
       await setStoredToken(res.token);
+      await setCachedUser(res.user);
       apiClient.configure(serverUrl, res.token);
       setUser(res.user);
       setAuthenticated(true);
+      const guideSeen = await getWelcomeGuideSeen();
+      if (!guideSeen) setWelcomeGuideOpen(true);
       apiClient.connectWs();
       await refreshAll(true);
       void refreshPushRegistration();
@@ -408,13 +683,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     await unregisterPushDeviceAsync();
     await apiClient.logout();
-    await setStoredToken(null);
+    await Promise.all([setStoredToken(null), setCachedUser(null), clearOfflineCache()]);
     setAuthenticated(false);
     setUser(null);
     setTasks([]);
     setDoneTasks([]);
     setReminders([]);
     setActiveReminderCount(0);
+    setPendingSyncCount(0);
+    setSyncIssues([]);
+    setIsOffline(false);
     setPushStatus(null);
     void updateAppBadgeCount(0);
   }, []);
@@ -436,21 +714,108 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTotalDone(res.totalDone);
   }, []);
 
-  // ---- Task CRUD with optimistic updates ----
+  // ---- Task CRUD with optimistic updates & offline write queue ----
 
   const createTask = useCallback(async (input: TaskCreateInput) => {
-    const created = await apiClient.createTask(input);
-    setTasks(prev => [created, ...prev]);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    return created;
-  }, []);
+    try {
+      const created = await apiClient.createTask(input);
+      setTasks(prev => [created, ...prev]);
+      return created;
+    } catch (err) {
+      if (isNetworkError(err)) {
+        const now = Date.now();
+        const tempId = `local_${now}_${Math.random().toString(36).slice(2, 7)}`;
+        const optimistic: TaskRecord = {
+          id: tempId,
+          title: input.title,
+          note: input.note ?? '',
+          status: 'open',
+          priority: input.priority ?? 'medium',
+          projectId: input.projectId ?? null,
+          startAt: input.startAt ?? null,
+          dueAt: input.dueAt ?? null,
+          remindAt: input.remindAt ?? null,
+          remindFiredAt: null,
+          reminders: (input.reminderTimes ?? []).map(at => ({ at, firedAt: null })),
+          recurrence: input.recurrence ?? 'none',
+          recurrenceAnchorAt: input.dueAt ?? null,
+          repeatRule: input.repeatRule ?? null,
+          checklist: (input.checklist ?? []).map((item, idx) => ({
+            id: item.id ?? `${tempId}_item_${idx}`,
+            title: item.title,
+            done: Boolean(item.done),
+          })),
+          customFields: Object.fromEntries(
+            Object.entries(input.customFields ?? {}).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string'
+            )
+          ),
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+        };
+        setTasks(prev => [optimistic, ...prev]);
+        await queueOfflineMutation({
+          id: createMutationId(),
+          createdAt: now,
+          type: 'createTask',
+          tempId,
+          input,
+        });
+        return optimistic;
+      }
+      throw err;
+    }
+  }, [queueOfflineMutation]);
 
   const updateTask = useCallback(async (id: string, input: TaskUpdateInput) => {
-    const updated = await apiClient.updateTask(id, input);
-    setTasks(prev => prev.map(t => (t.id === id ? updated : t)));
-    setDoneTasks(prev => prev.map(t => (t.id === id ? updated : t)));
-    return updated;
-  }, []);
+    try {
+      const updated = await apiClient.updateTask(id, input);
+      setTasks(prev => prev.map(t => (t.id === id ? updated : t)));
+      setDoneTasks(prev => prev.map(t => (t.id === id ? updated : t)));
+      return updated;
+    } catch (err) {
+      if (isNetworkError(err)) {
+        const now = Date.now();
+        const existing = tasksRef.current.find(t => t.id === id) ?? doneTasksRef.current.find(t => t.id === id);
+        if (existing) {
+          const nextCustomFields: Record<string, string> = { ...(existing.customFields ?? {}) };
+          if (input.customFields) {
+            for (const [k, v] of Object.entries(input.customFields)) {
+              if (v === null) delete nextCustomFields[k];
+              else nextCustomFields[k] = v;
+            }
+          }
+          const optimistic: TaskRecord = {
+            ...existing,
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.note !== undefined ? { note: input.note ?? '' } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+            ...(input.startAt !== undefined ? { startAt: input.startAt } : {}),
+            ...(input.dueAt !== undefined ? { dueAt: input.dueAt } : {}),
+            ...(input.remindAt !== undefined ? { remindAt: input.remindAt } : {}),
+            ...(input.recurrence !== undefined ? { recurrence: input.recurrence } : {}),
+            ...(input.repeatRule !== undefined ? { repeatRule: input.repeatRule } : {}),
+            customFields: nextCustomFields,
+            updatedAt: now,
+          };
+          setTasks(prev => prev.map(t => (t.id === id ? optimistic : t)));
+          setDoneTasks(prev => prev.map(t => (t.id === id ? optimistic : t)));
+          await queueOfflineMutation({
+            id: createMutationId(),
+            createdAt: now,
+            type: 'updateTask',
+            taskId: id,
+            input,
+          });
+          return optimistic;
+        }
+      }
+      throw err;
+    }
+  }, [queueOfflineMutation]);
 
   const completeTask = useCallback(async (id: string) => {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -468,23 +833,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setTasks(curr => [res.next!, ...curr.filter(t => t.id !== res.next!.id)]);
       }
     } catch (err) {
+      if (isNetworkError(err)) {
+        await queueOfflineMutation({
+          id: createMutationId(),
+          createdAt: Date.now(),
+          type: 'completeTask',
+          taskId: id,
+        });
+        return;
+      }
       setTasks(prevOpen);
       setError(err instanceof Error ? err.message : '完成任务失败');
       void refreshAll(true);
     }
-  }, [refreshAll]);
+  }, [queueOfflineMutation, refreshAll]);
 
   const reopenTask = useCallback(async (id: string) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const prevDone = doneTasksRef.current;
+    const target = prevDone.find(t => t.id === id);
+    if (target) {
+      setDoneTasks(curr => curr.filter(t => t.id !== id));
+      setTasks(curr => [{ ...target, status: 'open', completedAt: null }, ...curr]);
+      setTotalDone(c => Math.max(0, c - 1));
+    }
     try {
       const reopened = await apiClient.reopenTask(id);
       setDoneTasks(curr => curr.filter(t => t.id !== id));
       setTasks(curr => [reopened, ...curr.filter(t => t.id !== id)]);
-      setTotalDone(c => Math.max(0, c - 1));
     } catch (err) {
+      if (isNetworkError(err)) {
+        await queueOfflineMutation({
+          id: createMutationId(),
+          createdAt: Date.now(),
+          type: 'reopenTask',
+          taskId: id,
+        });
+        return;
+      }
+      setDoneTasks(prevDone);
       setError(err instanceof Error ? err.message : '重开任务失败');
+      void refreshAll(true);
     }
-  }, []);
+  }, [queueOfflineMutation, refreshAll]);
 
   const deleteTask = useCallback(async (id: string) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -493,10 +884,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await apiClient.deleteTask(id);
     } catch (err) {
+      if (isNetworkError(err)) {
+        await queueOfflineMutation({
+          id: createMutationId(),
+          createdAt: Date.now(),
+          type: 'deleteTask',
+          taskId: id,
+        });
+        return;
+      }
       setError(err instanceof Error ? err.message : '删除任务失败');
       void refreshAll(true);
     }
-  }, [refreshAll]);
+  }, [queueOfflineMutation, refreshAll]);
 
   const toggleChecklistItem = useCallback(async (taskId: string, itemId: string, done: boolean) => {
     void Haptics.selectionAsync();
@@ -514,10 +914,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const updated = await apiClient.setChecklistItemDone(taskId, itemId, done);
       setTasks(curr => curr.map(t => (t.id === taskId ? updated : t)));
     } catch (err) {
+      if (isNetworkError(err)) {
+        await queueOfflineMutation({
+          id: createMutationId(),
+          createdAt: Date.now(),
+          type: 'toggleChecklist',
+          taskId,
+          itemId,
+          done,
+        });
+        return;
+      }
       setError(err instanceof Error ? err.message : '更新子项失败');
       void refreshAll(true);
     }
-  }, [refreshAll]);
+  }, [queueOfflineMutation, refreshAll]);
 
   const completeOverdueSeries = useCallback(
     async (seriesId: string, ids: string[]) => {
@@ -540,17 +951,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const actOnReminder = useCallback(
     async (id: string, input: PersistentReminderActionInput) => {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      await apiClient.actOnReminder(id, input);
-      await refreshAll(true);
+      try {
+        await apiClient.actOnReminder(id, input);
+        await refreshAll(true);
+      } catch (err) {
+        if (isNetworkError(err)) {
+          if (input.action === 'ack' || input.action === 'done') {
+            setReminders(curr => curr.filter(r => r.id !== id));
+            setActiveReminderCount(c => Math.max(0, c - 1));
+          }
+          await queueOfflineMutation({
+            id: createMutationId(),
+            createdAt: Date.now(),
+            type: 'actOnReminder',
+            reminderId: id,
+            input,
+          });
+          return;
+        }
+        throw err;
+      }
     },
-    [refreshAll]
+    [queueOfflineMutation, refreshAll]
   );
 
   const ackAllReminders = useCallback(async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await apiClient.ackAllReminders();
-    await refreshAll(true);
-  }, [refreshAll]);
+    try {
+      await apiClient.ackAllReminders();
+      await refreshAll(true);
+    } catch (err) {
+      if (isNetworkError(err)) {
+        setReminders([]);
+        setActiveReminderCount(0);
+        await queueOfflineMutation({
+          id: createMutationId(),
+          createdAt: Date.now(),
+          type: 'ackAllReminders',
+        });
+        return;
+      }
+      throw err;
+    }
+  }, [queueOfflineMutation, refreshAll]);
+
+  const loadReminderHistory = useCallback(async (limit = 60) => {
+    const res = await apiClient.listReminderHistory(limit);
+    return res.reminders;
+  }, []);
 
   // ---- Projects / Groups / Views / Fields / Settings ----
 
@@ -569,6 +1017,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isFavorite?: boolean;
         excludeFromUnplanned?: boolean;
         archived?: boolean;
+        icon?: string | null;
+        color?: string | null;
       }
     ) => {
       const updated = await apiClient.updateProject(id, patch);
@@ -589,10 +1039,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return g;
   }, []);
 
-  const renameGroup = useCallback(async (id: string, name: string) => {
-    const g = await apiClient.renameGroup(id, name);
-    setGroups(curr => curr.map(item => (item.id === id ? g : item)));
-  }, []);
+  const updateGroup = useCallback(
+    async (id: string, patch: { name?: string; icon?: string | null; color?: string | null }) => {
+      const g = await apiClient.updateGroup(id, patch);
+      setGroups(curr => curr.map(item => (item.id === id ? g : item)));
+    },
+    []
+  );
+
+  const renameGroup = useCallback(
+    async (id: string, name: string) => {
+      await updateGroup(id, { name });
+    },
+    [updateGroup]
+  );
 
   const deleteGroup = useCallback(async (id: string) => {
     await apiClient.deleteGroup(id);
@@ -646,7 +1106,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       serverUrl,
       oidcConfigured,
       devAuthBypass,
+      aiConfigured,
       wsConnected,
+      isOffline,
+      pendingSyncCount,
+      syncIssues,
+      syncIssuesOpen,
+      setSyncIssuesOpen,
+      welcomeGuideOpen,
+      setWelcomeGuideOpen,
+      dismissWelcomeGuide,
       pushStatus,
       tasks,
       doneTasks,
@@ -675,6 +1144,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       logout,
       refreshPushRegistration,
       refreshAll,
+      flushOfflineQueue,
+      retrySyncIssue,
+      dismissSyncIssue,
+      clearAllSyncIssues,
+      parseTaskText,
       loadMoreDone,
       createTask,
       updateTask,
@@ -686,10 +1160,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteOverdueSeries,
       actOnReminder,
       ackAllReminders,
+      loadReminderHistory,
       createProject,
       updateProject,
       deleteProject,
       createGroup,
+      updateGroup,
       renameGroup,
       deleteGroup,
       createView,
@@ -707,7 +1183,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       serverUrl,
       oidcConfigured,
       devAuthBypass,
+      aiConfigured,
       wsConnected,
+      isOffline,
+      pendingSyncCount,
+      syncIssues,
+      syncIssuesOpen,
+      welcomeGuideOpen,
+      dismissWelcomeGuide,
       pushStatus,
       tasks,
       doneTasks,
@@ -732,6 +1215,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       logout,
       refreshPushRegistration,
       refreshAll,
+      flushOfflineQueue,
+      retrySyncIssue,
+      dismissSyncIssue,
+      clearAllSyncIssues,
+      parseTaskText,
       loadMoreDone,
       createTask,
       updateTask,
@@ -743,10 +1231,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteOverdueSeries,
       actOnReminder,
       ackAllReminders,
+      loadReminderHistory,
       createProject,
       updateProject,
       deleteProject,
       createGroup,
+      updateGroup,
       renameGroup,
       deleteGroup,
       createView,

@@ -6,7 +6,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -17,10 +16,11 @@ import TaskRow from '../components/TaskRow';
 import QuickAddModal from '../components/QuickAddModal';
 import TaskEditorModal, { type TaskEditorSeed } from '../components/TaskEditorModal';
 import OverdueSeriesBanner from '../components/OverdueSeriesBanner';
+import SearchModal from '../components/SearchModal';
+import IconBadge from '../components/IconBadge';
 import {
   getOverdueRecurringGroups,
   groupTasks,
-  matchesKeyword,
   matchesSelection,
   selectionTitle,
   sortTasks,
@@ -47,6 +47,10 @@ export default function TasksScreen() {
     fields,
     activeReminderCount,
     wsConnected,
+    isOffline,
+    pendingSyncCount,
+    syncIssues,
+    setSyncIssuesOpen,
     refreshing,
     selection,
     setSelection,
@@ -64,7 +68,6 @@ export default function TasksScreen() {
     deleteOverdueSeries,
   } = useApp();
 
-  const [keyword, setKeyword] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -81,11 +84,9 @@ export default function TasksScreen() {
         : uiPrefs.showDoneInLists
           ? [...tasks, ...doneTasks]
           : tasks;
-    const matched = source.filter(
-      t => matchesSelection(t, selection, projects, views) && matchesKeyword(t, keyword)
-    );
+    const matched = source.filter(t => matchesSelection(t, selection, projects, views));
     return sortTasks(matched, uiPrefs.sortMode);
-  }, [tasks, doneTasks, selection, projects, views, keyword, uiPrefs.sortMode, uiPrefs.showDoneInLists]);
+  }, [tasks, doneTasks, selection, projects, views, uiPrefs.sortMode, uiPrefs.showDoneInLists]);
 
   const overdueSeries = useMemo(
     () => (selection === 'done' ? [] : getOverdueRecurringGroups(filteredTasks)),
@@ -130,8 +131,8 @@ export default function TasksScreen() {
         <View style={styles.headerActions}>
           <Pressable
             style={styles.iconBtn}
-            onPress={() => setSearchOpen(v => !v)}
-            accessibilityLabel="搜索任务"
+            onPress={() => setSearchOpen(true)}
+            accessibilityLabel="全局搜索"
           >
             <Ionicons name="search-outline" size={21} color={colors.textPrimary} />
           </Pressable>
@@ -229,24 +230,45 @@ export default function TasksScreen() {
         })}
       </ScrollView>
 
-      {/* Search bar */}
-      {searchOpen ? (
-        <View style={[styles.searchBar, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Ionicons name="search" size={16} color={colors.textMuted} />
-          <TextInput
-            style={[styles.searchInput, { color: colors.textPrimary }]}
-            placeholder="搜索标题、备注、子任务…"
-            placeholderTextColor={colors.textMuted}
-            value={keyword}
-            onChangeText={setKeyword}
-            autoFocus
+      {/* Offline / Pending Sync / Sync Issues Banner */}
+      {isOffline || pendingSyncCount > 0 || syncIssues.length > 0 ? (
+        <Pressable
+          style={[
+            styles.syncBanner,
+            {
+              backgroundColor: syncIssues.length > 0 ? colors.dangerSoft : colors.warningSoft,
+              borderColor: syncIssues.length > 0 ? colors.danger : colors.warning,
+            },
+          ]}
+          onPress={() => {
+            if (syncIssues.length > 0) setSyncIssuesOpen(true);
+            else void refreshAll(false);
+          }}
+        >
+          <Ionicons
+            name={syncIssues.length > 0 ? 'alert-circle-outline' : isOffline ? 'cloud-offline-outline' : 'cloud-upload-outline'}
+            size={15}
+            color={syncIssues.length > 0 ? colors.danger : colors.warning}
           />
-          {keyword.length > 0 ? (
-            <Pressable onPress={() => setKeyword('')}>
-              <Ionicons name="close-circle" size={18} color={colors.textMuted} />
-            </Pressable>
-          ) : null}
-        </View>
+          <Text
+            style={[
+              styles.syncBannerText,
+              { color: syncIssues.length > 0 ? colors.danger : colors.warning },
+            ]}
+            numberOfLines={1}
+          >
+            {syncIssues.length > 0
+              ? `有 ${syncIssues.length} 条同步异常，点击查看处理`
+              : isOffline
+                ? `离线模式${pendingSyncCount > 0 ? ` · ${pendingSyncCount} 条待同步` : ''}（点击重试）`
+                : `有 ${pendingSyncCount} 条本地更改等待同步，点击立即同步`}
+          </Text>
+          <Ionicons
+            name="chevron-forward"
+            size={14}
+            color={syncIssues.length > 0 ? colors.danger : colors.warning}
+          />
+        </Pressable>
       ) : null}
 
       {/* Main Content: List or Kanban Board */}
@@ -272,7 +294,7 @@ export default function TasksScreen() {
             <View style={styles.emptyBox}>
               <Ionicons name="checkmark-circle-outline" size={44} color={colors.textMuted} />
               <Text style={[styles.emptyTitle, { color: colors.textSecondary }]}>
-                {keyword.trim() ? '没有匹配的任务' : '当前视图暂无待办'}
+                当前视图暂无待办
               </Text>
               <Text style={[styles.emptySub, { color: colors.textMuted }]}>
                 点击右下角 + 快速记录一条新任务
@@ -451,10 +473,12 @@ export default function TasksScreen() {
                             setPickerOpen(false);
                           }}
                         >
-                          <Ionicons
-                            name={p.isFavorite ? 'star' : 'folder-outline'}
+                          <IconBadge
+                            icon={p.icon}
+                            color={p.color}
+                            fallbackIcon={p.isFavorite ? 'star' : 'folder-outline'}
+                            fallbackColor={p.isFavorite ? colors.warning : colors.textSecondary}
                             size={17}
-                            color={p.isFavorite ? colors.warning : colors.textSecondary}
                           />
                           <Text style={[styles.sheetRowText, { color: colors.textPrimary }]}>{p.name}</Text>
                           <Text style={[styles.sectionCount, { color: colors.textMuted }]}>{countForSelection(key)}</Text>
@@ -570,6 +594,13 @@ export default function TasksScreen() {
         </Pressable>
       </Modal>
 
+      <SearchModal
+        visible={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onSelectSelection={sel => setSelection(sel)}
+        onSelectTask={task => setEditingTask(task)}
+      />
+
       <QuickAddModal
         visible={quickAddOpen}
         defaultProjectId={activeProjectId}
@@ -677,20 +708,21 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  searchBar: {
+  syncBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     marginHorizontal: 14,
     marginBottom: 8,
     paddingHorizontal: 12,
-    height: 40,
+    paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
   },
-  searchInput: {
+  syncBannerText: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 12,
+    fontWeight: '600',
   },
   listContent: {
     paddingHorizontal: 14,

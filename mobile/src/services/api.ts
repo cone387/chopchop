@@ -9,6 +9,8 @@ import type {
   TaskGroup,
   TaskListOptions,
   TaskListResult,
+  TaskParseRequest,
+  TaskParseResult,
   TaskProject,
   TaskRecord,
   TaskSelectField,
@@ -21,6 +23,28 @@ import type {
   TaskViewInput,
   UserCloudSettings,
 } from '@chopchop/shared';
+
+export interface ApiError extends Error {
+  status?: number;
+  isNetwork?: boolean;
+}
+
+export function isNetworkError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as ApiError;
+  if (e.isNetwork) return true;
+  if (typeof e.status === 'number') return false;
+  const msg = String(e.message || '').toLowerCase();
+  return (
+    e.name === 'AbortError' ||
+    e.name === 'TypeError' ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted')
+  );
+}
 
 type WsEventListener = (event: ServerWsEvent) => void;
 type WsStatusListener = (connected: boolean) => void;
@@ -54,29 +78,47 @@ export class ChopChopMobileClient {
     return this.connected;
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+  private async request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
     const headers: Record<string, string> = {
       ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
     };
-    const res = await fetch(`${this.serverUrl}${path}`, {
-      ...init,
-      headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
-    });
-    if (!res.ok) {
-      let msg = `请求失败 (${res.status})`;
-      try {
-        const data = (await res.json()) as { error?: string };
-        if (data?.error) msg = data.error;
-      } catch {
-        // ignore parse failure
+    const timeoutMs = init?.timeoutMs ?? 15_000;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(`${this.serverUrl}${path}`, {
+        ...init,
+        headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
+        ...(controller && !init?.signal ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok) {
+        let msg = `请求失败 (${res.status})`;
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data?.error) msg = data.error;
+        } catch {
+          // ignore parse failure
+        }
+        const err = new Error(msg) as ApiError;
+        err.status = res.status;
+        throw err;
       }
-      const err = new Error(msg) as Error & { status?: number };
-      err.status = res.status;
-      throw err;
+      if (res.status === 204) return undefined as T;
+      return res.json() as Promise<T>;
+    } catch (err) {
+      if ((err as ApiError)?.status !== undefined) throw err;
+      const netErr = (
+        err instanceof Error ? err : new Error('网络连接失败，请检查网络或服务器地址')
+      ) as ApiError;
+      if (netErr.name === 'AbortError') {
+        netErr.message = '请求超时，请检查网络连接';
+      }
+      netErr.isNetwork = true;
+      throw netErr;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    if (res.status === 204) return undefined as T;
-    return res.json() as Promise<T>;
   }
 
   // ---- Auth ----
@@ -90,6 +132,7 @@ export class ChopChopMobileClient {
     user: AuthUser | null;
     oidcConfigured: boolean;
     devAuthBypass: boolean;
+    aiConfigured?: boolean;
   }> {
     return this.request('/auth/me');
   }
@@ -130,6 +173,12 @@ export class ChopChopMobileClient {
     this.statusListeners.forEach(fn => fn(connected));
   }
 
+  private wsConnectSeq = 0;
+
+  async issueWsTicket(): Promise<{ ticket: string; expiresInMs: number }> {
+    return this.request('/api/ws-ticket', { method: 'POST', timeoutMs: 8_000 });
+  }
+
   connectWs() {
     this.intentionalClose = false;
     if (this.reconnectTimer) {
@@ -139,10 +188,46 @@ export class ChopChopMobileClient {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
+    const seq = ++this.wsConnectSeq;
+    void this.openWsWithTicket(seq);
+  }
+
+  private scheduleReconnect() {
+    if (this.intentionalClose) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    const delay = Math.min(30_000, 1500 * Math.pow(1.6, this.reconnectAttempt));
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => this.connectWs(), delay);
+  }
+
+  private async openWsWithTicket(seq: number) {
     const wsBase = this.serverUrl.replace(/^http/i, 'ws');
-    const url = this.token
-      ? `${wsBase}/ws?token=${encodeURIComponent(this.token)}`
-      : `${wsBase}/ws`;
+    let url = `${wsBase}/ws`;
+
+    if (this.token) {
+      try {
+        const { ticket } = await this.issueWsTicket();
+        if (this.intentionalClose || seq !== this.wsConnectSeq) return;
+        url = `${wsBase}/ws?ticket=${encodeURIComponent(ticket)}`;
+      } catch (err) {
+        if (this.intentionalClose || seq !== this.wsConnectSeq) return;
+        const status = (err as ApiError)?.status;
+        if (status === 401) {
+          this.emitStatus(false);
+          return;
+        }
+        if (status === 404 || status === 405) {
+          // Fallback for older servers without /api/ws-ticket
+          url = `${wsBase}/ws?token=${encodeURIComponent(this.token)}`;
+        } else {
+          this.emitStatus(false);
+          this.scheduleReconnect();
+          return;
+        }
+      }
+    }
+
+    if (this.intentionalClose || seq !== this.wsConnectSeq) return;
 
     try {
       const ws = new WebSocket(url);
@@ -166,17 +251,17 @@ export class ChopChopMobileClient {
         if (this.ws === ws) this.ws = null;
         this.emitStatus(false);
         if (this.intentionalClose || event.code === 4401) return;
-        const delay = Math.min(30_000, 1500 * Math.pow(1.6, this.reconnectAttempt));
-        this.reconnectAttempt += 1;
-        this.reconnectTimer = setTimeout(() => this.connectWs(), delay);
+        this.scheduleReconnect();
       };
     } catch {
       this.emitStatus(false);
+      this.scheduleReconnect();
     }
   }
 
   disconnectWs() {
     this.intentionalClose = true;
+    this.wsConnectSeq += 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -198,6 +283,14 @@ export class ChopChopMobileClient {
     return this.request('/api/tasks/list', {
       method: 'POST',
       body: JSON.stringify(options),
+    });
+  }
+
+  async parseTask(input: TaskParseRequest): Promise<TaskParseResult> {
+    return this.request('/api/tasks/parse', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      timeoutMs: 12_000,
     });
   }
 
@@ -284,6 +377,8 @@ export class ChopChopMobileClient {
       isFavorite?: boolean;
       excludeFromUnplanned?: boolean;
       archived?: boolean;
+      icon?: string | null;
+      color?: string | null;
     }
   ): Promise<TaskProject> {
     return this.request(`/api/projects/${encodeURIComponent(id)}`, {
@@ -309,11 +404,18 @@ export class ChopChopMobileClient {
     });
   }
 
-  async renameGroup(id: string, name: string): Promise<TaskGroup> {
+  async updateGroup(
+    id: string,
+    patch: { name?: string; icon?: string | null; color?: string | null }
+  ): Promise<TaskGroup> {
     return this.request(`/api/groups/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(patch),
     });
+  }
+
+  async renameGroup(id: string, name: string): Promise<TaskGroup> {
+    return this.updateGroup(id, { name });
   }
 
   async deleteGroup(id: string): Promise<{ ok: boolean }> {
@@ -399,6 +501,10 @@ export class ChopChopMobileClient {
 
   async listReminders(): Promise<{ reminders: PersistentReminder[]; activeCount: number }> {
     return this.request('/api/reminders');
+  }
+
+  async listReminderHistory(limit = 60): Promise<{ reminders: PersistentReminder[] }> {
+    return this.request(`/api/reminders/history?limit=${Math.max(1, Math.min(200, limit))}`);
   }
 
   async actOnReminder(id: string, input: PersistentReminderActionInput): Promise<PersistentReminder> {

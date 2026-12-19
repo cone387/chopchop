@@ -16,6 +16,7 @@ import {
   DUE_RANGE_LABELS,
   PRIORITY_LABELS,
   type TaskDueRange,
+  type TaskGroup,
   type TaskPriority,
   type TaskProject,
   type TaskSelectField,
@@ -25,6 +26,8 @@ import {
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { apiClient } from '../services/api';
+import IconBadge from '../components/IconBadge';
+import AppearancePicker from '../components/AppearancePicker';
 
 interface ProjectsScreenProps {
   onNavigateToTasks: () => void;
@@ -47,7 +50,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
     updateProject,
     deleteProject,
     createGroup,
-    renameGroup,
+    updateGroup,
     deleteGroup,
     createView,
     updateView,
@@ -70,6 +73,14 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
   const [editingProject, setEditingProject] = useState<TaskProject | null>(null);
   const [projName, setProjName] = useState('');
   const [projGroupId, setProjGroupId] = useState<string | null>(null);
+  const [projIcon, setProjIcon] = useState<string | null>(null);
+  const [projColor, setProjColor] = useState<string | null>(null);
+
+  // Group edit modal
+  const [editingGroup, setEditingGroup] = useState<TaskGroup | null>(null);
+  const [groupName, setGroupName] = useState('');
+  const [groupIcon, setGroupIcon] = useState<string | null>(null);
+  const [groupColor, setGroupColor] = useState<string | null>(null);
 
   // Custom View modal
   const [viewModalOpen, setViewModalOpen] = useState(false);
@@ -104,6 +115,15 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
     setEditingProject(proj);
     setProjName(proj.name);
     setProjGroupId(proj.groupId ?? null);
+    setProjIcon(proj.icon ?? null);
+    setProjColor(proj.color ?? null);
+  };
+
+  const openGroupEditor = (group: TaskGroup) => {
+    setEditingGroup(group);
+    setGroupName(group.name);
+    setGroupIcon(group.icon ?? null);
+    setGroupColor(group.color ?? null);
   };
 
   const openViewEditor = (view: TaskView | null) => {
@@ -191,7 +211,16 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
           return (
             <View key={group.id} style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
               <View style={styles.cardHeader}>
-                <Text style={[styles.cardTitle, { color: colors.textSecondary }]}>{group.name}</Text>
+                <View style={styles.groupTitleRow}>
+                  <IconBadge
+                    icon={group.icon}
+                    color={group.color}
+                    fallbackIcon="folder-open-outline"
+                    fallbackColor={colors.textSecondary}
+                    size={16}
+                  />
+                  <Text style={[styles.cardTitle, { color: colors.textSecondary }]}>{group.name}</Text>
+                </View>
                 <View style={styles.rowActions}>
                   <Pressable
                     hitSlop={8}
@@ -203,34 +232,25 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                   >
                     <Ionicons name="add-circle-outline" size={19} color={colors.accent} />
                   </Pressable>
+                  <Pressable hitSlop={8} onPress={() => openGroupEditor(group)}>
+                    <Ionicons name="pencil-outline" size={17} color={colors.textMuted} />
+                  </Pressable>
                   {!group.isDefault ? (
-                    <>
-                      <Pressable
-                        hitSlop={8}
-                        onPress={() =>
-                          openPrompt('重命名分组', '新分组名称', group.name, async name => {
-                            await renameGroup(group.id, name);
-                          })
-                        }
-                      >
-                        <Ionicons name="pencil-outline" size={17} color={colors.textMuted} />
-                      </Pressable>
-                      <Pressable
-                        hitSlop={8}
-                        onPress={() =>
-                          Alert.alert('删除分组', `确定删除分组「${group.name}」吗？`, [
-                            { text: '取消', style: 'cancel' },
-                            {
-                              text: '删除',
-                              style: 'destructive',
-                              onPress: () => void deleteGroup(group.id),
-                            },
-                          ])
-                        }
-                      >
-                        <Ionicons name="trash-outline" size={17} color={colors.danger} />
-                      </Pressable>
-                    </>
+                    <Pressable
+                      hitSlop={8}
+                      onPress={() =>
+                        Alert.alert('删除分组', `确定删除分组「${group.name}」吗？`, [
+                          { text: '取消', style: 'cancel' },
+                          {
+                            text: '删除',
+                            style: 'destructive',
+                            onPress: () => void deleteGroup(group.id),
+                          },
+                        ])
+                      }
+                    >
+                      <Ionicons name="trash-outline" size={17} color={colors.danger} />
+                    </Pressable>
                   ) : null}
                 </View>
               </View>
@@ -244,10 +264,12 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                     style={[styles.itemRow, { borderTopColor: colors.divider }]}
                     onPress={() => openSelection(`project:${proj.id}`)}
                   >
-                    <Ionicons
-                      name={proj.isFavorite ? 'star' : 'folder-outline'}
+                    <IconBadge
+                      icon={proj.icon}
+                      color={proj.color}
+                      fallbackIcon={proj.isFavorite ? 'star' : 'folder-outline'}
+                      fallbackColor={proj.isFavorite ? colors.warning : colors.accent}
                       size={18}
-                      color={proj.isFavorite ? colors.warning : colors.accent}
                     />
                     <View style={styles.flex}>
                       <Text style={[styles.itemTitle, { color: colors.textPrimary }]}>{proj.name}</Text>
@@ -429,120 +451,177 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
       <Modal visible={Boolean(editingProject)} transparent animationType="slide" onRequestClose={() => setEditingProject(null)}>
         <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setEditingProject(null)}>
           <Pressable style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
-            <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>管理项目</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
-              value={projName}
-              onChangeText={setProjName}
-              placeholder="项目名称"
-              placeholderTextColor={colors.textMuted}
-            />
-            <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>所属分组</Text>
-            <View style={styles.chipWrap}>
-              {groups.map(g => {
-                const active = projGroupId === g.id;
-                return (
-                  <Pressable
-                    key={g.id}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
-                        borderColor: active ? colors.accent : 'transparent',
-                      },
-                    ]}
-                    onPress={() => setProjGroupId(g.id)}
-                  >
-                    <Text style={{ color: active ? colors.accent : colors.textPrimary, fontSize: 13 }}>{g.name}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {editingProject ? (
-              <View style={styles.toggleList}>
-                <Pressable
-                  style={styles.toggleRow}
-                  onPress={async () => {
-                    await updateProject(editingProject.id, { isFavorite: !editingProject.isFavorite });
-                    setEditingProject({ ...editingProject, isFavorite: !editingProject.isFavorite });
-                  }}
-                >
-                  <Ionicons
-                    name={editingProject.isFavorite ? 'star' : 'star-outline'}
-                    size={18}
-                    color={colors.warning}
-                  />
-                  <Text style={{ color: colors.textPrimary, flex: 1 }}>
-                    {editingProject.isFavorite ? '取消收藏' : '设为收藏项目'}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  style={styles.toggleRow}
-                  onPress={async () => {
-                    await updateProject(editingProject.id, {
-                      excludeFromUnplanned: !editingProject.excludeFromUnplanned,
-                    });
-                    setEditingProject({
-                      ...editingProject,
-                      excludeFromUnplanned: !editingProject.excludeFromUnplanned,
-                    });
-                  }}
-                >
-                  <Ionicons
-                    name={editingProject.excludeFromUnplanned ? 'checkbox' : 'square-outline'}
-                    size={18}
-                    color={colors.accent}
-                  />
-                  <Text style={{ color: colors.textPrimary, flex: 1 }}>从「未规划」中排除（心愿单模式）</Text>
-                </Pressable>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScrollContent}>
+              <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>管理项目</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
+                value={projName}
+                onChangeText={setProjName}
+                placeholder="项目名称"
+                placeholderTextColor={colors.textMuted}
+              />
+
+              <AppearancePicker
+                icon={projIcon}
+                color={projColor}
+                onChangeIcon={setProjIcon}
+                onChangeColor={setProjColor}
+              />
+
+              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>所属分组</Text>
+              <View style={styles.chipWrap}>
+                {groups.map(g => {
+                  const active = projGroupId === g.id;
+                  return (
+                    <Pressable
+                      key={g.id}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
+                          borderColor: active ? colors.accent : 'transparent',
+                        },
+                      ]}
+                      onPress={() => setProjGroupId(g.id)}
+                    >
+                      <Text style={{ color: active ? colors.accent : colors.textPrimary, fontSize: 13 }}>{g.name}</Text>
+                    </Pressable>
+                  );
+                })}
               </View>
-            ) : null}
-            <View style={styles.dialogActions}>
-              {editingProject && !editingProject.isDefault ? (
-                <>
+              {editingProject ? (
+                <View style={styles.toggleList}>
                   <Pressable
-                    style={[styles.dialogBtn, { backgroundColor: colors.bgSecondary }]}
+                    style={styles.toggleRow}
                     onPress={async () => {
-                      await updateProject(editingProject.id, { archived: true });
-                      setEditingProject(null);
+                      await updateProject(editingProject.id, { isFavorite: !editingProject.isFavorite });
+                      setEditingProject({ ...editingProject, isFavorite: !editingProject.isFavorite });
                     }}
                   >
-                    <Text style={{ color: colors.textSecondary }}>归档</Text>
+                    <Ionicons
+                      name={editingProject.isFavorite ? 'star' : 'star-outline'}
+                      size={18}
+                      color={colors.warning}
+                    />
+                    <Text style={{ color: colors.textPrimary, flex: 1 }}>
+                      {editingProject.isFavorite ? '取消收藏' : '设为收藏项目'}
+                    </Text>
                   </Pressable>
                   <Pressable
-                    style={[styles.dialogBtn, { backgroundColor: colors.dangerSoft }]}
-                    onPress={() =>
-                      Alert.alert('删除项目', `确定删除「${editingProject.name}」吗？`, [
-                        { text: '取消', style: 'cancel' },
-                        {
-                          text: '删除',
-                          style: 'destructive',
-                          onPress: async () => {
-                            await deleteProject(editingProject.id);
-                            setEditingProject(null);
-                          },
-                        },
-                      ])
-                    }
+                    style={styles.toggleRow}
+                    onPress={async () => {
+                      await updateProject(editingProject.id, {
+                        excludeFromUnplanned: !editingProject.excludeFromUnplanned,
+                      });
+                      setEditingProject({
+                        ...editingProject,
+                        excludeFromUnplanned: !editingProject.excludeFromUnplanned,
+                      });
+                    }}
                   >
-                    <Text style={{ color: colors.danger, fontWeight: '600' }}>删除</Text>
+                    <Ionicons
+                      name={editingProject.excludeFromUnplanned ? 'checkbox' : 'square-outline'}
+                      size={18}
+                      color={colors.accent}
+                    />
+                    <Text style={{ color: colors.textPrimary, flex: 1 }}>从「未规划」中排除（心愿单模式）</Text>
                   </Pressable>
-                </>
+                </View>
               ) : null}
-              <Pressable
-                style={[styles.dialogBtn, { backgroundColor: colors.accent }]}
-                onPress={async () => {
-                  if (!editingProject || !projName.trim()) return;
-                  await updateProject(editingProject.id, {
-                    name: projName.trim(),
-                    groupId: projGroupId,
-                  });
-                  setEditingProject(null);
-                }}
-              >
-                <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
-              </Pressable>
-            </View>
+              <View style={styles.dialogActions}>
+                {editingProject && !editingProject.isDefault ? (
+                  <>
+                    <Pressable
+                      style={[styles.dialogBtn, { backgroundColor: colors.bgSecondary }]}
+                      onPress={async () => {
+                        await updateProject(editingProject.id, { archived: true });
+                        setEditingProject(null);
+                      }}
+                    >
+                      <Text style={{ color: colors.textSecondary }}>归档</Text>
+                    </Pressable>
+                    <Pressable
+                      style={[styles.dialogBtn, { backgroundColor: colors.dangerSoft }]}
+                      onPress={() =>
+                        Alert.alert('删除项目', `确定删除「${editingProject.name}」吗？`, [
+                          { text: '取消', style: 'cancel' },
+                          {
+                            text: '删除',
+                            style: 'destructive',
+                            onPress: async () => {
+                              await deleteProject(editingProject.id);
+                              setEditingProject(null);
+                            },
+                          },
+                        ])
+                      }
+                    >
+                      <Text style={{ color: colors.danger, fontWeight: '600' }}>删除</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+                <Pressable
+                  style={[styles.dialogBtn, { backgroundColor: colors.accent }]}
+                  onPress={async () => {
+                    if (!editingProject || !projName.trim()) return;
+                    await updateProject(editingProject.id, {
+                      name: projName.trim(),
+                      groupId: projGroupId,
+                      icon: projIcon,
+                      color: projColor,
+                    });
+                    setEditingProject(null);
+                  }}
+                >
+                  <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
+                </Pressable>
+              </View>
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Group Manage Modal */}
+      <Modal visible={Boolean(editingGroup)} transparent animationType="slide" onRequestClose={() => setEditingGroup(null)}>
+        <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setEditingGroup(null)}>
+          <Pressable style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScrollContent}>
+              <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>编辑分组</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
+                value={groupName}
+                onChangeText={setGroupName}
+                placeholder="分组名称"
+                placeholderTextColor={colors.textMuted}
+                editable={!editingGroup?.isDefault}
+              />
+              <AppearancePicker
+                icon={groupIcon}
+                color={groupColor}
+                onChangeIcon={setGroupIcon}
+                onChangeColor={setGroupColor}
+              />
+              <View style={styles.dialogActions}>
+                <Pressable style={styles.dialogBtn} onPress={() => setEditingGroup(null)}>
+                  <Text style={{ color: colors.textSecondary }}>取消</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.dialogBtn, { backgroundColor: colors.accent }]}
+                  onPress={async () => {
+                    if (!editingGroup) return;
+                    const nameTrim = groupName.trim();
+                    await updateGroup(editingGroup.id, {
+                      ...(!editingGroup.isDefault && nameTrim ? { name: nameTrim } : {}),
+                      icon: groupIcon,
+                      color: groupColor,
+                    });
+                    setEditingGroup(null);
+                  }}
+                >
+                  <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -795,6 +874,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  groupTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  sheetScrollContent: {
+    gap: 10,
   },
   cardTitle: {
     fontSize: 13,

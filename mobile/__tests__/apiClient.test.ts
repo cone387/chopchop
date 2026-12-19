@@ -53,4 +53,51 @@ describe('ChopChopMobileClient', () => {
       status: 401,
     });
   });
+
+  test('supports parseTask, reminder history, ws-ticket, and appearance updates', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ticket: 'ws_t_123', expiresInMs: 60000 }),
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    const client = new ChopChopMobileClient();
+    client.configure('https://chop.cone387.top', 'cc_secret_123');
+
+    const ticketRes = await client.issueWsTicket();
+    expect(ticketRes.ticket).toBe('ws_t_123');
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://chop.cone387.top/api/ws-ticket',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ title: '开会', source: 'llm' }),
+    });
+    const parsed = await client.parseTask({ text: '明天下午3点开会' });
+    expect(parsed).toEqual({ title: '开会', source: 'llm' });
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ reminders: [] }),
+    });
+    const history = await client.listReminderHistory(30);
+    expect(history).toEqual({ reminders: [] });
+    expect(mockFetch).toHaveBeenLastCalledWith(
+      'https://chop.cone387.top/api/reminders/history?limit=30',
+      expect.anything()
+    );
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'g1', name: '工作', icon: 'briefcase', color: 'blue' }),
+    });
+    const group = await client.updateGroup('g1', { icon: 'briefcase', color: 'blue' });
+    expect(group).toMatchObject({ icon: 'briefcase', color: 'blue' });
+  });
 });

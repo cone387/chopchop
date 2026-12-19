@@ -15,13 +15,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
+import { getDefaultServerUrl } from '../services/storage';
 
 export default function LoginScreen() {
   const { colors } = useTheme();
   const { serverUrl, updateServerUrl, loginWithOidc, loginWithCode, error, clearError } = useApp();
 
+  const defaultUrl = getDefaultServerUrl();
+  const [selfHosted, setSelfHosted] = useState(serverUrl !== defaultUrl);
   const [urlInput, setUrlInput] = useState(serverUrl);
-  const [showServerEdit, setShowServerEdit] = useState(false);
   const [showCodeInput, setShowCodeInput] = useState(false);
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -71,11 +73,27 @@ export default function LoginScreen() {
     setBusy(true);
     try {
       await updateServerUrl(urlInput);
-      setShowServerEdit(false);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '服务器地址无效');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleToggleSelfHosted = async (next: boolean) => {
+    setSelfHosted(next);
+    setLocalError(null);
+    clearError();
+    if (!next && serverUrl !== defaultUrl) {
+      setUrlInput(defaultUrl);
+      setBusy(true);
+      try {
+        await updateServerUrl(defaultUrl);
+      } catch {
+        // ignore
+      } finally {
+        setBusy(false);
+      }
     }
   };
 
@@ -126,18 +144,43 @@ export default function LoginScreen() {
               )}
             </Pressable>
 
-            <View style={styles.serverRow}>
-              <Text style={[styles.serverLabel, { color: colors.textMuted }]} numberOfLines={1}>
-                服务器：{serverUrl}
-              </Text>
-              <Pressable onPress={() => setShowServerEdit(v => !v)}>
-                <Text style={[styles.linkText, { color: colors.accent }]}>
-                  {showServerEdit ? '收起' : '修改'}
+            {/* Cloud vs Self-hosted mode toggle */}
+            <View style={[styles.modeToggle, { backgroundColor: colors.bgSecondary }]}>
+              <Pressable
+                style={[
+                  styles.modeBtn,
+                  !selfHosted && { backgroundColor: colors.bgCard },
+                ]}
+                onPress={() => void handleToggleSelfHosted(false)}
+              >
+                <Text
+                  style={[
+                    styles.modeText,
+                    { color: !selfHosted ? colors.textPrimary : colors.textSecondary },
+                  ]}
+                >
+                  官方云端
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.modeBtn,
+                  selfHosted && { backgroundColor: colors.bgCard },
+                ]}
+                onPress={() => void handleToggleSelfHosted(true)}
+              >
+                <Text
+                  style={[
+                    styles.modeText,
+                    { color: selfHosted ? colors.textPrimary : colors.textSecondary },
+                  ]}
+                >
+                  自托管服务器
                 </Text>
               </Pressable>
             </View>
 
-            {showServerEdit ? (
+            {selfHosted ? (
               <View style={styles.expandBlock}>
                 <TextInput
                   style={[
@@ -150,7 +193,7 @@ export default function LoginScreen() {
                   ]}
                   value={urlInput}
                   onChangeText={setUrlInput}
-                  placeholder="https://chop.cone387.top"
+                  placeholder="https://your-chopchop.example.com"
                   placeholderTextColor={colors.textMuted}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -162,7 +205,7 @@ export default function LoginScreen() {
                   disabled={busy}
                 >
                   <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
-                    保存并连接
+                    保存并测试连接
                   </Text>
                 </Pressable>
               </View>
@@ -270,16 +313,22 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
-  serverRow: {
+  modeToggle: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingTop: 4,
+    borderRadius: 10,
+    padding: 3,
+    gap: 4,
   },
-  serverLabel: {
+  modeBtn: {
     flex: 1,
+    height: 34,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeText: {
     fontSize: 13,
+    fontWeight: '600',
   },
   linkText: {
     fontSize: 13,

@@ -24,8 +24,14 @@ export default function SettingsScreen() {
     user,
     serverUrl,
     wsConnected,
+    isOffline,
+    pendingSyncCount,
+    syncIssues,
+    setSyncIssuesOpen,
+    setWelcomeGuideOpen,
     pushStatus,
     cloudSettings,
+    refreshAll,
     updateServerUrl,
     updateCloudSettings,
     refreshPushRegistration,
@@ -197,6 +203,45 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {/* Offline Sync & Queue Status */}
+        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>同步与离线缓存</Text>
+          <Text style={[styles.hint, { color: colors.textSecondary }]}>
+            状态：{isOffline ? '当前处于离线模式' : wsConnected ? '实时在线同步中' : '在线（等待实时通道重连）'}
+            {pendingSyncCount > 0 ? ` · ${pendingSyncCount} 条本地更改待同步` : ''}
+          </Text>
+          <View style={styles.btnRow}>
+            <Pressable
+              style={[styles.actionBtn, { backgroundColor: colors.accentSoft }]}
+              onPress={() => void refreshAll(false)}
+            >
+              <Ionicons name="sync-outline" size={16} color={colors.accent} />
+              <Text style={[styles.actionBtnText, { color: colors.accent }]}>立即同步</Text>
+            </Pressable>
+            <Pressable
+              style={[
+                styles.actionBtn,
+                { backgroundColor: syncIssues.length > 0 ? colors.dangerSoft : colors.bgSecondary },
+              ]}
+              onPress={() => setSyncIssuesOpen(true)}
+            >
+              <Ionicons
+                name="alert-circle-outline"
+                size={16}
+                color={syncIssues.length > 0 ? colors.danger : colors.textPrimary}
+              />
+              <Text
+                style={[
+                  styles.actionBtnText,
+                  { color: syncIssues.length > 0 ? colors.danger : colors.textPrimary },
+                ]}
+              >
+                同步异常（{syncIssues.length}）
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
         {/* Push Notifications Diagnostic */}
         <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>推送通知（APNs / Expo Push）</Text>
@@ -257,6 +302,13 @@ export default function SettingsScreen() {
 
         {/* Version & Logout */}
         <View style={styles.footerBlock}>
+          <Pressable
+            style={[styles.guideBtn, { backgroundColor: colors.bgCard, borderColor: colors.border }]}
+            onPress={() => setWelcomeGuideOpen(true)}
+          >
+            <Ionicons name="compass-outline" size={17} color={colors.accent} />
+            <Text style={[styles.guideText, { color: colors.textPrimary }]}>查看新手使用引导</Text>
+          </Pressable>
           <Text style={[styles.versionText, { color: colors.textMuted }]}>
             ChopChop Mobile v{version} · top.cone387.chopchop
           </Text>
@@ -397,6 +449,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     marginTop: 8,
+  },
+  guideBtn: {
+    width: '100%',
+    height: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  guideText: {
+    fontSize: 14,
+    fontWeight: '600',
   },
   versionText: {
     fontSize: 12,
