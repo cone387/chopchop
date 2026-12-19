@@ -4,6 +4,7 @@ import type { DesktopConfig, PaletteMode } from '../../preload/index.d'
 import ConfirmProvider from './components/common/ConfirmProvider'
 import TasksView from './components/Tasks/TasksView'
 import ReminderDrawer from './components/ReminderDrawer'
+import SearchModal from './components/SearchModal'
 import LoginScreen from './components/LoginScreen'
 import ChopChopLogo from './components/ChopChopLogo'
 import SettingsPage from './components/SettingsPage'
@@ -53,10 +54,10 @@ export default function App() {
   const [reminderDrawerOpen, setReminderDrawerOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [activePage, setActivePage] = useState<'tasks' | 'settings'>('tasks')
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
   const [taskOpenRequest, setTaskOpenRequest] = useState<{ id: number; taskId: string } | undefined>()
+  const [projectSelectRequest, setProjectSelectRequest] = useState<{ id: number; projectId: string } | undefined>()
   const [createTaskNonce, setCreateTaskNonce] = useState(0)
-  const searchInputRef = useRef<HTMLInputElement>(null)
 
   const loadReminders = useCallback(async () => {
     try {
@@ -168,9 +169,7 @@ export default function App() {
       const key = e.key.toLowerCase()
       if ((e.ctrlKey || e.metaKey) && !e.altKey && key === 'k') {
         e.preventDefault()
-        if (activePage !== 'tasks') setActivePage('tasks')
-        searchInputRef.current?.focus()
-        searchInputRef.current?.select()
+        setSearchOpen(v => !v)
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey && key === 'w') {
         e.preventDefault()
         void window.chopchopDesktop?.closeWindow()
@@ -237,7 +236,7 @@ export default function App() {
 
   const handleLogout = async () => {
     setActivePage('tasks')
-    setSearchQuery('')
+    setSearchOpen(false)
     await chopchopClient.logout()
     await handleUpdateConfig({ deviceToken: null })
     window.chopchopDesktop?.setActiveReminderCount(0)
@@ -303,39 +302,22 @@ export default function App() {
 
       {user ? (
         <div className="cc-titlebar-center">
-          <div className="cc-titlebar-search">
+          <button
+            type="button"
+            className="cc-titlebar-search-trigger"
+            aria-label="搜索任务或清单 (Ctrl+K)"
+            onClick={e => {
+              e.currentTarget.blur()
+              setSearchOpen(true)
+            }}
+          >
             <svg className="cc-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8" />
               <path d="m21 21-4.3-4.3" />
             </svg>
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              placeholder="搜索任务… (Ctrl+K)"
-              aria-label="搜索任务"
-              onChange={e => {
-                setSearchQuery(e.target.value)
-                if (activePage !== 'tasks') setActivePage('tasks')
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Escape' && searchQuery) {
-                  e.stopPropagation()
-                  setSearchQuery('')
-                }
-              }}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="cc-search-clear"
-                aria-label="清空搜索"
-                onClick={() => setSearchQuery('')}
-              >
-                ✕
-              </button>
-            )}
-          </div>
+            <span className="cc-search-trigger-placeholder">搜索任务、清单…</span>
+            <kbd className="cc-search-trigger-kbd">Ctrl K</kbd>
+          </button>
         </div>
       ) : (
         <div className="cc-titlebar-center" />
@@ -500,13 +482,12 @@ export default function App() {
             <TasksView
               active={activePage === 'tasks'}
               sidebarFooter={sidebarFooter}
-              externalQuery={searchQuery}
-              onExternalQueryChange={setSearchQuery}
               externalSidebarCollapsed={sidebarCollapsed}
               hideSidebarHeader={true}
               createRequest={createTaskNonce}
               taskOpenRequest={taskOpenRequest}
-              onRequestConsumed={() => setTaskOpenRequest(undefined)}
+              projectSelectRequest={projectSelectRequest}
+              onRequestConsumed={() => { setTaskOpenRequest(undefined); setProjectSelectRequest(undefined) }}
             />
           </div>
 
@@ -525,6 +506,19 @@ export default function App() {
             />
           )}
         </main>
+
+        <SearchModal
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          onSelectTask={taskId => {
+            setActivePage('tasks')
+            setTaskOpenRequest({ id: Date.now(), taskId })
+          }}
+          onSelectProject={projectId => {
+            setActivePage('tasks')
+            setProjectSelectRequest({ id: Date.now(), projectId })
+          }}
+        />
 
         <ReminderDrawer
           open={reminderDrawerOpen}

@@ -152,6 +152,17 @@ export class PostgresReminderStore {
     return res.rows.map(rowToReminder)
   }
 
+  async listHistory(userId: string, limit = 60): Promise<PersistentReminder[]> {
+    const res = await this.pool.query<RawReminderRow>(
+      `SELECT * FROM persistent_reminders
+       WHERE user_id = $1 AND status NOT IN ('pending', 'snoozed')
+       ORDER BY COALESCE(resolved_at, updated_at) DESC, created_at DESC
+       LIMIT $2`,
+      [userId, Math.max(1, Math.min(200, limit))]
+    )
+    return res.rows.map(rowToReminder)
+  }
+
   async ackAll(userId: string, now = Date.now()): Promise<number> {
     const res = await this.pool.query(
       `UPDATE persistent_reminders

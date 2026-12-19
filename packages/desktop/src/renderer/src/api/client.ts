@@ -104,6 +104,10 @@ export class ChopChopClient {
     return this.request('/api/reminders')
   }
 
+  async listReminderHistory(limit = 60): Promise<{ reminders: PersistentReminder[] }> {
+    return this.request(`/api/reminders/history?limit=${encodeURIComponent(String(limit))}`)
+  }
+
   async actOnReminder(id: string, input: PersistentReminderActionInput): Promise<PersistentReminder> {
     return this.request(`/api/reminders/${encodeURIComponent(id)}/act`, {
       method: 'POST',

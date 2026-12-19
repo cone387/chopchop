@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import type { PersistentReminder, PersistentReminderAction } from '@chopchop/shared'
+import { useCallback, useEffect, useState } from 'react'
+import type { PersistentReminder, PersistentReminderAction, PersistentReminderStatus } from '@chopchop/shared'
+import { chopchopClient } from '../api/client'
 import { playTaskCompleteSound } from '../utils/sound'
 
 interface Props {
@@ -17,6 +18,26 @@ function formatTime(ts: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+function formatHistoryTime(ts: number): string {
+  const d = new Date(ts)
+  const now = new Date()
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const startDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const diffDays = Math.round((startToday - startDay) / 86_400_000)
+  const hm = formatTime(ts)
+  if (diffDays === 0) return `今天 ${hm}`
+  if (diffDays === 1) return `昨天 ${hm}`
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`
+}
+
+function statusMeta(status: PersistentReminderStatus): { label: string; tone: 'done' | 'acked' | 'muted' } {
+  switch (status) {
+    case 'done': return { label: '已完成', tone: 'done' }
+    case 'acked': return { label: '已知道', tone: 'acked' }
+    default: return { label: '已关闭', tone: 'muted' }
+  }
+}
+
 export default function ReminderDrawer({
   open,
   reminders,
@@ -26,9 +47,31 @@ export default function ReminderDrawer({
   onAckAll,
   onOpenTask
 }: Props) {
+  const [tab, setTab] = useState<'active' | 'history'>('active')
+  const [history, setHistory] = useState<PersistentReminder[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
   const [exiting, setExiting] = useState<Record<string, 'done' | 'dismiss'>>({})
   const [ackAllBusy, setAckAllBusy] = useState(false)
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true)
+    setHistoryError('')
+    try {
+      const res = await chopchopClient.listReminderHistory(60)
+      setHistory(res.reminders)
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : '加载历史通知失败')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    if (tab === 'history') void loadHistory()
+  }, [open, tab, loadHistory])
 
   useEffect(() => {
     if (!open) return
@@ -146,6 +189,33 @@ export default function ReminderDrawer({
     </div>
   )
 
+  const renderHistoryCard = (r: PersistentReminder) => {
+    const meta = statusMeta(r.status)
+    const timeLabel = formatHistoryTime(r.resolvedAt ?? r.updatedAt)
+    return (
+      <div
+        key={r.id}
+        className="cc-drawer-card cc-drawer-history-card"
+        onClick={() => {
+          onOpenTask(r.taskId)
+          onClose()
+        }}
+      >
+        <div className="cc-drawer-history-head">
+          <div className="cc-drawer-card-title">
+            {r.title}
+            {r.subtitle ? <span className="cc-reminder-sub"> · {r.subtitle}</span> : null}
+          </div>
+          <span className={`cc-history-status cc-history-status-${meta.tone}`}>{meta.label}</span>
+        </div>
+        <div className="cc-drawer-card-meta">
+          <span>{timeLabel}</span>
+          {r.notifyCount > 0 && <span> · 提醒 {r.notifyCount} 次</span>}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="cc-drawer-backdrop" role="dialog" aria-modal="true" aria-label="提醒中心" onClick={onClose}>
       <aside className="cc-drawer" onClick={e => e.stopPropagation()}>
@@ -155,7 +225,7 @@ export default function ReminderDrawer({
             {pending.length > 0 && <span className="cc-drawer-count">{pending.length}</span>}
           </div>
           <div className="cc-drawer-head-actions">
-            {reminders.length > 0 && (
+            {tab === 'active' && reminders.length > 0 && (
               <button
                 type="button"
                 className="cc-top-btn"
@@ -171,37 +241,84 @@ export default function ReminderDrawer({
           </div>
         </header>
 
+        <div className="cc-drawer-tabs" role="tablist" aria-label="通知分类">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'active'}
+            className={`cc-drawer-tab${tab === 'active' ? ' active' : ''}`}
+            onClick={() => setTab('active')}
+          >
+            待处理
+            {reminders.length > 0 && <span className="cc-drawer-tab-count">{reminders.length}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'history'}
+            className={`cc-drawer-tab${tab === 'history' ? ' active' : ''}`}
+            onClick={() => setTab('history')}
+          >
+            历史通知
+          </button>
+        </div>
+
         <div className="cc-drawer-body">
-          {reminders.length === 0 ? (
+          {tab === 'active' ? (
+            reminders.length === 0 ? (
+              <div className="cc-drawer-empty">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                </svg>
+                <strong>当前没有待处理提醒</strong>
+                <p>到期的任务提醒会在这里持续守候，处理完即归零。</p>
+                <button type="button" className="cc-rem-btn" onClick={() => setTab('history')}>
+                  查看历史通知
+                </button>
+              </div>
+            ) : (
+              <>
+                {pending.length > 0 && (
+                  <div className="cc-drawer-section">
+                    <div className="cc-drawer-section-label">
+                      <span className="cc-reminder-dot pulsing" />
+                      待处理（{pending.length}）
+                    </div>
+                    <div className="cc-drawer-list">{pending.map(renderCard)}</div>
+                  </div>
+                )}
+                {snoozed.length > 0 && (
+                  <div className="cc-drawer-section">
+                    <div className="cc-drawer-section-label">
+                      <span className="cc-reminder-dot" />
+                      已延后（{snoozed.length}）
+                    </div>
+                    <div className="cc-drawer-list">{snoozed.map(renderCard)}</div>
+                  </div>
+                )}
+              </>
+            )
+          ) : historyLoading && history.length === 0 ? (
             <div className="cc-drawer-empty">
-              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-                <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+              <p>正在加载历史通知…</p>
+            </div>
+          ) : historyError ? (
+            <div className="cc-drawer-empty">
+              <p>{historyError}</p>
+              <button type="button" className="cc-rem-btn" onClick={() => void loadHistory()}>重试</button>
+            </div>
+          ) : history.length === 0 ? (
+            <div className="cc-drawer-empty">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
               </svg>
-              <strong>当前没有待处理提醒</strong>
-              <p>到期的任务提醒会在这里持续守候，处理完即归零。</p>
+              <strong>暂无历史通知记录</strong>
+              <p>处理过的提醒（已完成、已知道或已关闭）会保留在这里方便回溯。</p>
             </div>
           ) : (
-            <>
-              {pending.length > 0 && (
-                <div className="cc-drawer-section">
-                  <div className="cc-drawer-section-label">
-                    <span className="cc-reminder-dot pulsing" />
-                    待处理（{pending.length}）
-                  </div>
-                  <div className="cc-drawer-list">{pending.map(renderCard)}</div>
-                </div>
-              )}
-              {snoozed.length > 0 && (
-                <div className="cc-drawer-section">
-                  <div className="cc-drawer-section-label">
-                    <span className="cc-reminder-dot" />
-                    已延后（{snoozed.length}）
-                  </div>
-                  <div className="cc-drawer-list">{snoozed.map(renderCard)}</div>
-                </div>
-              )}
-            </>
+            <div className="cc-drawer-list">{history.map(renderHistoryCard)}</div>
           )}
         </div>
       </aside>

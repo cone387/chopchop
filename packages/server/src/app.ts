@@ -415,6 +415,13 @@ export async function createChopChopApp(options: {
     return { reminders, activeCount }
   })
 
+  app.get('/api/reminders/history', { preHandler: requireAuth }, async req => {
+    const q = req.query as { limit?: string }
+    const limit = q.limit ? Number(q.limit) : 60
+    const reminders = await reminderStore.listHistory(req.authUser!.id, Number.isFinite(limit) ? limit : 60)
+    return { reminders }
+  })
+
   app.post('/api/reminders/ack-all', { preHandler: requireAuth }, async req => {
     const count = await reminderStore.ackAll(req.authUser!.id)
     await broadcastRemindersChanged(req.authUser!.id)

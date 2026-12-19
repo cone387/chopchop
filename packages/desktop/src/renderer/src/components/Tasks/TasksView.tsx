@@ -74,8 +74,9 @@ interface NavEntry { key: Selection; label: string; icon: IconName; custom?: Tas
 const SIDEBAR_COLLAPSED_GROUPS_KEY = 'chopchop:task-sidebar-collapsed-groups:v1'
 const emptyViewDraft: ViewDraft = { groupId: null, id: '', name: '', projectIds: [], priorities: [], dueRange: 'any' }
 
-export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, createRequest, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; createRequest?: number; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean }) {
+export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, createRequest, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; createRequest?: number; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean }) {
   const consumedTaskOpen = useRef<number | undefined>(undefined)
+  const consumedProjectSelect = useRef<number | undefined>(undefined)
   const [fieldEdit, setFieldEdit] = useState<{ task: TaskRecord; field: EditableTaskField } | null>(null)
   const editField = (task: TaskRecord, field: EditableTaskField) => { setError(''); setFieldEdit({ task, field }) }
   const [sourcePreview, setSourcePreview] = useState<TaskSource | null>(null)
@@ -683,6 +684,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       setQuery(''); clearFilters(); setError(''); setDraft(draftFromTask(task))
     }).catch(reason => setError(String(reason)))
   }, [active, taskOpenRequest, projects.length])
+  useEffect(() => {
+    if (!active || !projectSelectRequest || consumedProjectSelect.current === projectSelectRequest.id) return
+    consumedProjectSelect.current = projectSelectRequest.id
+    onRequestConsumed?.()
+    setSelection(`project:${projectSelectRequest.projectId}`)
+    setQuery(''); clearFilters(); setError('')
+  }, [active, projectSelectRequest])
   useEffect(() => {
     if (!active || !conversionRequest || consumedConversion.current === conversionRequest.id || !projects.length) return
     consumedConversion.current = conversionRequest.id
