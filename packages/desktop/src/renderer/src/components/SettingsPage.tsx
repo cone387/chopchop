@@ -91,11 +91,12 @@ function keyEventToAccelerator(e: ReactKeyboardEvent): { accelerator?: string; e
 
 const PALETTES: { id: PaletteMode; label: string; swatch: string }[] = [
   { id: 'red', label: 'ChopChop 红', swatch: '#e5484d' },
-  { id: 'default', label: '默认蓝', swatch: '#0a74da' },
+  { id: 'default', label: '经典蓝', swatch: '#0a74da' },
   { id: 'blue', label: '钴蓝', swatch: '#2563eb' },
   { id: 'green', label: '翠绿', swatch: '#15803d' },
   { id: 'orange', label: '暖橙', swatch: '#c2410c' },
-  { id: 'pink', label: '樱粉', swatch: '#d6336c' }
+  { id: 'pink', label: '樱粉', swatch: '#d6336c' },
+  { id: 'purple', label: '暮光紫', swatch: '#6c5ce7' }
 ]
 
 export default function SettingsPage({

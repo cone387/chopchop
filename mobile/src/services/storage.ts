@@ -6,12 +6,16 @@ import type { AuthUser } from '@chopchop/shared';
 const TOKEN_KEY = 'chopchop_device_token';
 const SERVER_URL_KEY = 'chopchop_server_url';
 const THEME_KEY = 'chopchop_theme_pref';
+const PALETTE_KEY = 'chopchop_palette_pref';
 const PUSH_TOKEN_KEY = 'chopchop_push_token';
 const UI_PREF_KEY = 'chopchop_mobile_ui_pref';
 const CACHED_USER_KEY = 'chopchop_cached_user';
 const WELCOME_SEEN_KEY = 'chopchop_welcome_guide_seen';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
+export type PalettePreference = 'red' | 'default' | 'blue' | 'green' | 'orange' | 'pink' | 'purple';
+
+const VALID_PALETTES: readonly PalettePreference[] = ['red', 'default', 'blue', 'green', 'orange', 'pink', 'purple'];
 
 export interface MobileUIPreferences {
   viewMode: 'list' | 'board';
@@ -77,6 +81,18 @@ export async function getThemePreference(): Promise<ThemePreference> {
 
 export async function setThemePreference(pref: ThemePreference): Promise<void> {
   await AsyncStorage.setItem(THEME_KEY, pref);
+}
+
+export async function getPalettePreference(): Promise<PalettePreference> {
+  const saved = await AsyncStorage.getItem(PALETTE_KEY);
+  if (saved && VALID_PALETTES.includes(saved as PalettePreference)) {
+    return saved as PalettePreference;
+  }
+  return 'red';
+}
+
+export async function setPalettePreference(palette: PalettePreference): Promise<void> {
+  await AsyncStorage.setItem(PALETTE_KEY, palette);
 }
 
 export async function getStoredPushToken(): Promise<string | null> {

@@ -7,6 +7,7 @@ import {
   type TaskRecord
 } from '@chopchop/shared'
 import CollectionIcon from './Tasks/CollectionIcon'
+import { useModalFocusTrap } from './common/useModalFocusTrap'
 
 interface Props {
   open: boolean
@@ -45,6 +46,8 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const modalRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(modalRef, open)
 
   useEffect(() => {
     if (!open) return
@@ -210,7 +213,7 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
 
   return (
     <div className="cc-search-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="cc-search-modal" role="dialog" aria-modal="true" aria-label="快速搜索">
+      <div ref={modalRef} className="cc-search-modal" role="dialog" aria-modal="true" aria-label="快速搜索">
         <div className="cc-search-modal-head">
           <svg className="cc-search-modal-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" />

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
 import { applyTaskOrder, moveTaskInOrder } from './taskViewPreferences'
 
-const MIME = 'application/x-chouyu-layout-order'
+const MIME = 'application/x-chopchop-layout-order'
 const STORAGE_KEY = 'chopchop:task-board-columns'
 
 export default function useTaskLayoutOrder() {

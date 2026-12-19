@@ -5,6 +5,7 @@ import { repeatRuleFor } from '@chopchop/shared'
 import TaskDateTimePicker from '../common/DateTimePicker'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
 import { useConfirm } from '../common/ConfirmProvider'
+import { useModalFocusTrap } from '../common/useModalFocusTrap'
 import type { RemindChoiceId, TaskChecklistItem, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskRecurrence, TaskSelectField } from '@chopchop/shared'
 import { PRIORITY_LABELS, RECURRENCE_LABELS, REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
 import TaskDatePicker from './TaskDatePicker'
@@ -16,21 +17,23 @@ const RECENT_PROJECTS_KEY = 'chopchop:recent-projects'
 const MAX_QUICK_PROJECTS = 4
 const REMIND_QUICK_PRESETS = [
   { id: 'due', label: '截止时', offset: 0 },
-  { id: 'm5', label: '提前 5 分', offset: 300000 },
   { id: 'm30', label: '提前 30 分', offset: 1800000 },
-  { id: 'h1', label: '提前 1 小时', offset: 3600000 },
-  { id: 'd1', label: '提前 1 天', offset: 86400000 }
+  { id: 'h1', label: '提前 1 小时', offset: 3600000 }
 ] as const
+const REMIND_OFFSET_LABELS: Record<number, string> = {
+  300000: '提前 5 分',
+  600000: '提前 10 分',
+  900000: '提前 15 分',
+  86400000: '提前 1 天'
+}
 const REPEAT_QUICK_CHOICES: { id: TaskRecurrence; label: string }[] = [
   { id: 'none', label: '不重复' },
   { id: 'daily', label: '每天' },
   { id: 'weekdays', label: '工作日' },
   { id: 'weekly', label: '每周' },
-  { id: 'monthly', label: '每月' },
-  { id: 'yearly', label: '每年' },
-  { id: 'custom', label: '自定义' }
+  { id: 'custom', label: '更多 / 自定义' }
 ]
-const REPEAT_QUICK_IDS = new Set<TaskRecurrence>(['none', 'daily', 'weekdays', 'weekly', 'monthly', 'yearly'])
+const REPEAT_QUICK_IDS = new Set<TaskRecurrence>(['none', 'daily', 'weekdays', 'weekly'])
 
 function readRecentProjectIds(): string[] {
   try {
@@ -105,6 +108,7 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
   }
   useEffect(() => { if (active && scheduleDialog) scheduleDialogRef.current?.showModal() }, [active, scheduleDialog])
+  useModalFocusTrap(dialogRef, active && projectDialogGroup === null && scheduleDialog === null)
   const original = useRef(JSON.stringify(draft))
   const confirm = useConfirm()
   const closing = useRef(false)
@@ -197,6 +201,14 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     ? REMIND_QUICK_PRESETS.find(preset => due - preset.offset === reminderTimes[0])?.offset ?? null
     : null
   const hasCustomReminder = reminderTimes.length > 1 || (reminderTimes.length === 1 && activeRemindOffset === null)
+  const customReminderLabel = (() => {
+    if (!hasCustomReminder) return '自定义'
+    if (reminderTimes.length === 1 && due !== null) {
+      const label = REMIND_OFFSET_LABELS[due - reminderTimes[0]]
+      if (label) return label
+    }
+    return `自定义 (${reminderTimes.length})`
+  })()
   const applyQuickRemind = (offset: number | null) => {
     if (offset === null) {
       onChange({ ...draft, remind: 'none', reminderOffsets: [], reminderTimes: [] })
@@ -343,7 +355,7 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
               <button type="button" className="tasks-inline-option" data-tone="reminder" disabled={busy}
                 aria-haspopup="dialog" aria-pressed={hasCustomReminder}
                 onClick={() => setScheduleDialog('reminder')}>
-                {hasCustomReminder ? `自定义 (${reminderTimes.length})` : '自定义'}
+                {customReminderLabel}
               </button>
             </div>
           </div>
@@ -409,7 +421,7 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
             onDragOver={event => { if (!draggedItem || busy) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); setDropItem({ id: item.id, after: event.clientY > rect.top + rect.height / 2 }) }}
             onDrop={event => { event.preventDefault(); if (draggedItem) { const rect = event.currentTarget.getBoundingClientRect(); moveItem(draggedItem, item.id, event.clientY > rect.top + rect.height / 2) } setDraggedItem(null); setDropItem(null) }}>
             <button type="button" className="tasks-checklist-drag" disabled={busy} draggable={!busy} aria-label={`拖动排序子项 ${item.title}`} title="拖动排序，或按 Alt + 上下方向键移动"
-              onDragStart={event => { event.dataTransfer.setData('application/x-chouyu-checklist', item.id); event.dataTransfer.effectAllowed = 'move'; setDraggedItem(item.id) }}
+              onDragStart={event => { event.dataTransfer.setData('application/x-chopchop-checklist', item.id); event.dataTransfer.effectAllowed = 'move'; setDraggedItem(item.id) }}
               onDragEnd={() => { setDraggedItem(null); setDropItem(null) }}
               onKeyDown={event => { if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return; event.preventDefault(); const after = event.key === 'ArrowDown'; const target = items[index + (after ? 1 : -1)]; if (target) moveItem(item.id, target.id, after) }}><TaskIcon name="grip" /></button>
             <input type="checkbox" disabled={busy} aria-label={`完成子项 ${item.title}`} checked={item.done} onChange={event => patchItem(item.id, { done: event.target.checked })} />

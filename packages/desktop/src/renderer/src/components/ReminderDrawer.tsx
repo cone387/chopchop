@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PersistentReminder, PersistentReminderAction, PersistentReminderStatus } from '@chopchop/shared'
 import { chopchopClient } from '../api/client'
 import { playTaskCompleteSound } from '../utils/sound'
+import { useModalFocusTrap } from './common/useModalFocusTrap'
 
 interface Props {
   open: boolean
@@ -54,6 +55,8 @@ export default function ReminderDrawer({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [exiting, setExiting] = useState<Record<string, 'done' | 'dismiss'>>({})
   const [ackAllBusy, setAckAllBusy] = useState(false)
+  const drawerRef = useRef<HTMLElement>(null)
+  useModalFocusTrap(drawerRef, open)
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true)
@@ -123,7 +126,8 @@ export default function ReminderDrawer({
 
   const renderCard = (r: PersistentReminder) => (
     <div key={r.id} className="cc-drawer-card" data-exiting={exiting[r.id]}>
-      <div
+      <button
+        type="button"
         className="cc-drawer-card-info"
         onClick={() => {
           onOpenTask(r.taskId)
@@ -139,7 +143,7 @@ export default function ReminderDrawer({
             ? `已延后至 ${formatTime(r.nextNotifyAt)}`
             : `已提醒 ${Math.max(1, r.notifyCount)} 次 · 每 ${r.intervalMinutes} 分钟`}
         </div>
-      </div>
+      </button>
       <div className="cc-drawer-card-actions">
         <button
           type="button"
@@ -193,8 +197,9 @@ export default function ReminderDrawer({
     const meta = statusMeta(r.status)
     const timeLabel = formatHistoryTime(r.resolvedAt ?? r.updatedAt)
     return (
-      <div
+      <button
         key={r.id}
+        type="button"
         className="cc-drawer-card cc-drawer-history-card"
         onClick={() => {
           onOpenTask(r.taskId)
@@ -212,13 +217,13 @@ export default function ReminderDrawer({
           <span>{timeLabel}</span>
           {r.notifyCount > 0 && <span> · 提醒 {r.notifyCount} 次</span>}
         </div>
-      </div>
+      </button>
     )
   }
 
   return (
     <div className="cc-drawer-backdrop" role="dialog" aria-modal="true" aria-label="提醒中心" onClick={onClose}>
-      <aside className="cc-drawer" onClick={e => e.stopPropagation()}>
+      <aside ref={drawerRef} className="cc-drawer" onClick={e => e.stopPropagation()}>
         <header className="cc-drawer-head">
           <div className="cc-drawer-title">
             <h3>提醒中心</h3>

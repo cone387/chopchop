@@ -11,7 +11,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
-import { useTheme } from '../theme/theme';
+import { MOBILE_PALETTES, useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { sendTestLocalNotification } from '../services/notifications';
 import type { ThemePreference } from '../services/storage';
@@ -19,7 +19,7 @@ import type { ThemePreference } from '../services/storage';
 const INTERVAL_PRESETS = [1, 3, 5, 10, 15, 30, 60];
 
 export default function SettingsScreen() {
-  const { colors, preference, setPreference } = useTheme();
+  const { colors, preference, palette, setPreference, setPalette } = useTheme();
   const {
     user,
     serverUrl,
@@ -140,7 +140,7 @@ export default function SettingsScreen() {
 
         {/* Theme */}
         <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>外观主题</Text>
+          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>外观与显示</Text>
           <View style={styles.chipRow}>
             {(
               [
@@ -163,6 +163,31 @@ export default function SettingsScreen() {
                   onPress={() => setPreference(item.id)}
                 >
                   <Text style={{ color: active ? colors.accent : colors.textSecondary, fontWeight: '600', fontSize: 13 }}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={[styles.subLabel, { color: colors.textMuted }]}>界面强调色</Text>
+          <View style={styles.chipRow}>
+            {MOBILE_PALETTES.map(item => {
+              const active = palette === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  style={[
+                    styles.paletteChip,
+                    {
+                      backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
+                      borderColor: active ? colors.accent : 'transparent',
+                    },
+                  ]}
+                  onPress={() => setPalette(item.id)}
+                >
+                  <View style={[styles.paletteDot, { backgroundColor: item.swatch }]} />
+                  <Text style={{ color: active ? colors.accent : colors.textSecondary, fontWeight: active ? '700' : '500', fontSize: 12 }}>
                     {item.label}
                   </Text>
                 </Pressable>
@@ -407,6 +432,25 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 9,
     borderWidth: 1,
+  },
+  subLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  paletteChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  paletteDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
   },
   btnRow: {
     flexDirection: 'row',

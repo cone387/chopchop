@@ -11,11 +11,11 @@ interface TaskCompleteButtonProps {
 }
 
 const BURST_PARTICLES: { tx: string; ty: string; color: string; delay: string; size: string }[] = [
-  { tx: '0px', ty: '-16px', color: 'var(--brand-mint)', delay: '20ms', size: '4px' },
-  { tx: '14px', ty: '-8px', color: 'var(--brand-azure)', delay: '40ms', size: '3.5px' },
+  { tx: '0px', ty: '-16px', color: 'var(--tasks-completed)', delay: '20ms', size: '4px' },
+  { tx: '14px', ty: '-8px', color: 'var(--accent)', delay: '40ms', size: '3.5px' },
   { tx: '14px', ty: '8px', color: 'var(--brand-coral)', delay: '30ms', size: '4px' },
-  { tx: '0px', ty: '16px', color: 'var(--brand-mint)', delay: '50ms', size: '3.5px' },
-  { tx: '-14px', ty: '8px', color: 'var(--brand-azure)', delay: '35ms', size: '4px' },
+  { tx: '0px', ty: '16px', color: 'var(--tasks-completed)', delay: '50ms', size: '3.5px' },
+  { tx: '-14px', ty: '8px', color: 'var(--accent)', delay: '35ms', size: '4px' },
   { tx: '-14px', ty: '-8px', color: 'var(--brand-coral)', delay: '25ms', size: '3.5px' }
 ]
 

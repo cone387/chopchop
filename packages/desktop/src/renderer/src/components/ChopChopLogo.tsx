@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useModalFocusTrap } from './common/useModalFocusTrap'
 
 export function ChopChopIconSvg({ size = 22, className }: { size?: number; className?: string }) {
   return (
@@ -20,6 +21,8 @@ export function ChopChopIconSvg({ size = 22, className }: { size?: number; class
 
 export default function ChopChopLogo({ size = 22 }: { size?: number }) {
   const [zoomed, setZoomed] = useState(false)
+  const lightboxRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(lightboxRef, zoomed)
 
   useEffect(() => {
     if (!zoomed) return
@@ -44,7 +47,7 @@ export default function ChopChopLogo({ size = 22 }: { size?: number }) {
 
       {zoomed && (
         <div className="cc-logo-lightbox" role="dialog" aria-modal="true" aria-label="ChopChop 品牌图标预览" onClick={() => setZoomed(false)}>
-          <div className="cc-logo-lightbox-card" onClick={e => e.stopPropagation()}>
+          <div ref={lightboxRef} className="cc-logo-lightbox-card" onClick={e => e.stopPropagation()}>
             <ChopChopIconSvg size={220} />
             <div className="cc-logo-lightbox-title">ChopChop</div>
             <div className="cc-logo-lightbox-sub">一个接一个，麻溜搞定。</div>

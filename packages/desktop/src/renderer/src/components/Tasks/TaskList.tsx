@@ -70,10 +70,10 @@ export default function TaskList({ model }: { model: TaskListModel }) {
     return <li key={task.id} data-task-id={task.id} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}`} data-priority={task.priority} data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-task-dragging={listDraggingTask === task.id || undefined}
           draggable={canDrag}
           data-card-insert={listCardTarget?.id === task.id ? (listCardTarget.after ? 'after' : 'before') : undefined}
-          onDragStart={event => { if (!canDrag) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('application/x-chouyu-list-task', task.id); event.dataTransfer.effectAllowed = 'move'; setListDraggingTask(task.id) }}
+          onDragStart={event => { if (!canDrag) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('application/x-chopchop-list-task', task.id); event.dataTransfer.effectAllowed = 'move'; setListDraggingTask(task.id) }}
           onDragEnd={finishListDrag}
           onDragOver={event => {
-            if (!event.dataTransfer.types.includes('application/x-chouyu-list-task')) return
+            if (!event.dataTransfer.types.includes('application/x-chopchop-list-task')) return
             event.stopPropagation()
             if (!listDraggingTask || !canReorderListTask(listDraggingTask, task.id)) return
             event.preventDefault(); event.dataTransfer.dropEffect = 'move'
@@ -84,9 +84,9 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           }}
           onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setListCardTarget(null) }}
           onDrop={event => {
-            if (!event.dataTransfer.types.includes('application/x-chouyu-list-task')) return
+            if (!event.dataTransfer.types.includes('application/x-chopchop-list-task')) return
             event.preventDefault(); event.stopPropagation()
-            const id = event.dataTransfer.getData('application/x-chouyu-list-task')
+            const id = event.dataTransfer.getData('application/x-chopchop-list-task')
             if (canReorderListTask(id, task.id)) {
               const rect = event.currentTarget.getBoundingClientRect()
               moveListTask(id, task.id, event.clientY > rect.top + rect.height / 2, taskGroupKey(task.id))
@@ -164,11 +164,11 @@ export default function TaskList({ model }: { model: TaskListModel }) {
 
   return <>{(listGrouped
         ? <div className="tasks-grouped-list">{listColumns.map(column => <div className="tasks-content-group-shell" key={column.key || 'none'} data-drop-target={listDropGroup === column.key || undefined}
-            onDragOver={event => { if (listDraggingTask && canMoveToColumn(listDraggingTask, column) && event.dataTransfer.types.includes('application/x-chouyu-list-task')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setListDropGroup(column.key) } }}
+            onDragOver={event => { if (listDraggingTask && canMoveToColumn(listDraggingTask, column) && event.dataTransfer.types.includes('application/x-chopchop-list-task')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setListDropGroup(column.key) } }}
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setListDropGroup(null) }}
             onDrop={event => {
               finishListDrag()
-              const id = event.dataTransfer.getData('application/x-chouyu-list-task')
+              const id = event.dataTransfer.getData('application/x-chopchop-list-task')
               if (!canMoveToColumn(id, column)) return
               event.preventDefault()
               moveListTask(id, null, true, column.key)

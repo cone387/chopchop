@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { TaskSelectField, TaskSelectFieldUpdateInput } from '@chopchop/shared'
 
 import { useConfirm } from '../common/ConfirmProvider'
+import { useModalFocusTrap } from '../common/useModalFocusTrap'
 
 interface TaskFieldsDialogProps {
   fields: TaskSelectField[]
@@ -17,6 +18,8 @@ const parseOptions = (text: string): string[] =>
 
 export default function TaskFieldsDialog({ fields, busy, error, onSave, onDelete, onClose }: TaskFieldsDialogProps) {
   const confirm = useConfirm()
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(dialogRef, true)
   const [rows, setRows] = useState(() => fields.map(field => ({ id: field.id, name: field.name, options: field.options.map(option => ({ ...option })) })))
   const [creating, setCreating] = useState<{ name: string; options: string } | null>(null)
   // 保存/删除后 fields 属性刷新:已编辑行保留草稿,新字段补入,被删字段移除
@@ -43,7 +46,7 @@ export default function TaskFieldsDialog({ fields, busy, error, onSave, onDelete
   }
 
   return <div className="tasks-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-    <div className="tasks-dialog" role="dialog" aria-modal="true" aria-labelledby="tasks-field-dialog-title" onMouseDown={event => event.stopPropagation()}>
+    <div ref={dialogRef} className="tasks-dialog" role="dialog" aria-modal="true" aria-labelledby="tasks-field-dialog-title" onMouseDown={event => event.stopPropagation()}>
       <header className="tasks-dialog-header">
         <h2 id="tasks-field-dialog-title">自定义字段</h2>
         <button type="button" aria-label="关闭字段管理弹窗" onClick={onClose}>×</button>

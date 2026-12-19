@@ -17,22 +17,19 @@
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.12);
   --surface-elevated: 0 2px 10px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --brand-red: #e5484d;
   --brand-azure: #1490ff;
-  --brand-mint: #00c9a7;
-  --brand-coral: #ff7849;
-  --brand-gradient: linear-gradient(135deg, var(--brand-azure) 0%, var(--brand-mint) 54%, var(--brand-coral) 100%);
-  --brand-gradient-soft: linear-gradient(135deg, color-mix(in srgb, var(--brand-azure) 9%, transparent) 0%, color-mix(in srgb, var(--brand-mint) 8%, transparent) 54%, color-mix(in srgb, var(--brand-coral) 9%, transparent) 100%);
+  --brand-mint: #16a34a;
+  --brand-coral: #f59e0b;
+  --brand-gradient: linear-gradient(135deg, var(--brand-red) 0%, var(--brand-coral) 100%);
+  --brand-gradient-soft: linear-gradient(135deg, color-mix(in srgb, var(--brand-red) 9%, transparent) 0%, color-mix(in srgb, var(--brand-coral) 8%, transparent) 100%);
   --dialog-backdrop: rgba(0, 0, 0, 0.36);
-  --user-msg-bg: #f4f4f4;
-  --ai-msg-bg: transparent;
-  --code-bg: #f4f4f4;
   --accent: #0a74da;
   --accent-hover: #075eb3;
   --on-accent: #ffffff;
   --hover-bg: rgba(0, 0, 0, 0.045);
   --input-bg: #ffffff;
-  --input-border: rgba(0, 0, 0, 0.10);
-  --input-focus-border: transparent;
+  --input-border: rgba(0, 0, 0, 0.11);
   --focus-ring: rgba(10, 116, 218, 0.22);
   --error: #b42318;
   --on-error: #ffffff;
@@ -43,20 +40,11 @@
   --warning: #9a6700;
   --warning-border: rgba(154, 103, 0, 0.3);
   --warning-bg: rgba(154, 103, 0, 0.08);
-  --hljs-comment: #686d79;
-  --hljs-keyword: #7c3aed;
-  --hljs-string: #18794e;
-  --hljs-number: #b45309;
-  --hljs-title: #1d4ed8;
-  --hljs-attr: #0e7490;
-  --hljs-built-in: #b42318;
-  --hljs-meta: #606572;
-  --hljs-addition: #18794e;
-  --hljs-deletion: #b42318;
+  --tone-repeat: #7c3aed;
 }
 
 /*
- * Dark theme variables. The two blocks must stay in sync:
+ * Dark theme variables. The two blocks stay in sync:
  * 1) media-query fallback for the window before JS resolves the preference,
  *    suppressed once the user explicitly picks light (`data-theme="light"`);
  * 2) explicit manual dark selection (`data-theme="dark"`).
@@ -71,27 +59,24 @@
     --text-primary: #f0f0f0;
     --text-secondary: #b4b4b4;
     --text-muted: #a0a0a0;
-    --border: rgba(255, 255, 255, 0.06);
+    --border: rgba(255, 255, 255, 0.07);
     --divider: rgba(255, 255, 255, 0.05);
     --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.2);
     --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.4);
     --surface-elevated: 0 2px 12px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.2);
+    --brand-red: #ff6b70;
     --brand-azure: #4dabff;
-    --brand-mint: #2ee6c5;
-    --brand-coral: #ff946e;
-    --brand-gradient: linear-gradient(135deg, var(--brand-azure) 0%, var(--brand-mint) 54%, var(--brand-coral) 100%);
-    --brand-gradient-soft: linear-gradient(135deg, color-mix(in srgb, var(--brand-azure) 14%, transparent) 0%, color-mix(in srgb, var(--brand-mint) 12%, transparent) 54%, color-mix(in srgb, var(--brand-coral) 14%, transparent) 100%);
+    --brand-mint: #34d399;
+    --brand-coral: #fbbf24;
+    --brand-gradient: linear-gradient(135deg, var(--brand-red) 0%, var(--brand-coral) 100%);
+    --brand-gradient-soft: linear-gradient(135deg, color-mix(in srgb, var(--brand-red) 14%, transparent) 0%, color-mix(in srgb, var(--brand-coral) 12%, transparent) 100%);
     --dialog-backdrop: rgba(0, 0, 0, 0.56);
-    --user-msg-bg: #303030;
-    --ai-msg-bg: transparent;
-    --code-bg: #2a2a2a;
     --accent: #4dabff;
     --accent-hover: #74bfff;
     --on-accent: #102033;
     --hover-bg: rgba(255, 255, 255, 0.07);
-    --input-bg: #303030;
-    --input-border: rgba(255, 255, 255, 0.08);
-    --input-focus-border: transparent;
+    --input-bg: #2b2b2b;
+    --input-border: rgba(255, 255, 255, 0.1);
     --focus-ring: rgba(77, 171, 255, 0.3);
     --error: #ff8a80;
     --on-error: #1c1d22;
@@ -102,16 +87,7 @@
     --warning: #ffd166;
     --warning-border: rgba(255, 209, 102, 0.38);
     --warning-bg: rgba(255, 209, 102, 0.08);
-    --hljs-comment: #a5a9b5;
-    --hljs-keyword: #c4b5fd;
-    --hljs-string: #6ee7a8;
-    --hljs-number: #fbbf24;
-    --hljs-title: #93c5fd;
-    --hljs-attr: #67e8f9;
-    --hljs-built-in: #ff8a80;
-    --hljs-meta: #b0b3bf;
-    --hljs-addition: #6ee7a8;
-    --hljs-deletion: #ff8a80;
+    --tone-repeat: #c4b5fd;
   }
 }
 
@@ -124,27 +100,24 @@
   --text-primary: #f0f0f0;
   --text-secondary: #b4b4b4;
   --text-muted: #a0a0a0;
-  --border: rgba(255, 255, 255, 0.06);
+  --border: rgba(255, 255, 255, 0.07);
   --divider: rgba(255, 255, 255, 0.05);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.2);
   --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.4);
   --surface-elevated: 0 2px 12px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.2);
+  --brand-red: #ff6b70;
   --brand-azure: #4dabff;
-  --brand-mint: #2ee6c5;
-  --brand-coral: #ff946e;
-  --brand-gradient: linear-gradient(135deg, var(--brand-azure) 0%, var(--brand-mint) 54%, var(--brand-coral) 100%);
-  --brand-gradient-soft: linear-gradient(135deg, color-mix(in srgb, var(--brand-azure) 14%, transparent) 0%, color-mix(in srgb, var(--brand-mint) 12%, transparent) 54%, color-mix(in srgb, var(--brand-coral) 14%, transparent) 100%);
+  --brand-mint: #34d399;
+  --brand-coral: #fbbf24;
+  --brand-gradient: linear-gradient(135deg, var(--brand-red) 0%, var(--brand-coral) 100%);
+  --brand-gradient-soft: linear-gradient(135deg, color-mix(in srgb, var(--brand-red) 14%, transparent) 0%, color-mix(in srgb, var(--brand-coral) 12%, transparent) 100%);
   --dialog-backdrop: rgba(0, 0, 0, 0.56);
-  --user-msg-bg: #303030;
-  --ai-msg-bg: transparent;
-  --code-bg: #2a2a2a;
   --accent: #4dabff;
   --accent-hover: #74bfff;
   --on-accent: #102033;
   --hover-bg: rgba(255, 255, 255, 0.07);
-  --input-bg: #303030;
-  --input-border: rgba(255, 255, 255, 0.08);
-  --input-focus-border: transparent;
+  --input-bg: #2b2b2b;
+  --input-border: rgba(255, 255, 255, 0.1);
   --focus-ring: rgba(77, 171, 255, 0.3);
   --error: #ff8a80;
   --on-error: #1c1d22;
@@ -155,130 +128,117 @@
   --warning: #ffd166;
   --warning-border: rgba(255, 209, 102, 0.38);
   --warning-bg: rgba(255, 209, 102, 0.08);
-  --hljs-comment: #a5a9b5;
-  --hljs-keyword: #c4b5fd;
-  --hljs-string: #6ee7a8;
-  --hljs-number: #fbbf24;
-  --hljs-title: #93c5fd;
-  --hljs-attr: #67e8f9;
-  --hljs-built-in: #ff8a80;
-  --hljs-meta: #b0b3bf;
-  --hljs-addition: #6ee7a8;
-  --hljs-deletion: #ff8a80;
+  --tone-repeat: #c4b5fd;
 }
 
 /*
- * Palette overrides. :root defaults to neutral, so only non-default palettes
- * need blocks, covering just the accent-derived variables in light and dark
- * variants. The dark combos below outrank the neutral dark blocks above by
- * specificity ((0,3,0) vs (0,2,0)), so source order is safe.
+ * Palette overrides. :root defaults to classic blue (`default`), while
+ * `data-palette="red"` is ChopChop's signature out-of-the-box accent.
  */
 :root[data-palette='red'] {
   --accent: #e5484d;
   --accent-hover: #cf3b40;
+  --on-accent: #ffffff;
   --focus-ring: rgba(229, 72, 77, 0.24);
-  --user-msg-bg: #fcebeb;
-  --hover-bg: rgba(229, 72, 77, 0.06);
-  --hljs-keyword: #cf3b40;
+  --hover-bg: rgba(229, 72, 77, 0.055);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light'])[data-palette='red'] {
+    --accent: #ff6b70;
+    --accent-hover: #ff8a8e;
+    --on-accent: #1f0a0c;
+    --focus-ring: rgba(255, 107, 112, 0.34);
+    --hover-bg: rgba(255, 138, 142, 0.08);
+  }
 }
 
 :root[data-theme='dark'][data-palette='red'] {
   --accent: #ff6b70;
   --accent-hover: #ff8a8e;
+  --on-accent: #1f0a0c;
   --focus-ring: rgba(255, 107, 112, 0.34);
-  --user-msg-bg: rgba(229, 72, 77, 0.2);
   --hover-bg: rgba(255, 138, 142, 0.08);
-  --hljs-keyword: #ff8a8e;
 }
 
 :root[data-palette='purple'] {
   --accent: #6c5ce7;
   --accent-hover: #5b4bc4;
+  --on-accent: #ffffff;
   --focus-ring: rgba(108, 92, 231, 0.24);
-  --user-msg-bg: #f0effb;
   --hover-bg: rgba(83, 77, 126, 0.06);
-  --hljs-keyword: #7c3aed;
 }
 
 :root[data-theme='dark'][data-palette='purple'] {
   --accent: #a69aff;
   --accent-hover: #b9b1ff;
+  --on-accent: #16122e;
   --focus-ring: rgba(166, 153, 255, 0.35);
-  --user-msg-bg: rgba(108, 92, 231, 0.18);
   --hover-bg: rgba(186, 177, 255, 0.08);
-  --hljs-keyword: #c4b5fd;
 }
 
 :root[data-palette='pink'] {
   --accent: #d6336c;
   --accent-hover: #b62357;
+  --on-accent: #ffffff;
   --focus-ring: rgba(214, 51, 108, 0.24);
-  --user-msg-bg: #fae8ee;
   --hover-bg: rgba(182, 35, 87, 0.06);
-  --hljs-keyword: #c2255c;
 }
 
 :root[data-theme='dark'][data-palette='pink'] {
   --accent: #f783ac;
   --accent-hover: #faa2c0;
+  --on-accent: #2b0c18;
   --focus-ring: rgba(247, 131, 172, 0.35);
-  --user-msg-bg: rgba(240, 62, 124, 0.18);
   --hover-bg: rgba(250, 162, 192, 0.08);
-  --hljs-keyword: #f783ac;
 }
 
 :root[data-palette='blue'] {
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
+  --on-accent: #ffffff;
   --focus-ring: rgba(37, 99, 235, 0.24);
-  --user-msg-bg: #e9eefb;
   --hover-bg: rgba(29, 78, 216, 0.06);
-  --hljs-keyword: #1e40af;
 }
 
 :root[data-theme='dark'][data-palette='blue'] {
   --accent: #7ca9ff;
   --accent-hover: #9dbdff;
+  --on-accent: #0d1b36;
   --focus-ring: rgba(124, 169, 255, 0.35);
-  --user-msg-bg: rgba(37, 99, 235, 0.24);
   --hover-bg: rgba(157, 189, 255, 0.08);
-  --hljs-keyword: #8ab4ff;
 }
 
 :root[data-palette='green'] {
   --accent: #15803d;
   --accent-hover: #166534;
+  --on-accent: #ffffff;
   --focus-ring: rgba(22, 163, 74, 0.24);
-  --user-msg-bg: #e7f6ec;
   --hover-bg: rgba(21, 128, 61, 0.06);
-  --hljs-keyword: #166534;
 }
 
 :root[data-theme='dark'][data-palette='green'] {
   --accent: #4ade80;
   --accent-hover: #71e09b;
+  --on-accent: #082412;
   --focus-ring: rgba(74, 222, 128, 0.35);
-  --user-msg-bg: rgba(34, 197, 94, 0.2);
   --hover-bg: rgba(113, 224, 155, 0.08);
-  --hljs-keyword: #86efac;
 }
 
 :root[data-palette='orange'] {
   --accent: #c2410c;
   --accent-hover: #9a3412;
+  --on-accent: #ffffff;
   --focus-ring: rgba(234, 88, 12, 0.24);
-  --user-msg-bg: #fceadd;
   --hover-bg: rgba(194, 65, 12, 0.06);
-  --hljs-keyword: #c2410c;
 }
 
 :root[data-theme='dark'][data-palette='orange'] {
   --accent: #ffa94d;
   --accent-hover: #ffc078;
+  --on-accent: #2b1404;
   --focus-ring: rgba(255, 169, 77, 0.35);
-  --user-msg-bg: rgba(249, 115, 22, 0.2);
   --hover-bg: rgba(255, 192, 120, 0.08);
-  --hljs-keyword: #ffa94d;
 }
 
 * {
@@ -296,12 +256,9 @@ textarea,
 }
 
 button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
 [role="button"]:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--accent) !important;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
   box-shadow: 0 0 0 4px var(--focus-ring);
 }
@@ -315,7 +272,7 @@ html, body, #root {
   height: 100%;
   overflow: hidden;
   background: var(--bg-primary);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: var(--font-sans);
   color: var(--text-primary);
 }
 
@@ -323,76 +280,6 @@ html, body, #root {
   width: 100%;
   height: 100%;
   position: relative;
-}
-
-/* Pet Bubbles */
-.pet-bubble {
-  position: absolute;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  padding: var(--space-4) var(--space-5);
-  box-shadow: var(--shadow-sm);
-  font-size: 12px;
-  color: var(--text-primary);
-  max-width: 240px;
-  z-index: 9998;
-  animation: bubble-in 0.2s ease-out;
-  cursor: pointer;
-}
-
-@keyframes bubble-in {
-  from { opacity: 0; transform: translateY(4px) scale(0.95); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.clipboard-bubble {
-  pointer-events: auto;
-}
-
-.clipboard-bubble-text {
-  margin-bottom: var(--space-3);
-  word-break: break-all;
-  color: var(--text-secondary);
-  line-height: 1.4;
-}
-
-.clipboard-bubble-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.clipboard-bubble-actions button {
-  border: none;
-  background: var(--hover-bg);
-  border-radius: var(--radius-sm);
-  padding: 3px 8px;
-  font-size: var(--font-xs);
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: background 100ms;
-}
-
-.clipboard-bubble-actions button:hover {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.file-error-bubble {
-  display: flex;
-  max-width: 280px;
-  align-items: flex-start;
-  gap: var(--space-4);
-  border-color: var(--error-border);
-  color: var(--error);
-}
-
-.file-error-bubble button {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: currentColor;
-  cursor: pointer;
 }
 
 @media (pointer: coarse) {

@@ -8,10 +8,11 @@ export const SMART_VIEWS: { id: SmartView; label: string }[] = [
   { id: 'unplanned', label: '待规划' },
   { id: 'all', label: '全部' },
   { id: 'overdue', label: '过期' },
+  { id: 'stats', label: '数据统计' },
   { id: 'done', label: '已完成' }
 ]
 
-export const SMART_ICONS: Record<SmartView, IconName> = { today: 'today', tomorrow: 'today', week: 'week', nextWeek: 'week', overdue: 'clock', unplanned: 'unplanned', all: 'all', done: 'done' }
+export const SMART_ICONS: Record<SmartView, IconName> = { today: 'today', tomorrow: 'today', week: 'week', nextWeek: 'week', overdue: 'clock', unplanned: 'unplanned', all: 'all', done: 'done', stats: 'chart' }
 
 export const SMART_DESCRIPTIONS: Record<SmartView, string> = {
   today: '执行时间覆盖今天的未完成任务，以及今天完成的任务；不包含更早的过期任务。',
@@ -21,6 +22,7 @@ export const SMART_DESCRIPTIONS: Record<SmartView, string> = {
   unplanned: '开始和截止时间都未设置的任务；安排任一时间后会移出这里。',
   all: '汇总所有清单的任务，默认显示未完成任务。',
   overdue: '截止日期早于今天的任务。',
+  stats: '汇总任务完成趋势、优先级结构与各清单待办分布。',
   done: '已完成任务保留原有清单与时间安排，可以随时恢复。'
 }
 

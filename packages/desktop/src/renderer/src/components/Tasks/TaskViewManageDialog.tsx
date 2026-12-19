@@ -1,6 +1,7 @@
-import { useState, type DragEvent } from 'react'
+import { useRef, useState, type DragEvent } from 'react'
 import type { TaskView } from '@chopchop/shared'
 import TaskIcon, { type IconName } from './TaskIcon'
+import { useModalFocusTrap } from '../common/useModalFocusTrap'
 
 export interface ManageViewEntry { key: string; label: string; icon: IconName; custom?: TaskView }
 
@@ -14,6 +15,8 @@ export default function TaskViewManageDialog({ entries, hidden, onClose, onToggl
   onDeleteView: (view: TaskView) => void
 }) {
   const [order, setOrder] = useState(() => entries.map(entry => entry.key))
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(dialogRef, true)
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ key: string; after: boolean } | null>(null)
   const rows = order.flatMap(key => { const entry = entries.find(item => item.key === key); return entry ? [entry] : [] })
@@ -27,23 +30,23 @@ export default function TaskViewManageDialog({ entries, hidden, onClose, onToggl
   }
   const rowDrag = (entry: ManageViewEntry) => ({
     draggable: true,
-    onDragStart: (event: DragEvent<HTMLElement>) => { setDragKey(entry.key); event.dataTransfer.setData('application/x-chouyu-manage-view', entry.key); event.dataTransfer.effectAllowed = 'move' },
+    onDragStart: (event: DragEvent<HTMLElement>) => { setDragKey(entry.key); event.dataTransfer.setData('application/x-chopchop-manage-view', entry.key); event.dataTransfer.effectAllowed = 'move' },
     onDragEnd: () => { setDragKey(null); setDropTarget(null) },
     onDragOver: (event: DragEvent<HTMLElement>) => {
-      if (dragKey === null || dragKey === entry.key || !event.dataTransfer.types.includes('application/x-chouyu-manage-view')) return
+      if (dragKey === null || dragKey === entry.key || !event.dataTransfer.types.includes('application/x-chopchop-manage-view')) return
       event.preventDefault(); event.dataTransfer.dropEffect = 'move'
       const rect = event.currentTarget.getBoundingClientRect()
       const after = event.clientY > rect.top + rect.height / 2
       setDropTarget(current => current?.key === entry.key && current.after === after ? current : { key: entry.key, after })
     },
     onDrop: (event: DragEvent<HTMLElement>) => {
-      const id = event.dataTransfer.getData('application/x-chouyu-manage-view')
+      const id = event.dataTransfer.getData('application/x-chopchop-manage-view')
       if (id) move(id, entry.key, dropTarget?.key === entry.key ? dropTarget.after : true)
       setDragKey(null); setDropTarget(null)
     }
   })
   return <div className="tasks-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-    <div className="tasks-dialog tasks-view-dialog" role="dialog" aria-modal="true" aria-labelledby="tasks-manage-dialog-title" onMouseDown={event => event.stopPropagation()}>
+    <div ref={dialogRef} className="tasks-dialog tasks-view-dialog" role="dialog" aria-modal="true" aria-labelledby="tasks-manage-dialog-title" onMouseDown={event => event.stopPropagation()}>
       <header className="tasks-dialog-header">
         <h2 id="tasks-manage-dialog-title">管理视图</h2>
         <button type="button" aria-label="关闭管理视图" onClick={onClose}>×</button>

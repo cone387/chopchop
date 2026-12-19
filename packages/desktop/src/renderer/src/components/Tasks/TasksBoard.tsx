@@ -181,13 +181,13 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
     catch (reason) { setMoveError(`移动失败，任务保持原位。${reason instanceof Error ? reason.message : String(reason)}`) }
     finally { savingRef.current = false; setSavingTask(null) }
   }
-  const isColumnDrag = (event: DragEvent<HTMLElement>) => event.dataTransfer.types.includes('application/x-chouyu-task-column')
+  const isColumnDrag = (event: DragEvent<HTMLElement>) => event.dataTransfer.types.includes('application/x-chopchop-task-column')
 
   const dropInto = (event: DragEvent<HTMLElement>, column: BoardColumn) => {
     event.preventDefault()
     if (isColumnDrag(event)) {
       try {
-        const payload = JSON.parse(event.dataTransfer.getData('application/x-chouyu-task-column'))
+        const payload = JSON.parse(event.dataTransfer.getData('application/x-chopchop-task-column'))
         if (payload.scope === scope && typeof payload.key === 'string') {
           const rect = event.currentTarget.getBoundingClientRect()
           if (previewOrderRef.current) saveColumnOrder(previewOrderRef.current)
@@ -243,7 +243,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setDropColumn(null); setColumnTarget(null) } }}
         onDrop={event => dropInto(event, column)}>
         <h3 className="tasks-board-column-title"><button type="button" className="tasks-column-drag-handle" draggable={!savingTask} aria-label={`移动看板列 ${column.label}`} title="拖动调整列位置；Alt + 左右方向键也可移动"
-          onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData('application/x-chouyu-task-column', JSON.stringify({ scope, key: column.key })); event.dataTransfer.effectAllowed = 'move'; setPreview(event, event.currentTarget.closest<HTMLElement>('.tasks-board-column')!); setDraggingColumn(column.key) }}
+          onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData('application/x-chopchop-task-column', JSON.stringify({ scope, key: column.key })); event.dataTransfer.effectAllowed = 'move'; setPreview(event, event.currentTarget.closest<HTMLElement>('.tasks-board-column')!); setDraggingColumn(column.key) }}
           onDragEnd={finishColumnDrag}
           onKeyDown={event => {
             if (!event.altKey || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return

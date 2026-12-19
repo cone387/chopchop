@@ -26,6 +26,8 @@ const COMPLETED_UNITS: { id: RepeatFrequency; label: string }[] = [
   { id: 'monthly', label: '月' }
 ]
 const SPECIAL_REPEAT_PRESETS: { id: TaskRecurrence; label: string }[] = [
+  { id: 'monthly', label: '每月' },
+  { id: 'yearly', label: '每年' },
   { id: 'legalWorkdays', label: '法定工作日' },
   { id: 'legalHolidays', label: '法定节假日' },
   { id: 'weekends', label: '每周末' },

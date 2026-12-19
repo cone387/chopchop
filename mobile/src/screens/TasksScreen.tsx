@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   Modal,
   Pressable,
   RefreshControl,
@@ -8,6 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../theme/theme';
@@ -19,6 +21,7 @@ import OverdueSeriesBanner from '../components/OverdueSeriesBanner';
 import SearchModal from '../components/SearchModal';
 import IconBadge from '../components/IconBadge';
 import {
+  endOfDay,
   getOverdueRecurringGroups,
   groupTasks,
   matchesSelection,
@@ -26,6 +29,7 @@ import {
   sortTasks,
   type TaskSelection,
 } from '../utils/taskHelpers';
+import type { TaskRecord } from '@chopchop/shared';
 
 const BUILTIN_SELECTIONS: { key: TaskSelection; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { key: 'today', label: '今日', icon: 'sunny-outline' },
@@ -61,8 +65,10 @@ export default function TasksScreen() {
     setEditingTask,
     refreshAll,
     loadMoreDone,
+    updateTask,
     completeTask,
     reopenTask,
+    deleteTask,
     toggleChecklistItem,
     completeOverdueSeries,
     deleteOverdueSeries,
@@ -74,6 +80,25 @@ export default function TasksScreen() {
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [createSeed, setCreateSeed] = useState<TaskEditorSeed | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [todayCelebrated, setTodayCelebrated] = useState(false);
+  const [undoToast, setUndoToast] = useState<{
+    text: string;
+    onUndo: () => void;
+  } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showUndoToast = (text: string, onUndo: () => void) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast({ text, onUndo });
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 4200);
+  };
+
+  useEffect(() => () => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+  }, []);
 
   const projectMap = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects]);
 
@@ -110,6 +135,60 @@ export default function TasksScreen() {
 
   const title = selectionTitle(selection, projects, views);
   const activeProjectId = selection.startsWith('project:') ? selection.slice('project:'.length) : null;
+
+  const todayOpenCount = useMemo(
+    () => tasks.filter(t => t.status === 'open' && matchesSelection(t, 'today', projects, views)).length,
+    [tasks, projects, views]
+  );
+
+  useEffect(() => {
+    if (selection !== 'today' || todayOpenCount > 0) {
+      setTodayCelebrated(false);
+    }
+  }, [selection, todayOpenCount]);
+
+  const handleToggleTask = (task: TaskRecord) => {
+    if (task.status === 'done') {
+      void reopenTask(task.id);
+      return;
+    }
+    const wasLastToday =
+      selection === 'today' &&
+      todayOpenCount === 1 &&
+      matchesSelection(task, 'today', projects, views);
+    void completeTask(task.id);
+    if (wasLastToday) setTodayCelebrated(true);
+    showUndoToast(`已完成「${task.title}」`, () => {
+      void reopenTask(task.id);
+    });
+  };
+
+  const handlePostponeTomorrow = (task: TaskRecord) => {
+    const prevDue = task.dueAt;
+    const tomorrowBase = new Date(Date.now() + 86_400_000);
+    let nextDue = endOfDay(tomorrowBase.getTime());
+    if (prevDue != null) {
+      const old = new Date(prevDue);
+      tomorrowBase.setHours(old.getHours(), old.getMinutes(), 0, 0);
+      nextDue = tomorrowBase.getTime();
+    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    void updateTask(task.id, { dueAt: nextDue });
+    showUndoToast(`已将「${task.title}」推迟到明天`, () => {
+      void updateTask(task.id, { dueAt: prevDue });
+    });
+  };
+
+  const handleConfirmDelete = (task: TaskRecord) => {
+    Alert.alert('删除任务', `确定将「${task.title}」移入回收站吗？`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => void deleteTask(task.id),
+      },
+    ]);
+  };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bgPrimary }]} edges={['top']}>
@@ -291,15 +370,34 @@ export default function TasksScreen() {
           />
 
           {filteredTasks.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <Ionicons name="checkmark-circle-outline" size={44} color={colors.textMuted} />
-              <Text style={[styles.emptyTitle, { color: colors.textSecondary }]}>
-                当前视图暂无待办
-              </Text>
-              <Text style={[styles.emptySub, { color: colors.textMuted }]}>
-                点击右下角 + 快速记录一条新任务
-              </Text>
-            </View>
+            todayCelebrated && selection === 'today' ? (
+              <View
+                style={[
+                  styles.celebrateBox,
+                  { backgroundColor: colors.bgCard, borderColor: colors.accent },
+                ]}
+              >
+                <View style={[styles.celebrateTag, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[styles.celebrateTagText, { color: colors.accent }]}>今日清零</Text>
+                </View>
+                <Text style={[styles.celebrateTitle, { color: colors.textPrimary }]}>
+                  今天的待办，麻溜清空！
+                </Text>
+                <Text style={[styles.celebrateSub, { color: colors.textSecondary }]}>
+                  一个接一个，今天全部搞定。好好歇会儿，或者顺手记录下一件事。
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.emptyBox}>
+                <Ionicons name="checkmark-circle-outline" size={44} color={colors.textMuted} />
+                <Text style={[styles.emptyTitle, { color: colors.textSecondary }]}>
+                  当前视图暂无待办
+                </Text>
+                <Text style={[styles.emptySub, { color: colors.textMuted }]}>
+                  点击右下角 + 快速记录一条新任务
+                </Text>
+              </View>
+            )
           ) : (
             listSections.map(section => (
               <View key={section.key} style={styles.sectionBlock}>
@@ -320,9 +418,9 @@ export default function TasksScreen() {
                     project={task.projectId ? projectMap.get(task.projectId) : null}
                     fields={fields}
                     onPress={() => setEditingTask(task)}
-                    onToggleComplete={() =>
-                      task.status === 'done' ? void reopenTask(task.id) : void completeTask(task.id)
-                    }
+                    onToggleComplete={() => handleToggleTask(task)}
+                    onPostponeTomorrow={() => handlePostponeTomorrow(task)}
+                    onDelete={() => handleConfirmDelete(task)}
                     onToggleChecklistItem={(itemId, done) =>
                       void toggleChecklistItem(task.id, itemId, done)
                     }
@@ -380,9 +478,7 @@ export default function TasksScreen() {
                       fields={fields}
                       compact
                       onPress={() => setEditingTask(task)}
-                      onToggleComplete={() =>
-                        task.status === 'done' ? void reopenTask(task.id) : void completeTask(task.id)
-                      }
+                      onToggleComplete={() => handleToggleTask(task)}
                       onToggleChecklistItem={(itemId, done) =>
                         void toggleChecklistItem(task.id, itemId, done)
                       }
@@ -394,6 +490,34 @@ export default function TasksScreen() {
           )}
         </ScrollView>
       )}
+
+      {/* Undo Toast Bar */}
+      {undoToast ? (
+        <View
+          style={[
+            styles.undoToast,
+            { backgroundColor: colors.bgElevated, borderColor: colors.border },
+          ]}
+        >
+          <Ionicons name="checkmark-circle" size={17} color={colors.success} />
+          <Text style={[styles.undoToastText, { color: colors.textPrimary }]} numberOfLines={1}>
+            {undoToast.text}
+          </Text>
+          <Pressable
+            hitSlop={8}
+            onPress={() => {
+              const fn = undoToast.onUndo;
+              setUndoToast(null);
+              fn();
+            }}
+          >
+            <Text style={[styles.undoToastBtn, { color: colors.accent }]}>撤销</Text>
+          </Pressable>
+          <Pressable hitSlop={8} onPress={() => setUndoToast(null)}>
+            <Ionicons name="close" size={16} color={colors.textMuted} />
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* Floating Quick-Add Button */}
       <Pressable
@@ -760,6 +884,64 @@ const styles = StyleSheet.create({
   },
   emptySub: {
     fontSize: 13,
+  },
+  celebrateBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 44,
+    paddingHorizontal: 24,
+    marginTop: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 8,
+  },
+  celebrateTag: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  celebrateTagText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  celebrateTitle: {
+    fontSize: 19,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  celebrateSub: {
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
+  },
+  undoToast: {
+    position: 'absolute',
+    left: 16,
+    right: 88,
+    bottom: 24,
+    minHeight: 46,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 13,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 5,
+  },
+  undoToastText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  undoToastBtn: {
+    fontSize: 13,
+    fontWeight: '700',
+    paddingHorizontal: 4,
   },
   loadMoreBtn: {
     height: 44,

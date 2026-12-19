@@ -3,7 +3,7 @@ export type IconName = 'heart' | 'chart' | 'eye' | 'eyeOff' | 'grip' | 'task' | 
 const paths: Record<IconName, string> = {
   heart: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z',
   chart: 'M3 3v18h18M7 16v-5M12 16V6M17 16v-8',
-  sidebar: 'M862.037333 171.093333A85.333333 85.333333 0 0 1 938.666667 256v512a85.333333 85.333333 0 0 1-76.629334 84.906667L853.333333 853.333333H170.666667a85.333333 85.333333 0 0 1-85.333334-85.333333V256a85.333333 85.333333 0 0 1 85.333334-85.333333h682.666666l8.704 0.426666zM170.666667 230.4a25.6 25.6 0 0 0-25.6 25.6v512a25.6 25.6 0 0 0 25.6 25.6h183.466666V230.4H170.666667z m243.2 563.2H853.333333a25.6 25.6 0 0 0 25.6-25.6V256a25.6 25.6 0 0 0-25.6-25.6H413.866667v563.2z',
+  sidebar: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM9 4v16',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   eyeOff: 'M3 3l18 18M10.5 5.1A11 11 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3 4M6 6.5A21 21 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5-1M9 9a4 4 0 0 0 6 6',
   grip: 'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01',
@@ -34,6 +34,6 @@ const paths: Record<IconName, string> = {
 }
 
 export default function TaskIcon({ name }: { name: IconName }) {
-  const filled = name === 'disclosure' || name === 'sidebar'
-  return <svg className="tasks-icon" width="16" height="16" viewBox={name === 'sidebar' ? '0 0 1024 1024' : '0 0 24 24'} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} fill={filled ? 'currentColor' : undefined} strokeWidth={filled ? 0 : name === 'more' ? 3.2 : undefined} /></svg>
+  const filled = name === 'disclosure'
+  return <svg className="tasks-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} fill={filled ? 'currentColor' : undefined} strokeWidth={filled ? 0 : name === 'more' ? 3.2 : undefined} /></svg>
 }

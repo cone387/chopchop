@@ -35,10 +35,9 @@
 #root select:not([multiple]):not([size]):focus-visible,
 #root .tasks-select > summary:focus-visible,
 #root .model-picker-trigger:focus-visible {
-  outline: none !important;
-  border-color: var(--input-border);
-  background-color: var(--hover-bg);
-  box-shadow: none !important;
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 #root select:disabled,

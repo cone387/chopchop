@@ -20,7 +20,7 @@ const FALLBACK_CONFIG: DesktopConfig = {
   serverUrl: 'https://chop.cone387.top',
   deviceToken: null,
   theme: 'system',
-  palette: 'default',
+  palette: 'red',
   notificationsEnabled: true,
   trayFlashEnabled: true,
   soundEnabled: false,

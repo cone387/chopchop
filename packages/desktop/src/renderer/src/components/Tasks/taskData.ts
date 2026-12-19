@@ -1,6 +1,6 @@
 import { taskScheduleBounds } from '@chopchop/shared'
 
-export type SmartTaskView = 'unplanned' | 'today' | 'tomorrow' | 'week' | 'nextWeek' | 'overdue' | 'all' | 'done'
+export type SmartTaskView = 'unplanned' | 'today' | 'tomorrow' | 'week' | 'nextWeek' | 'overdue' | 'all' | 'done' | 'stats'
 export type TaskSelection = SmartTaskView | `project:${string}` | `view:${string}`
 
 export class TaskCalendar {

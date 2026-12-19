@@ -7,10 +7,12 @@ import { useTaskData } from './useTaskData'
 import { ChecklistDisplayContext } from './TaskCardChecklist'
 import TaskFieldEditor, { type EditableTaskField } from './TaskFieldEditor'
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import type { TaskDueRange, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
-import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, sortTasks, taskScheduleBounds } from '@chopchop/shared'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import type { DashboardRange, TaskDueRange, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
+import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, sortTasks, taskScheduleBounds } from '@chopchop/shared'
 import TasksBoard, { groupTasks, type BoardGroupMode } from './TasksBoard'
+import TaskStatsView from './TaskStatsView'
+import { useModalFocusTrap } from '../common/useModalFocusTrap'
 import TaskEditorDialog, { type TaskDraft as Draft } from './TaskEditorDialog'
 import TaskFieldsDialog from './TaskFieldsDialog'
 import TaskCollectionDialog from './TaskCollectionDialog'
@@ -81,7 +83,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const [temporaryProjects, setTemporaryProjects] = useState<string[]>([])
   const [temporaryDue, setTemporaryDue] = useState<TaskDueRange>('any')
   const statusFilter = preferences.value.statusFilter
-  const effectiveStatus = selection === 'done' ? 'done' : statusFilter
+  const effectiveStatus = selection === 'done' ? 'done' : selection === 'stats' ? 'open' : statusFilter
   const { tasks, setTasks, doneTasks, setDoneTasks, totalDone, matchedDone, setDoneLimit, loading, hasLoaded, projects, setProjects,
     views, setViews, fields, groups, setGroups, quarantineNotice, activeView, filterPriorities, filterProjects,
     filterDue, doneCounts, changeSeq, reloadRef } = useTaskData({ selection, setSelection, query, groupMode,
@@ -209,6 +211,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const setSortMode = (value: TaskSortMode) => preferences.set('sortMode', value)
   const setHiddenFields = (value: string[] | ((current: string[]) => string[])) => preferences.set('hiddenFields', value)
   const [viewDraft, setViewDraft] = useState<ViewDraft | null>(null)
+  const viewDialogRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(viewDialogRef, Boolean(viewDraft))
+  const [statsRange, setStatsRange] = useState<DashboardRange>(7)
   const [manageViewsOpen, setManageViewsOpen] = useState(false)
   const [viewFilterSaving, setViewFilterSaving] = useState(false)
   const viewFilterSavePending = useRef(false)
@@ -584,8 +589,33 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   }
   const startCreate = () => { setError(''); setDraft(createDraft()) }
   const [quickAddTitle, setQuickAddTitle] = useState('')
+  const [quickAddSmart, setQuickAddSmart] = useState(true)
   const [quickAddBusy, setQuickAddBusy] = useState(false)
   const quickAddInputRef = useRef<HTMLInputElement>(null)
+  const quickAddDefaultProjectId = useMemo(() => {
+    const view = selection.startsWith('view:') ? views.find(item => item.id === selection.slice(5)) : undefined
+    const candidate = selection.startsWith('project:') ? selection.slice(8) : view?.projectIds.length === 1 ? view.projectIds[0] : ''
+    const defaultProjectId = projects.find(project => project.isDefault && !project.archivedAt)?.id ?? projects.find(project => !project.archivedAt)?.id ?? ''
+    return projects.some(project => project.id === candidate && !project.archivedAt) ? candidate : defaultProjectId
+  }, [selection, views, projects])
+  const quickAddPreview = useMemo(() => {
+    const raw = quickAddTitle.trim()
+    if (!quickAddSmart || !raw) return null
+    const parsed = parseTaskLocally({
+      text: raw,
+      defaultProjectId: quickAddDefaultProjectId || null,
+      projects: projects.filter(p => !p.archivedAt).map(p => ({ id: p.id, name: p.name }))
+    })
+    const hasExtras = Boolean(
+      parsed.dueAt != null ||
+      parsed.priority ||
+      (parsed.recurrence && parsed.recurrence !== 'none') ||
+      (parsed.projectId && parsed.projectId !== quickAddDefaultProjectId) ||
+      parsed.checklist?.length ||
+      parsed.reminderTimes?.length
+    )
+    return hasExtras ? parsed : null
+  }, [quickAddSmart, quickAddTitle, quickAddDefaultProjectId, projects])
   const submitQuickAdd = (event: FormEvent) => {
     event.preventDefault()
     const rawText = quickAddTitle.trim()
@@ -595,36 +625,39 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       setError('')
       setDraft(baseDraft)
       setQuickAddTitle('')
+      setQuickAddSmart(true)
       return
     }
     setQuickAddBusy(true)
     setError('')
     const activeProjectHints = projects.filter(p => !p.archivedAt).map(p => ({ id: p.id, name: p.name }))
-    void chopchopClient
-      .parseTaskNaturalLanguage({
-        text: rawText,
-        defaultProjectId: baseDraft.projectId || null,
-        projects: activeProjectHints
-      })
+    const parsePromise = quickAddSmart
+      ? chopchopClient.parseTaskNaturalLanguage({
+          text: rawText,
+          defaultProjectId: baseDraft.projectId || null,
+          projects: activeProjectHints
+        })
+      : Promise.resolve({ title: rawText, source: 'local' as const, summary: '' })
+    void parsePromise
       .then(async parsed => {
         const defaultDueAt = baseDraft.dueDate
           ? new Date(`${baseDraft.dueDate}T${baseDraft.dueTime || '09:00'}`).getTime()
           : null
-        const dueAt = parsed.dueAt !== undefined ? parsed.dueAt : defaultDueAt
-        const startAt = parsed.startAt ?? null
-        const reminderTimes = parsed.reminderTimes ?? []
+        const dueAt = 'dueAt' in parsed && parsed.dueAt !== undefined ? parsed.dueAt : defaultDueAt
+        const startAt = 'startAt' in parsed ? (parsed.startAt ?? null) : null
+        const reminderTimes = 'reminderTimes' in parsed ? (parsed.reminderTimes ?? []) : []
         const saved = await window.electronAPI.tasks.create({
           title: parsed.title || rawText,
-          note: parsed.note ?? '',
-          projectId: parsed.projectId || baseDraft.projectId || null,
-          priority: parsed.priority ?? baseDraft.priority,
+          note: ('note' in parsed ? parsed.note : undefined) ?? '',
+          projectId: ('projectId' in parsed ? parsed.projectId : undefined) || baseDraft.projectId || null,
+          priority: ('priority' in parsed ? parsed.priority : undefined) ?? baseDraft.priority,
           startAt: startAt != null && dueAt != null && startAt > dueAt ? null : startAt,
           dueAt,
           remindAt: reminderTimes[0] ?? null,
           reminderTimes,
-          recurrence: parsed.recurrence ?? 'none',
+          recurrence: ('recurrence' in parsed ? parsed.recurrence : undefined) ?? 'none',
           repeatRule: null,
-          checklist: (parsed.checklist ?? []).map(item => ({
+          checklist: (('checklist' in parsed ? parsed.checklist : undefined) ?? []).map(item => ({
             id: crypto.randomUUID(),
             title: item.title,
             done: false,
@@ -634,6 +667,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           customFields: Object.fromEntries(fields.map(field => [field.id, baseDraft.customFields[field.id] ?? null]))
         })
         setQuickAddTitle('')
+        setQuickAddSmart(true)
         setTasks(current => [saved, ...current.filter(item => item.id !== saved.id)])
         const hidden = !matchesKeywordAndFilter(saved) || effectiveStatus === 'done' || !matchesSelection(saved, selection)
         if (hidden) {
@@ -984,9 +1018,10 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     return () => observer.disconnect()
   }, [hasMoreDone, active, setDoneLimit, doneTasks.length])
 
-  const isBoardMode = selection !== 'done' && mode === 'board'
-  const canCreateDisplayGroup = (mode === 'list' && !listGrouped) || boardGroupMode === 'custom'
-  const listIsEmpty = (selection === 'done' ? doneVisible.length : sorted.length) === 0
+  const isStatsMode = selection === 'stats'
+  const isBoardMode = !isStatsMode && selection !== 'done' && mode === 'board'
+  const canCreateDisplayGroup = !isStatsMode && ((mode === 'list' && !listGrouped) || boardGroupMode === 'custom')
+  const listIsEmpty = !isStatsMode && (selection === 'done' ? doneVisible.length : sorted.length) === 0
   const headingIcon: IconName = selection in SMART_ICONS
     ? SMART_ICONS[selection as SmartView]
     : selection.startsWith('view:')
@@ -1001,12 +1036,14 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       <div ref={viewNavRef} className="tasks-sidebar-view-nav" role="region" aria-label="视图选择" style={sidebarSplit.height === null ? undefined : { maxHeight: sidebarSplit.height }}>
         <ul role="list" className="tasks-smart-views">
           {shownNavEntries.map(entry => {
-            const count = countFor(entry.key)
+            const count = entry.key === 'stats' ? 0 : countFor(entry.key)
             return <li key={entry.key}>
               <button type="button" data-view-selection={entry.key} aria-current={navigationSelection === entry.key || selection === entry.key || undefined} onClick={() => setSelection(entry.key)}>
                 <TaskIcon name={entry.icon} />
                 <span className="tasks-nav-label">{entry.label}</span>
-                {entry.key === 'overdue' && count > 0
+                {entry.key === 'stats'
+                  ? null
+                  : entry.key === 'overdue' && count > 0
                   ? <span className="tasks-overdue-bubble" title={`${count} 条已超时`}>{count}</span>
                   : entry.key === 'unplanned' && count > 0
                   ? <span className="tasks-unplanned-badge" title={`${count} 条待规划`}>{count}</span>
@@ -1025,7 +1062,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
                 <button type="button" className="tasks-more-view-action" aria-label={`编辑视图 ${entry.label}`} title="编辑视图" onClick={() => setViewDraft({ id: entry.custom!.id, groupId: entry.custom!.groupId ?? null, name: entry.custom!.name, projectIds: [...entry.custom!.projectIds], priorities: [...entry.custom!.priorities], dueRange: entry.custom!.dueRange })}><TaskIcon name="edit" /></button>
                 <button type="button" className="tasks-more-view-action tasks-item-menu-danger" aria-label={`删除视图 ${entry.label}`} title="删除视图" onClick={() => removeView(entry.custom!)}><TaskIcon name="trash" /></button>
               </div>
-              : <button key={entry.key} type="button" data-view-selection={entry.key} aria-current={navigationSelection === entry.key || selection === entry.key || undefined} onClick={() => setSelection(entry.key)}><TaskIcon name={entry.icon} /><span className="tasks-nav-label">{entry.label}</span><span className="tasks-count">{countFor(entry.key)}</span></button>)}
+              : <button key={entry.key} type="button" data-view-selection={entry.key} aria-current={navigationSelection === entry.key || selection === entry.key || undefined} onClick={() => setSelection(entry.key)}><TaskIcon name={entry.icon} /><span className="tasks-nav-label">{entry.label}</span>{entry.key !== 'stats' && <span className="tasks-count">{countFor(entry.key)}</span>}</button>)}
             <button type="button" className="tasks-more-view-create" onClick={() => setViewDraft({ ...emptyViewDraft })}><TaskIcon name="plus" />新建自定义视图</button>
           </div>
         </details>
@@ -1136,14 +1173,19 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           </details>
           <span className="tasks-loading-status" role="status" data-loading={loading || undefined}>{loading ? '加载中…' : ''}</span>
         </div>
-        {selection !== 'done' && (
+        {isStatsMode ? (
+          <div className="tasks-tabs-inline" role="group" aria-label="统计范围">
+            <button type="button" className="tasks-tab-inline" aria-pressed={statsRange === 7} onClick={() => setStatsRange(7)}>近 7 天</button>
+            <button type="button" className="tasks-tab-inline" aria-pressed={statsRange === 30} onClick={() => setStatsRange(30)}>近 30 天</button>
+          </div>
+        ) : selection !== 'done' && (
           <div className="tasks-tabs-inline" role="group" aria-label="展示方式">
             <button type="button" className="tasks-tab-inline" aria-pressed={mode === 'list'} onClick={() => setMode('list')}><TaskIcon name="list" />列表</button>
             <button type="button" className="tasks-tab-inline" aria-pressed={mode === 'board'} onClick={() => setMode('board')}><TaskIcon name="board" />看板</button>
           </div>
         )}
       </header>
-      <div className="tasks-toolbar">
+      {!isStatsMode && <div className="tasks-toolbar">
         <div className="tasks-toolbar-group">
           <div className="tasks-create-split">
             <button type="button" className="tasks-create" onClick={startCreate}><TaskIcon name="plus" />新建任务</button>
@@ -1239,50 +1281,87 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           </details>
         </div>
 
-      </div>
+      </div>}
 
-      {query && <div className="tasks-search-context">搜索结果：{query}<button type="button" aria-label="清除任务搜索条件" onClick={() => setQuery('')}>清除</button></div>}
-      {!isBoardMode && selection !== 'done' && quickAddEnabled && hasLoaded && (
-        <form className={`tasks-quick-add${quickAddBusy ? ' is-parsing' : ''}`} onSubmit={submitQuickAdd}>
-          <span className="tasks-quick-add-icon" aria-hidden="true"><TaskIcon name="plus" /></span>
-          <input
-            ref={quickAddInputRef}
-            type="text"
-            className="tasks-quick-add-input"
-            value={quickAddTitle}
-            disabled={quickAddBusy}
-            onChange={e => setQuickAddTitle(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Escape' && quickAddTitle) {
-                e.preventDefault()
-                setQuickAddTitle('')
-              }
-            }}
-            placeholder={`在「${selectionTitle}」输入待办，支持自然语言（如：明天下午3点开周会 高优），回车创建…`}
-            aria-label={`在${selectionTitle}中快速添加任务`}
-          />
-          {quickAddBusy ? (
-            <span className="tasks-quick-add-status" role="status">
-              {chopchopClient.isAiConfigured() ? 'AI 解析中…' : '创建中…'}
-            </span>
-          ) : quickAddTitle.trim() ? (
-            <div className="tasks-quick-add-actions">
-              <button
-                type="button"
-                className="tasks-quick-add-expand"
-                title="展开完整表单（设置时间、提醒、子任务）"
-                onClick={expandQuickAddToDialog}
-              >
-                展开详情
-              </button>
-              <button type="submit" className="tasks-quick-add-submit" disabled={quickAddBusy}>
-                添加
-              </button>
+      {!isStatsMode && query && <div className="tasks-search-context">搜索结果：{query}<button type="button" aria-label="清除任务搜索条件" onClick={() => setQuery('')}>清除</button></div>}
+      {!isStatsMode && !isBoardMode && selection !== 'done' && quickAddEnabled && hasLoaded && (
+        <div className="tasks-quick-add-wrap">
+          <form className={`tasks-quick-add${quickAddBusy ? ' is-parsing' : ''}`} onSubmit={submitQuickAdd}>
+            <span className="tasks-quick-add-icon" aria-hidden="true"><TaskIcon name="plus" /></span>
+            <input
+              ref={quickAddInputRef}
+              type="text"
+              className="tasks-quick-add-input"
+              value={quickAddTitle}
+              disabled={quickAddBusy}
+              onChange={e => {
+                const next = e.target.value
+                setQuickAddTitle(next)
+                if (!next.trim() && !quickAddSmart) setQuickAddSmart(true)
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Escape' && quickAddTitle) {
+                  e.preventDefault()
+                  setQuickAddTitle('')
+                  setQuickAddSmart(true)
+                }
+              }}
+              placeholder={`在「${selectionTitle}」输入待办，支持自然语言（如：明天下午3点开周会 高优），回车创建…`}
+              aria-label={`在${selectionTitle}中快速添加任务`}
+            />
+            {quickAddBusy ? (
+              <span className="tasks-quick-add-status" role="status">
+                {chopchopClient.isAiConfigured() && quickAddSmart ? 'AI 解析中…' : '创建中…'}
+              </span>
+            ) : quickAddTitle.trim() ? (
+              <div className="tasks-quick-add-actions">
+                <button
+                  type="button"
+                  className="tasks-quick-add-expand"
+                  title="展开完整表单（设置时间、提醒、子任务）"
+                  onClick={expandQuickAddToDialog}
+                >
+                  展开详情
+                </button>
+                <button type="submit" className="tasks-quick-add-submit" disabled={quickAddBusy}>
+                  添加
+                </button>
+              </div>
+            ) : (
+              <kbd className="tasks-quick-add-kbd">Enter</kbd>
+            )}
+          </form>
+          {quickAddTitle.trim() && (quickAddPreview?.summary || !quickAddSmart) && (
+            <div className="tasks-quick-add-preview" role="status">
+              {quickAddSmart && quickAddPreview?.summary ? (
+                <>
+                  <span className="tasks-quick-add-spark" aria-hidden="true">✦</span>
+                  <span className="tasks-quick-add-preview-text">
+                    智能识别：<strong>{quickAddPreview.title || quickAddTitle.trim()}</strong> · {quickAddPreview.summary}
+                  </span>
+                  <button
+                    type="button"
+                    className="tasks-quick-add-preview-toggle"
+                    onClick={() => setQuickAddSmart(false)}
+                  >
+                    按原文创建
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="tasks-quick-add-preview-text is-muted">已关闭本次智能识别，回车将按原文直接创建</span>
+                  <button
+                    type="button"
+                    className="tasks-quick-add-preview-toggle"
+                    onClick={() => setQuickAddSmart(true)}
+                  >
+                    重新开启识别
+                  </button>
+                </>
+              )}
             </div>
-          ) : (
-            <kbd className="tasks-quick-add-kbd">Enter</kbd>
           )}
-        </form>
+        </div>
       )}
       {todayCelebration && selection === 'today' && !(listIsEmpty && !isBoardMode) && !draft && hasLoaded && (
         <div className="tasks-today-cleared-banner" role="status">
@@ -1387,7 +1466,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       {draft && <TaskEditorDialog active={active} draft={draft} projects={projects} groups={groups} displayGroups={customGroups} fields={fields} busy={busy || projectBusy} error={error} dialogRef={taskDialogRef} onChange={setDraft} onCreateProject={createDraftProject} onClose={() => { if (!busy && !projectBusy) setDraft(null) }} onSubmit={submitDraft} />}
 
       {viewDraft && <div className="tasks-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setViewDraft(null) }}>
-        <div className="tasks-dialog tasks-view-dialog" role="dialog" aria-modal="true" aria-labelledby="tasks-view-dialog-title" onMouseDown={event => event.stopPropagation()}>
+        <div ref={viewDialogRef} className="tasks-dialog tasks-view-dialog" role="dialog" aria-modal="true" aria-labelledby="tasks-view-dialog-title" onMouseDown={event => event.stopPropagation()}>
           <header className="tasks-dialog-header">
             <h2 id="tasks-view-dialog-title">{viewDraft.id ? '编辑视图' : '新建视图'}</h2>
             <button type="button" aria-label="关闭视图弹窗" onClick={() => setViewDraft(null)}>×</button>
@@ -1451,10 +1530,12 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       {detailMembers && detailMembers.length >= 2 && <OverdueDetails onCompleteAll={() => completeOverdueSeries(detailSeries!, detailMembers)} onDeleteAll={() => void deleteOverdueSeries(detailSeries!, detailMembers)} members={detailMembers} busy={actionPending} completingTasks={completingTasks} error={error} onClose={() => setDetailSeries(null)} onComplete={complete} onDelete={id => void remove(id)} onEdit={task => setDraft(draftFromTask(task))} />}
       {sourcePreview && <TaskSourceDialog source={sourcePreview} onClose={() => setSourcePreview(null)} onChat={onOpenChat} />}
 
-      {(mode === 'board' || listGrouped) && boardGroupMode === 'week' && <p className="tasks-view-description">跨天任务单独展示；单日任务可拖到其他日期改期，跨天任务请编辑起止时间。</p>}
-      {(mode === 'board' || listGrouped) && (boardGroupMode === 'overdue' || boardGroupMode === 'completed') && <p className="tasks-view-description">分组由实际日期自动计算，可在组内拖动排序。</p>}
+      {!isStatsMode && (mode === 'board' || listGrouped) && boardGroupMode === 'week' && <p className="tasks-view-description">跨天任务单独展示；单日任务可拖到其他日期改期，跨天任务请编辑起止时间。</p>}
+      {!isStatsMode && (mode === 'board' || listGrouped) && (boardGroupMode === 'overdue' || boardGroupMode === 'completed') && <p className="tasks-view-description">分组由实际日期自动计算，可在组内拖动排序。</p>}
       {displayGroupDraft && <TaskDisplayGroupDialog key={displayGroupDraft.id} initialName={displayGroupDraft.name} editing={Boolean(displayGroupDraft.id)} onSave={saveDisplayGroup} onCancel={() => setDisplayGroupDraft(null)} />}
-      {!hasLoaded ? <p className="tasks-initial-loading" role="status">正在加载任务…</p> : isBoardMode
+      {!hasLoaded ? <p className="tasks-initial-loading" role="status">正在加载任务…</p> : isStatsMode
+        ? <TaskStatsView tasks={tasks} doneTasks={doneTasks} totalDone={totalDone} projects={projects} range={statsRange} onSelectProject={openProject} onSelectView={setSelection} />
+        : isBoardMode
         ? <TasksBoard renderOverdueCount={renderOverdueCount} active={active} weekPeriod={weekPeriod} orderScope={selection} tasks={listTasks} projects={groupingProjects} fields={displayFields} sortMode={sortMode} doneCounts={doneCounts} groupingFields={fields} customGroups={customGroups} renderGroupActions={renderDisplayGroupActions} onRenameGroup={renameDisplayGroup} onNewGroup={startDisplayGroup} savedOrder={layoutOrder.orders[columnOrderScope] ?? []} onOrder={keys => layoutOrder.save(columnOrderScope, keys)} hideNote={hiddenFields.includes('note')} hideEmptyGroups={hideEmptyGroups} groupMode={boardGroupMode} groupFieldId={groupFieldId}
             onOpenProject={openProject}
             onSource={setSourcePreview}

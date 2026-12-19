@@ -2,7 +2,7 @@
  * Pure (electron-free) helpers for the desktop config file so they can be unit tested.
  */
 
-export type PaletteMode = 'default' | 'red' | 'blue' | 'green' | 'orange' | 'pink'
+export type PaletteMode = 'default' | 'red' | 'blue' | 'green' | 'orange' | 'pink' | 'purple'
 
 export interface WindowBounds {
   width: number
@@ -35,7 +35,7 @@ export interface DesktopConfig {
 
 export const OFFICIAL_SERVER_URL = 'https://chop.cone387.top'
 
-const PALETTES: readonly PaletteMode[] = ['default', 'red', 'blue', 'green', 'orange', 'pink']
+const PALETTES: readonly PaletteMode[] = ['default', 'red', 'blue', 'green', 'orange', 'pink', 'purple']
 const THEMES: readonly DesktopConfig['theme'][] = ['light', 'dark', 'system']
 const BOOLEAN_KEYS = [
   'notificationsEnabled',
@@ -58,7 +58,7 @@ export function defaultConfig(platform: string): DesktopConfig {
     serverUrl: OFFICIAL_SERVER_URL,
     deviceToken: null,
     theme: 'system',
-    palette: 'default',
+    palette: 'red',
     notificationsEnabled: true,
     trayFlashEnabled: true,
     soundEnabled: false,

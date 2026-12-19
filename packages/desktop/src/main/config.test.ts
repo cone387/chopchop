@@ -64,12 +64,15 @@ describe('parseStoredConfig', () => {
       serverUrl: 'https://todo.example.com/',
       deviceToken: 'cc_x',
       theme: 'dark',
+      palette: 'purple',
       soundEnabled: true,
       windowBounds: { width: 900, height: 700, x: 10, y: 20, maximized: true }
     }, 'darwin')
+    expect(current.palette).toBe('red')
     expect(cfg.serverUrl).toBe('https://todo.example.com')
     expect(cfg.deviceToken).toBe('cc_x')
     expect(cfg.theme).toBe('dark')
+    expect(cfg.palette).toBe('purple')
     expect(cfg.soundEnabled).toBe(true)
     expect(cfg.shortcuts.toggleWindow).toBe('CommandOrControl+Shift+T')
     expect(cfg.windowBounds).toEqual({ width: 900, height: 700, x: 10, y: 20, maximized: true })

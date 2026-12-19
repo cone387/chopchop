@@ -1,6 +1,6 @@
 export interface TaskNavConfig { order: string[]; hidden: string[] }
 export const TASK_VIEW_CONFIG_KEY = 'chopchop:task-view-config:v1'
-export const SMART_NAV_ORDER = ['today', 'week', 'unplanned', 'all', 'overdue', 'done'] as const
+export const SMART_NAV_ORDER = ['today', 'week', 'unplanned', 'all', 'overdue', 'stats', 'done'] as const
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string'))] : []
 
