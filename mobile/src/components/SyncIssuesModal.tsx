@@ -1,17 +1,20 @@
 import React, { useState } from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 
 export default function SyncIssuesModal() {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const {
     syncIssues,
@@ -31,7 +34,15 @@ export default function SyncIssuesModal() {
       presentationStyle="pageSheet"
       onRequestClose={() => setSyncIssuesOpen(false)}
     >
-      <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: colors.bgPrimary,
+            paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          },
+        ]}
+      >
         <View style={[styles.header, { backgroundColor: colors.bgCard, borderBottomColor: colors.border }]}>
           <View style={styles.headerLeft}>
             <Ionicons name="alert-circle" size={20} color={colors.danger} />

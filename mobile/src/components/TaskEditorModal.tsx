@@ -11,7 +11,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
   PRIORITY_LABELS,
@@ -72,6 +74,7 @@ function inferRemindChoice(dueAt: number | null, remindAt: number | null): Remin
 }
 
 export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEditorModalProps) {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { projects, fields, createTask, updateTask, completeTask, reopenTask, deleteTask } = useApp();
 
@@ -87,6 +90,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   const [customFields, setCustomFields] = useState<Record<string, string | null>>({});
 
   const [pickerMode, setPickerMode] = useState<'date' | 'time' | null>(null);
+  const [expandedScheduleRow, setExpandedScheduleRow] = useState<'remind' | 'repeat' | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -122,6 +126,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
     }
     setNewChecklistText('');
     setPickerMode(null);
+    setExpandedScheduleRow(null);
   }, [visible, task, seed]);
 
   const activeProjects = projects.filter(p => !p.archivedAt);
@@ -212,28 +217,39 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   };
 
   const dueSummary = formatDueLabel(dueAt);
+  const activeRemindLabel = REMIND_CHOICES.find(c => c.id === remindChoice)?.label ?? '不提醒';
+  const activeRecurrenceLabel = RECURRENCE_LABELS[recurrence] ?? '不重复';
+  const androidTopPad = Platform.OS === 'android' ? insets.top : 0;
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <KeyboardAvoidingView
-        style={[styles.container, { backgroundColor: colors.bgPrimary }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={[styles.container, { backgroundColor: colors.bgPrimary, paddingTop: androidTopPad }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={[styles.header, { backgroundColor: colors.bgCard, borderBottomColor: colors.border }]}>
-          <Pressable onPress={onClose} hitSlop={10}>
+          <Pressable onPress={onClose} hitSlop={10} style={({ pressed }) => pressed && { opacity: 0.6 }}>
             <Text style={[styles.headerBtn, { color: colors.textSecondary }]}>取消</Text>
           </Pressable>
           <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
             {task ? '编辑任务' : '新建任务'}
           </Text>
-          <Pressable onPress={handleSave} disabled={saving} hitSlop={10}>
+          <Pressable
+            onPress={handleSave}
+            disabled={saving}
+            hitSlop={10}
+            style={({ pressed }) => (pressed || saving) && { opacity: 0.6 }}
+          >
             <Text style={[styles.headerBtn, styles.headerSave, { color: colors.accent }]}>
               {saving ? '保存中…' : '保存'}
             </Text>
           </Pressable>
         </View>
 
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom + 28, 44) }]}
+          keyboardShouldPersistTaps="handled"
+        >
           {/* Title & Note */}
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <TextInput
@@ -256,10 +272,10 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
             />
           </View>
 
-          {/* Priority */}
+          {/* Priority (equal-width 3-column selector) */}
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <Text style={[styles.label, { color: colors.textMuted }]}>优先级</Text>
-            <View style={styles.chipWrap}>
+            <View style={styles.priorityRow}>
               {(['high', 'medium', 'low'] as TaskPriority[]).map(p => {
                 const active = priority === p;
                 const pColor =
@@ -267,16 +283,27 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                 return (
                   <Pressable
                     key={p}
-                    style={[
-                      styles.chip,
+                    style={({ pressed }) => [
+                      styles.priorityBtn,
                       {
-                        backgroundColor: active ? `${pColor}22` : colors.bgSecondary,
+                        backgroundColor: active ? `${pColor}1E` : colors.bgSecondary,
                         borderColor: active ? pColor : 'transparent',
+                        opacity: pressed ? 0.78 : 1,
                       },
                     ]}
-                    onPress={() => setPriority(p)}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setPriority(p);
+                    }}
                   >
-                    <Text style={[styles.chipText, { color: active ? pColor : colors.textSecondary }]}>
+                    <View style={[styles.priorityDot, { backgroundColor: pColor }]} />
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: active ? pColor : colors.textSecondary },
+                        active && { fontWeight: '700' },
+                      ]}
+                    >
                       {PRIORITY_LABELS[p]}优先级
                     </Text>
                   </Pressable>
@@ -285,19 +312,27 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
             </View>
           </View>
 
-          {/* Project */}
+          {/* Project (compact single-row horizontal scroll) */}
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <Text style={[styles.label, { color: colors.textMuted }]}>所属项目</Text>
-            <View style={styles.chipWrap}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalChips}
+            >
               <Pressable
-                style={[
+                style={({ pressed }) => [
                   styles.chip,
                   {
                     backgroundColor: projectId === null ? colors.accentSoft : colors.bgSecondary,
                     borderColor: projectId === null ? colors.accent : 'transparent',
+                    opacity: pressed ? 0.78 : 1,
                   },
                 ]}
-                onPress={() => setProjectId(null)}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setProjectId(null);
+                }}
               >
                 <Text style={[styles.chipText, { color: projectId === null ? colors.accent : colors.textSecondary }]}>
                   收件箱
@@ -308,31 +343,33 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                 return (
                   <Pressable
                     key={p.id}
-                    style={[
+                    style={({ pressed }) => [
                       styles.chip,
                       {
                         backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
                         borderColor: active ? colors.accent : 'transparent',
+                        opacity: pressed ? 0.78 : 1,
                       },
                     ]}
-                    onPress={() => setProjectId(p.id)}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setProjectId(p.id);
+                    }}
                   >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <IconBadge
-                        icon={p.icon}
-                        color={p.color}
-                        fallbackIcon="folder-outline"
-                        fallbackColor={active ? colors.accent : colors.textMuted}
-                        size={13}
-                      />
-                      <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
-                        {p.name}
-                      </Text>
-                    </View>
+                    <IconBadge
+                      icon={p.icon}
+                      color={p.color}
+                      fallbackIcon="folder-outline"
+                      fallbackColor={active ? colors.accent : colors.textMuted}
+                      size={13}
+                    />
+                    <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
+                      {p.name}
+                    </Text>
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
           </View>
 
           {/* Due Date & Time */}
@@ -412,61 +449,119 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
             ) : null}
           </View>
 
-          {/* Reminder & Recurrence (enabled when dueAt is set) */}
+          {/* Reminder & Recurrence (collapsible grouped rows instead of chip wall) */}
           {dueAt != null ? (
-            <>
-              <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-                <Text style={[styles.label, { color: colors.textMuted }]}>持续提醒</Text>
-                <View style={styles.chipWrap}>
-                  {REMIND_CHOICES.map(choice => {
-                    const active = remindChoice === choice.id;
-                    return (
-                      <Pressable
-                        key={choice.id}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? colors.warningSoft : colors.bgSecondary,
-                            borderColor: active ? colors.warning : 'transparent',
-                          },
-                        ]}
-                        onPress={() => setRemindChoice(choice.id)}
-                      >
-                        <Text style={[styles.chipText, { color: active ? colors.warning : colors.textSecondary }]}>
-                          {choice.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+            <View style={[styles.groupedCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+              <Pressable
+                style={styles.scheduleRow}
+                onPress={() => setExpandedScheduleRow(curr => (curr === 'remind' ? null : 'remind'))}
+              >
+                <View style={[styles.scheduleIcon, { backgroundColor: colors.warningSoft }]}>
+                  <Ionicons name="notifications-outline" size={16} color={colors.warning} />
                 </View>
-              </View>
+                <Text style={[styles.scheduleRowTitle, { color: colors.textPrimary }]}>持续提醒</Text>
+                <Text
+                  style={[
+                    styles.scheduleRowValue,
+                    { color: remindChoice === 'none' ? colors.textMuted : colors.warning },
+                  ]}
+                >
+                  {activeRemindLabel}
+                </Text>
+                <Ionicons
+                  name={expandedScheduleRow === 'remind' ? 'chevron-up' : 'chevron-down'}
+                  size={16}
+                  color={colors.textMuted}
+                />
+              </Pressable>
 
-              <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-                <Text style={[styles.label, { color: colors.textMuted }]}>重复规则</Text>
-                <View style={styles.chipWrap}>
-                  {RECURRENCE_OPTIONS.map(opt => {
-                    const active = recurrence === opt;
-                    return (
-                      <Pressable
-                        key={opt}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
-                            borderColor: active ? colors.accent : 'transparent',
-                          },
-                        ]}
-                        onPress={() => setRecurrence(opt)}
-                      >
-                        <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
-                          {RECURRENCE_LABELS[opt]}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+              {expandedScheduleRow === 'remind' ? (
+                <View style={[styles.scheduleExpanded, { borderTopColor: colors.divider }]}>
+                  <View style={styles.chipWrap}>
+                    {REMIND_CHOICES.map(choice => {
+                      const active = remindChoice === choice.id;
+                      return (
+                        <Pressable
+                          key={choice.id}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? colors.warningSoft : colors.bgSecondary,
+                              borderColor: active ? colors.warning : 'transparent',
+                            },
+                          ]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setRemindChoice(choice.id);
+                            setExpandedScheduleRow(null);
+                          }}
+                        >
+                          <Text style={[styles.chipText, { color: active ? colors.warning : colors.textSecondary }]}>
+                            {choice.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
                 </View>
-              </View>
-            </>
+              ) : null}
+
+              <View style={[styles.scheduleDivider, { backgroundColor: colors.divider }]} />
+
+              <Pressable
+                style={styles.scheduleRow}
+                onPress={() => setExpandedScheduleRow(curr => (curr === 'repeat' ? null : 'repeat'))}
+              >
+                <View style={[styles.scheduleIcon, { backgroundColor: colors.accentSoft }]}>
+                  <Ionicons name="repeat-outline" size={16} color={colors.accent} />
+                </View>
+                <Text style={[styles.scheduleRowTitle, { color: colors.textPrimary }]}>重复规则</Text>
+                <Text
+                  style={[
+                    styles.scheduleRowValue,
+                    { color: recurrence === 'none' ? colors.textMuted : colors.accent },
+                  ]}
+                >
+                  {activeRecurrenceLabel}
+                </Text>
+                <Ionicons
+                  name={expandedScheduleRow === 'repeat' ? 'chevron-up' : 'chevron-down'}
+                  size={16}
+                  color={colors.textMuted}
+                />
+              </Pressable>
+
+              {expandedScheduleRow === 'repeat' ? (
+                <View style={[styles.scheduleExpanded, { borderTopColor: colors.divider }]}>
+                  <View style={styles.chipWrap}>
+                    {RECURRENCE_OPTIONS.map(opt => {
+                      const active = recurrence === opt;
+                      return (
+                        <Pressable
+                          key={opt}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
+                              borderColor: active ? colors.accent : 'transparent',
+                            },
+                          ]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setRecurrence(opt);
+                            setExpandedScheduleRow(null);
+                          }}
+                        >
+                          <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
+                            {RECURRENCE_LABELS[opt]}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+            </View>
           ) : null}
 
           {/* Checklist */}
@@ -664,6 +759,68 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+  },
+  priorityRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  priorityBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  priorityDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  horizontalChips: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingVertical: 1,
+  },
+  groupedCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  scheduleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 50,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 10,
+  },
+  scheduleIcon: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scheduleRowTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '500',
+  },
+  scheduleRowValue: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  scheduleDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 52,
+  },
+  scheduleExpanded: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   chip: {
     flexDirection: 'row',

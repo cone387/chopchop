@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -10,7 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
   DUE_RANGE_LABELS,
@@ -36,7 +38,10 @@ interface ProjectsScreenProps {
 const DUE_RANGE_KEYS: TaskDueRange[] = ['any', 'today', 'tomorrow', 'week', 'nextWeek', 'overdue', 'none'];
 
 export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProps) {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const sheetBottomPad = Math.max(insets.bottom, 22);
+  const androidTopPad = Platform.OS === 'android' ? insets.top : 0;
   const {
     tasks,
     projects,
@@ -272,7 +277,9 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                       size={18}
                     />
                     <View style={styles.flex}>
-                      <Text style={[styles.itemTitle, { color: colors.textPrimary }]}>{proj.name}</Text>
+                      <Text style={[styles.itemTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                        {proj.name}
+                      </Text>
                       {proj.excludeFromUnplanned ? (
                         <Text style={[styles.itemSub, { color: colors.textMuted }]}>
                           不计入「未规划」
@@ -313,7 +320,9 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
               >
                 <Ionicons name="funnel-outline" size={17} color={colors.brandMint} />
                 <View style={styles.flex}>
-                  <Text style={[styles.itemTitle, { color: colors.textPrimary }]}>{v.name}</Text>
+                  <Text style={[styles.itemTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {v.name}
+                  </Text>
                   <Text style={[styles.itemSub, { color: colors.textMuted }]}>
                     {DUE_RANGE_LABELS[v.dueRange]}
                     {v.priorities.length
@@ -390,7 +399,9 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
             {archivedProjects.map(proj => (
               <View key={proj.id} style={[styles.itemRow, { borderTopColor: colors.divider }]}>
                 <Ionicons name="archive-outline" size={17} color={colors.textMuted} />
-                <Text style={[styles.itemTitle, styles.flex, { color: colors.textMuted }]}>{proj.name}</Text>
+                <Text style={[styles.itemTitle, styles.flex, { color: colors.textMuted }]} numberOfLines={1}>
+                  {proj.name}
+                </Text>
                 <Pressable onPress={() => void updateProject(proj.id, { archived: false })}>
                   <Text style={{ color: colors.accent, fontSize: 13, fontWeight: '600' }}>取消归档</Text>
                 </Pressable>
@@ -413,45 +424,57 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
       {/* Generic Prompt Modal */}
       <Modal visible={Boolean(promptModal)} transparent animationType="fade" onRequestClose={() => setPromptModal(null)}>
         <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setPromptModal(null)}>
-          <Pressable style={[styles.dialog, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
-            <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>{promptModal?.title}</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
-              value={promptText}
-              onChangeText={setPromptText}
-              placeholder={promptModal?.placeholder}
-              placeholderTextColor={colors.textMuted}
-              autoFocus
-            />
-            <View style={styles.dialogActions}>
-              <Pressable style={styles.dialogBtn} onPress={() => setPromptModal(null)}>
-                <Text style={{ color: colors.textSecondary }}>取消</Text>
-              </Pressable>
-              <Pressable
-                style={[styles.dialogBtn, { backgroundColor: colors.accent }]}
-                onPress={async () => {
-                  const val = promptText.trim();
-                  if (!val || !promptModal) return;
-                  try {
-                    await promptModal.onSubmit(val);
-                    setPromptModal(null);
-                  } catch (err) {
-                    Alert.alert('操作失败', err instanceof Error ? err.message : '请重试');
-                  }
-                }}
-              >
-                <Text style={{ color: colors.onAccent, fontWeight: '600' }}>确定</Text>
-              </Pressable>
-            </View>
-          </Pressable>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.keyboardFill}>
+            <Pressable style={[styles.dialog, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
+              <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>{promptModal?.title}</Text>
+              <TextInput
+                style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
+                value={promptText}
+                onChangeText={setPromptText}
+                placeholder={promptModal?.placeholder}
+                placeholderTextColor={colors.textMuted}
+                autoFocus
+                returnKeyType="done"
+              />
+              <View style={styles.dialogActions}>
+                <Pressable style={styles.dialogBtn} onPress={() => setPromptModal(null)}>
+                  <Text style={{ color: colors.textSecondary }}>取消</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.dialogBtn, { backgroundColor: colors.accent }]}
+                  onPress={async () => {
+                    const val = promptText.trim();
+                    if (!val || !promptModal) return;
+                    try {
+                      await promptModal.onSubmit(val);
+                      setPromptModal(null);
+                    } catch (err) {
+                      Alert.alert('操作失败', err instanceof Error ? err.message : '请重试');
+                    }
+                  }}
+                >
+                  <Text style={{ color: colors.onAccent, fontWeight: '600' }}>确定</Text>
+                </Pressable>
+              </View>
+            </Pressable>
+          </KeyboardAvoidingView>
         </Pressable>
       </Modal>
 
       {/* Project Manage Modal */}
       <Modal visible={Boolean(editingProject)} transparent animationType="slide" onRequestClose={() => setEditingProject(null)}>
-        <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setEditingProject(null)}>
-          <Pressable style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScrollContent}>
+        <Pressable style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]} onPress={() => setEditingProject(null)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.sheetKeyboardWrap}>
+            <Pressable
+              style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border, paddingBottom: sheetBottomPad }]}
+              onPress={e => e.stopPropagation()}
+            >
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.sheetScrollContent}
+              >
               <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>管理项目</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
@@ -576,16 +599,26 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                   <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
                 </Pressable>
               </View>
-            </ScrollView>
-          </Pressable>
+              </ScrollView>
+            </Pressable>
+          </KeyboardAvoidingView>
         </Pressable>
       </Modal>
 
       {/* Group Manage Modal */}
       <Modal visible={Boolean(editingGroup)} transparent animationType="slide" onRequestClose={() => setEditingGroup(null)}>
-        <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setEditingGroup(null)}>
-          <Pressable style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sheetScrollContent}>
+        <Pressable style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]} onPress={() => setEditingGroup(null)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.sheetKeyboardWrap}>
+            <Pressable
+              style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border, paddingBottom: sheetBottomPad }]}
+              onPress={e => e.stopPropagation()}
+            >
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.sheetScrollContent}
+              >
               <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>编辑分组</Text>
               <TextInput
                 style={[styles.input, { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border }]}
@@ -621,15 +654,22 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                   <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
                 </Pressable>
               </View>
-            </ScrollView>
-          </Pressable>
+              </ScrollView>
+            </Pressable>
+          </KeyboardAvoidingView>
         </Pressable>
       </Modal>
 
       {/* Custom View Editor Modal */}
       <Modal visible={viewModalOpen} transparent animationType="slide" onRequestClose={() => setViewModalOpen(false)}>
-        <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setViewModalOpen(false)}>
-          <Pressable style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
+        <Pressable style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]} onPress={() => setViewModalOpen(false)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.sheetKeyboardWrap}>
+            <Pressable
+              style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border, paddingBottom: sheetBottomPad }]}
+              onPress={e => e.stopPropagation()}
+            >
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetScrollContent}>
             <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>
               {editingView ? '编辑视图' : '新建视图'}
             </Text>
@@ -713,14 +753,22 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                 <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
               </Pressable>
             </View>
-          </Pressable>
+              </ScrollView>
+            </Pressable>
+          </KeyboardAvoidingView>
         </Pressable>
       </Modal>
 
       {/* Custom Field Editor Modal */}
       <Modal visible={fieldModalOpen} transparent animationType="slide" onRequestClose={() => setFieldModalOpen(false)}>
-        <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={() => setFieldModalOpen(false)}>
-          <Pressable style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]} onPress={e => e.stopPropagation()}>
+        <Pressable style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]} onPress={() => setFieldModalOpen(false)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.sheetKeyboardWrap}>
+            <Pressable
+              style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border, paddingBottom: sheetBottomPad }]}
+              onPress={e => e.stopPropagation()}
+            >
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetScrollContent}>
             <Text style={[styles.dialogTitle, { color: colors.textPrimary }]}>
               {editingField ? '编辑自定义字段' : '新建自定义字段'}
             </Text>
@@ -766,13 +814,15 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                 <Text style={{ color: colors.onAccent, fontWeight: '600' }}>保存</Text>
               </Pressable>
             </View>
-          </Pressable>
+              </ScrollView>
+            </Pressable>
+          </KeyboardAvoidingView>
         </Pressable>
       </Modal>
 
       {/* Trash Modal */}
       <Modal visible={trashOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTrashOpen(false)}>
-        <View style={[styles.safe, { backgroundColor: colors.bgPrimary }]}>
+        <View style={[styles.safe, { backgroundColor: colors.bgPrimary, paddingTop: androidTopPad }]}>
           <View style={[styles.header, { backgroundColor: colors.bgCard, borderBottomColor: colors.border }]}>
             <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>回收站</Text>
             <Pressable onPress={() => setTrashOpen(false)} hitSlop={10}>
@@ -935,6 +985,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 20,
   },
+  keyboardFill: {
+    width: '100%',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  sheetKeyboardWrap: {
+    width: '100%',
+    maxHeight: '88%',
+  },
+  sheetHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginBottom: 4,
+  },
   dialog: {
     borderRadius: 16,
     borderWidth: 1,
@@ -942,10 +1010,14 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   sheet: {
-    borderRadius: 18,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
     borderWidth: 1,
-    padding: 18,
-    gap: 12,
+    borderBottomWidth: 0,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    gap: 10,
+    maxHeight: '100%',
   },
   dialogTitle: {
     fontSize: 17,

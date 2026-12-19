@@ -3,12 +3,14 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import type { PersistentReminder } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
@@ -39,6 +41,7 @@ function historyStatusLabel(status: PersistentReminder['status']): { label: stri
 }
 
 export default function ReminderModal() {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const {
     reminders,
@@ -116,7 +119,15 @@ export default function ReminderModal() {
       presentationStyle="pageSheet"
       onRequestClose={() => setReminderModalOpen(false)}
     >
-      <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: colors.bgPrimary,
+            paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          },
+        ]}
+      >
         <View style={[styles.header, { backgroundColor: colors.bgCard, borderBottomColor: colors.border }]}>
           <View style={styles.headerLeft}>
             <Ionicons name="notifications" size={20} color={colors.danger} />

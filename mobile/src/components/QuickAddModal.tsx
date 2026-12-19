@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
   PRIORITY_LABELS,
@@ -39,6 +40,7 @@ export default function QuickAddModal({
   onClose,
   onOpenFullEditor,
 }: QuickAddModalProps) {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { createTask, parseTaskText, projects, aiConfigured, isOffline } = useApp();
 
@@ -170,11 +172,18 @@ export default function QuickAddModal({
     <Modal visible={visible} transparent animationType="slide" onRequestClose={resetAndClose}>
       <Pressable style={[styles.backdrop, { backgroundColor: colors.overlay }]} onPress={resetAndClose}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.sheetWrap}
         >
           <Pressable
-            style={[styles.sheet, { backgroundColor: colors.bgCard, borderColor: colors.border }]}
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: colors.bgCard,
+                borderColor: colors.border,
+                paddingBottom: Math.max(insets.bottom, 22),
+              },
+            ]}
             onPress={e => e.stopPropagation()}
           >
             <TextInput

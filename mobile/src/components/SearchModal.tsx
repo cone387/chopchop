@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -8,6 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import type { TaskRecord } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
@@ -30,6 +32,7 @@ export default function SearchModal({
   onSelectSelection,
   onSelectTask,
 }: SearchModalProps) {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const { tasks, doneTasks, projects, views } = useApp();
 
@@ -74,7 +77,15 @@ export default function SearchModal({
       presentationStyle="pageSheet"
       onRequestClose={handleClose}
     >
-      <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: colors.bgPrimary,
+            paddingTop: Platform.OS === 'android' ? insets.top : 0,
+          },
+        ]}
+      >
         <View style={[styles.searchHeader, { backgroundColor: colors.bgCard, borderBottomColor: colors.border }]}>
           <View style={[styles.inputBox, { backgroundColor: colors.bgInput, borderColor: colors.border }]}>
             <Ionicons name="search" size={17} color={colors.textMuted} />

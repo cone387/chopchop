@@ -1,6 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -8,18 +12,41 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { MOBILE_PALETTES, useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { sendTestLocalNotification } from '../services/notifications';
-import type { ThemePreference } from '../services/storage';
+import { getDefaultServerUrl, type ThemePreference } from '../services/storage';
 
-const INTERVAL_PRESETS = [1, 3, 5, 10, 15, 30, 60];
+const INTERVAL_OPTIONS: { minutes: number; label: string }[] = [
+  { minutes: 3, label: '每 3 分钟' },
+  { minutes: 5, label: '每 5 分钟' },
+  { minutes: 10, label: '每 10 分钟' },
+  { minutes: 15, label: '每 15 分钟' },
+  { minutes: 30, label: '每 30 分钟' },
+  { minutes: 60, label: '每 1 小时' },
+];
+
+function formatIntervalLabel(minutes: number): string {
+  if (minutes === 60) return '每 1 小时';
+  return `每 ${minutes} 分钟`;
+}
+
+function formatServerHost(url: string, defaultUrl: string): string {
+  if (url === defaultUrl) return '官方云端';
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 export default function SettingsScreen() {
-  const { colors, preference, palette, setPreference, setPalette } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { colors, isDark, preference, palette, setPreference, setPalette } = useTheme();
   const {
     user,
     serverUrl,
@@ -27,6 +54,7 @@ export default function SettingsScreen() {
     isOffline,
     pendingSyncCount,
     syncIssues,
+    refreshing,
     setSyncIssuesOpen,
     setWelcomeGuideOpen,
     pushStatus,
@@ -38,14 +66,77 @@ export default function SettingsScreen() {
     logout,
   } = useApp();
 
+  const defaultUrl = getDefaultServerUrl();
+  const [intervalSheetOpen, setIntervalSheetOpen] = useState(false);
+  const [pushSheetOpen, setPushSheetOpen] = useState(false);
+  const [serverSheetOpen, setServerSheetOpen] = useState(false);
   const [urlDraft, setUrlDraft] = useState(serverUrl);
   const [savingUrl, setSavingUrl] = useState(false);
+  const [savingInterval, setSavingInterval] = useState(false);
   const [testingPush, setTestingPush] = useState(false);
 
+  useEffect(() => {
+    setUrlDraft(serverUrl);
+  }, [serverUrl]);
+
+  const displayName = user?.name || user?.preferredUsername || user?.email || 'ChopChop 用户';
+  const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U';
+  const activePaletteMeta = MOBILE_PALETTES.find(p => p.id === palette) ?? MOBILE_PALETTES[0];
+  const version = Constants.expoConfig?.version ?? '0.1.0';
+
+  const statusMeta = isOffline
+    ? { label: '离线模式', color: colors.warning, bg: colors.warningSoft }
+    : syncIssues.length > 0
+      ? { label: `${syncIssues.length} 项异常`, color: colors.danger, bg: colors.dangerSoft }
+      : wsConnected
+        ? { label: '已同步', color: colors.success, bg: colors.successSoft }
+        : { label: '重连中', color: colors.warning, bg: colors.warningSoft };
+
+  const syncSubtitle = isOffline
+    ? pendingSyncCount > 0
+      ? `当前离线 · ${pendingSyncCount} 项修改待同步`
+      : '当前处于离线模式，联网后自动同步'
+    : pendingSyncCount > 0
+      ? `有 ${pendingSyncCount} 项本地更改待同步`
+      : wsConnected
+        ? '云端实时同步已连接'
+        : '在线 · 正在重连实时通道';
+
+  const handleSelectTheme = (next: ThemePreference) => {
+    if (next === preference) return;
+    void Haptics.selectionAsync();
+    setPreference(next);
+  };
+
+  const handleSelectPalette = (next: typeof palette) => {
+    if (next === palette) return;
+    void Haptics.selectionAsync();
+    setPalette(next);
+  };
+
+  const handleIntervalChange = async (minutes: number) => {
+    setSavingInterval(true);
+    try {
+      void Haptics.selectionAsync();
+      await updateCloudSettings({ defaultReminderIntervalMinutes: minutes });
+      setIntervalSheetOpen(false);
+    } catch (err) {
+      Alert.alert('保存失败', err instanceof Error ? err.message : '无法同步云端设置');
+    } finally {
+      setSavingInterval(false);
+    }
+  };
+
   const handleSaveServer = async () => {
+    const trimmed = urlDraft.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^\s/]+/i.test(trimmed)) {
+      Alert.alert('地址无效', '请输入以 https:// 或 http:// 开头的完整服务器地址。');
+      return;
+    }
     setSavingUrl(true);
     try {
-      await updateServerUrl(urlDraft);
+      await updateServerUrl(trimmed);
+      setServerSheetOpen(false);
       Alert.alert('已保存', '服务器地址已更新并重新连接。');
     } catch (err) {
       Alert.alert('连接失败', err instanceof Error ? err.message : '请检查地址是否正确');
@@ -54,22 +145,14 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleIntervalChange = async (minutes: number) => {
-    try {
-      await updateCloudSettings({ defaultReminderIntervalMinutes: minutes });
-    } catch (err) {
-      Alert.alert('保存失败', err instanceof Error ? err.message : '无法同步云端设置');
-    }
-  };
-
   const handleReregisterPush = async () => {
     setTestingPush(true);
     try {
       const status = await refreshPushRegistration();
       if (status.registeredWithServer) {
-        Alert.alert('推送已注册', `Token 已绑定到服务器：\n${status.expoPushToken}`);
+        Alert.alert('推送已注册', '本机推送通道已绑定到服务器。');
       } else {
-        Alert.alert('推送未就绪', status.error || '请确认已开启通知权限并在真机 Development Build 中运行。');
+        Alert.alert('推送未就绪', status.error || '请确认已开启系统通知权限并在正式打包版本中运行。');
       }
     } finally {
       setTestingPush(false);
@@ -85,13 +168,22 @@ export default function SettingsScreen() {
   };
 
   const handleLogout = () => {
-    Alert.alert('退出登录', '退出后将清除本机登录状态并注销本机推送，确定继续吗？', [
+    const message =
+      pendingSyncCount > 0
+        ? `当前有 ${pendingSyncCount} 项离线修改尚未同步到服务器，退出登录后这些修改会丢失。建议联网同步后再退出。`
+        : '退出后将清除本机登录状态并注销本机推送，确定继续吗？';
+    Alert.alert(pendingSyncCount > 0 ? '还有修改未同步' : '退出登录', message, [
       { text: '取消', style: 'cancel' },
-      { text: '退出登录', style: 'destructive', onPress: () => void logout() },
+      {
+        text: pendingSyncCount > 0 ? '仍然退出' : '退出登录',
+        style: 'destructive',
+        onPress: () => void logout(),
+      },
     ]);
   };
 
-  const version = Constants.expoConfig?.version ?? '0.1.0';
+  const rowPressedBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.04)';
+  const sheetBottomPad = Math.max(insets.bottom, 20);
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bgPrimary }]} edges={['top']}>
@@ -99,260 +191,564 @@ export default function SettingsScreen() {
         <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>设置</Text>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
-        {/* Account */}
-        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom + 24, 36) }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Account Overview Card */}
+        <View style={[styles.groupCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
           <View style={styles.accountRow}>
             <View style={[styles.avatar, { backgroundColor: colors.accentSoft }]}>
-              <Ionicons name="person" size={22} color={colors.accent} />
+              <Text style={[styles.avatarLetter, { color: colors.accent }]}>{avatarLetter}</Text>
             </View>
-            <View style={styles.flex}>
-              <Text style={[styles.accountName, { color: colors.textPrimary }]}>
-                {user?.name || user?.preferredUsername || 'ChopChop 用户'}
+            <View style={styles.accountMeta}>
+              <Text
+                style={[styles.accountName, { color: colors.textPrimary }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {displayName}
               </Text>
-              <Text style={[styles.accountSub, { color: colors.textMuted }]}>
+              <Text
+                style={[styles.accountSub, { color: colors.textMuted }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
                 {user?.email || user?.id}
               </Text>
             </View>
-            <View
-              style={[
-                styles.statusBadge,
-                { backgroundColor: wsConnected ? colors.successSoft : colors.warningSoft },
-              ]}
-            >
-              <View
-                style={[
-                  styles.statusDot,
-                  { backgroundColor: wsConnected ? colors.success : colors.warning },
-                ]}
-              />
-              <Text
-                style={[
-                  styles.statusText,
-                  { color: wsConnected ? colors.success : colors.warning },
-                ]}
-              >
-                {wsConnected ? '实时已连接' : '重连中'}
-              </Text>
+            <View style={[styles.statusBadge, { backgroundColor: statusMeta.bg }]}>
+              <View style={[styles.statusDot, { backgroundColor: statusMeta.color }]} />
+              <Text style={[styles.statusText, { color: statusMeta.color }]}>{statusMeta.label}</Text>
             </View>
           </View>
         </View>
 
-        {/* Theme */}
-        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>外观与显示</Text>
-          <View style={styles.chipRow}>
-            {(
-              [
-                { id: 'system', label: '跟随系统' },
-                { id: 'light', label: '浅色' },
-                { id: 'dark', label: '深色' },
-              ] as { id: ThemePreference; label: string }[]
-            ).map(item => {
-              const active = preference === item.id;
-              return (
-                <Pressable
-                  key={item.id}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
-                      borderColor: active ? colors.accent : 'transparent',
-                    },
-                  ]}
-                  onPress={() => setPreference(item.id)}
-                >
-                  <Text style={{ color: active ? colors.accent : colors.textSecondary, fontWeight: '600', fontSize: 13 }}>
-                    {item.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+        {/* Section 1: Appearance */}
+        <View style={styles.sectionBlock}>
+          <Text style={[styles.sectionHeader, { color: colors.textMuted }]}>外观与显示</Text>
+          <View style={[styles.groupCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+            <View style={styles.appearanceBlock}>
+              <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>主题模式</Text>
+              <View style={[styles.segmentTrack, { backgroundColor: colors.bgSecondary }]}>
+                {(
+                  [
+                    { id: 'system', label: '跟随系统' },
+                    { id: 'light', label: '浅色' },
+                    { id: 'dark', label: '深色' },
+                  ] as { id: ThemePreference; label: string }[]
+                ).map(opt => {
+                  const active = preference === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      style={({ pressed }) => [
+                        styles.segmentBtn,
+                        active && [
+                          styles.segmentBtnActive,
+                          { backgroundColor: colors.bgCard, borderColor: colors.border },
+                        ],
+                        !active && pressed && { opacity: 0.7 },
+                      ]}
+                      onPress={() => handleSelectTheme(opt.id)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text
+                        style={[
+                          styles.segmentText,
+                          { color: active ? colors.textPrimary : colors.textSecondary },
+                          active && styles.segmentTextActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
 
-          <Text style={[styles.subLabel, { color: colors.textMuted }]}>界面强调色</Text>
-          <View style={styles.chipRow}>
-            {MOBILE_PALETTES.map(item => {
-              const active = palette === item.id;
-              return (
-                <Pressable
-                  key={item.id}
-                  style={[
-                    styles.paletteChip,
-                    {
-                      backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
-                      borderColor: active ? colors.accent : 'transparent',
-                    },
-                  ]}
-                  onPress={() => setPalette(item.id)}
-                >
-                  <View style={[styles.paletteDot, { backgroundColor: item.swatch }]} />
-                  <Text style={{ color: active ? colors.accent : colors.textSecondary, fontWeight: active ? '700' : '500', fontSize: 12 }}>
-                    {item.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
+            <View style={[styles.insetDivider, { backgroundColor: colors.divider }]} />
 
-        {/* Cloud Reminder Interval */}
-        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
-            默认持续提醒间隔（云端同步）
-          </Text>
-          <Text style={[styles.hint, { color: colors.textMuted }]}>
-            未确认的提醒每隔以下时间会再次向你的 iPhone 和桌面端推送
-          </Text>
-          <View style={styles.chipRow}>
-            {INTERVAL_PRESETS.map(mins => {
-              const active = cloudSettings.defaultReminderIntervalMinutes === mins;
-              return (
-                <Pressable
-                  key={mins}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
-                      borderColor: active ? colors.accent : 'transparent',
-                    },
-                  ]}
-                  onPress={() => void handleIntervalChange(mins)}
-                >
-                  <Text style={{ color: active ? colors.accent : colors.textSecondary, fontWeight: '600', fontSize: 13 }}>
-                    {mins} 分钟
-                  </Text>
-                </Pressable>
-              );
-            })}
+            <View style={styles.appearanceBlock}>
+              <View style={styles.rowHeaderInline}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>界面强调色</Text>
+                <Text style={[styles.rowValueMuted, { color: colors.textMuted }]}>
+                  {activePaletteMeta.label}
+                </Text>
+              </View>
+              <View style={styles.swatchRow}>
+                {MOBILE_PALETTES.map(item => {
+                  const active = palette === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      style={({ pressed }) => [
+                        styles.swatchOuter,
+                        active && { borderColor: item.swatch },
+                        pressed && { transform: [{ scale: 0.92 }] },
+                      ]}
+                      onPress={() => handleSelectPalette(item.id)}
+                      accessibilityRole="radio"
+                      accessibilityLabel={item.label}
+                      accessibilityState={{ selected: active }}
+                    >
+                      <View style={[styles.swatchDot, { backgroundColor: item.swatch }]}>
+                        {active ? <Ionicons name="checkmark" size={14} color="#FFFFFF" /> : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
           </View>
         </View>
 
-        {/* Offline Sync & Queue Status */}
-        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>同步与离线缓存</Text>
-          <Text style={[styles.hint, { color: colors.textSecondary }]}>
-            状态：{isOffline ? '当前处于离线模式' : wsConnected ? '实时在线同步中' : '在线（等待实时通道重连）'}
-            {pendingSyncCount > 0 ? ` · ${pendingSyncCount} 条本地更改待同步` : ''}
-          </Text>
-          <View style={styles.btnRow}>
+        {/* Section 2: Reminders & Sync */}
+        <View style={styles.sectionBlock}>
+          <Text style={[styles.sectionHeader, { color: colors.textMuted }]}>提醒与同步</Text>
+          <View style={[styles.groupCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+            {/* Default Reminder Interval */}
             <Pressable
-              style={[styles.actionBtn, { backgroundColor: colors.accentSoft }]}
-              onPress={() => void refreshAll(false)}
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => setIntervalSheetOpen(true)}
+              accessibilityRole="button"
             >
-              <Ionicons name="sync-outline" size={16} color={colors.accent} />
-              <Text style={[styles.actionBtnText, { color: colors.accent }]}>立即同步</Text>
+              <View style={[styles.rowIconBox, { backgroundColor: colors.warningSoft }]}>
+                <Ionicons name="notifications-outline" size={17} color={colors.warning} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>默认持续提醒间隔</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]} numberOfLines={1}>
+                  到期未处理时在多端重复推送
+                </Text>
+              </View>
+              <Text style={[styles.rowValue, { color: colors.textSecondary }]}>
+                {formatIntervalLabel(cloudSettings.defaultReminderIntervalMinutes)}
+              </Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            {/* Cloud Sync */}
+            <View style={styles.listRow}>
+              <View style={[styles.rowIconBox, { backgroundColor: colors.successSoft }]}>
+                <Ionicons name="cloud-done-outline" size={17} color={colors.success} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>云端数据同步</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]} numberOfLines={1}>
+                  {syncSubtitle}
+                </Text>
+              </View>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.inlineActionBtn,
+                  { backgroundColor: colors.bgSecondary, opacity: pressed || refreshing ? 0.65 : 1 },
+                ]}
+                disabled={refreshing}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  void refreshAll(false);
+                }}
+              >
+                {refreshing ? (
+                  <ActivityIndicator size="small" color={colors.textSecondary} />
+                ) : (
+                  <Text style={[styles.inlineActionText, { color: colors.textPrimary }]}>同步</Text>
+                )}
+              </Pressable>
+            </View>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            {/* Sync Issues */}
             <Pressable
-              style={[
-                styles.actionBtn,
-                { backgroundColor: syncIssues.length > 0 ? colors.dangerSoft : colors.bgSecondary },
-              ]}
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
               onPress={() => setSyncIssuesOpen(true)}
+              accessibilityRole="button"
             >
-              <Ionicons
-                name="alert-circle-outline"
-                size={16}
-                color={syncIssues.length > 0 ? colors.danger : colors.textPrimary}
-              />
-              <Text
+              <View
                 style={[
-                  styles.actionBtnText,
-                  { color: syncIssues.length > 0 ? colors.danger : colors.textPrimary },
+                  styles.rowIconBox,
+                  { backgroundColor: syncIssues.length > 0 ? colors.dangerSoft : colors.bgSecondary },
                 ]}
               >
-                同步异常（{syncIssues.length}）
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={17}
+                  color={syncIssues.length > 0 ? colors.danger : colors.textSecondary}
+                />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>同步异常记录</Text>
+              </View>
+              {syncIssues.length > 0 ? (
+                <View style={[styles.countPill, { backgroundColor: colors.danger }]}>
+                  <Text style={styles.countPillText}>{syncIssues.length}</Text>
+                </View>
+              ) : (
+                <Text style={[styles.rowValueMuted, { color: colors.textMuted }]}>无异常</Text>
+              )}
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            {/* Push Diagnostics */}
+            <Pressable
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => setPushSheetOpen(true)}
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowIconBox, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="paper-plane-outline" size={16} color={colors.accent} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>推送通道与诊断</Text>
+              </View>
+              <Text
+                style={[
+                  styles.rowValue,
+                  { color: pushStatus?.registeredWithServer ? colors.success : colors.textMuted },
+                ]}
+              >
+                {pushStatus?.registeredWithServer ? '已就绪' : '未注册'}
               </Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </Pressable>
           </View>
         </View>
 
-        {/* Push Notifications Diagnostic */}
-        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>推送通知（APNs / Expo Push）</Text>
-          <Text style={[styles.hint, { color: colors.textSecondary }]}>
-            状态：
-            {pushStatus?.registeredWithServer
-              ? '已绑定本机推送通道'
-              : pushStatus?.error || '尚未注册（真机打包后自动激活）'}
-          </Text>
-          {pushStatus?.expoPushToken ? (
-            <Text style={[styles.mono, { color: colors.textMuted }]} selectable numberOfLines={2}>
-              {pushStatus.expoPushToken}
-            </Text>
-          ) : null}
-          <View style={styles.btnRow}>
+        {/* Section 3: General & Advanced */}
+        <View style={styles.sectionBlock}>
+          <Text style={[styles.sectionHeader, { color: colors.textMuted }]}>通用与高级</Text>
+          <View style={[styles.groupCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <Pressable
-              style={[styles.actionBtn, { backgroundColor: colors.accentSoft }]}
-              onPress={handleReregisterPush}
-              disabled={testingPush}
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => setWelcomeGuideOpen(true)}
+              accessibilityRole="button"
             >
-              <Ionicons name="refresh-outline" size={16} color={colors.accent} />
-              <Text style={[styles.actionBtnText, { color: colors.accent }]}>重新注册推送</Text>
+              <View style={[styles.rowIconBox, { backgroundColor: colors.bgSecondary }]}>
+                <Ionicons name="compass-outline" size={17} color={colors.textSecondary} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>新手使用引导</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
             </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
             <Pressable
-              style={[styles.actionBtn, { backgroundColor: colors.bgSecondary }]}
-              onPress={handleTestLocal}
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => {
+                setUrlDraft(serverUrl);
+                setServerSheetOpen(true);
+              }}
+              accessibilityRole="button"
             >
-              <Ionicons name="notifications-outline" size={16} color={colors.textPrimary} />
-              <Text style={[styles.actionBtnText, { color: colors.textPrimary }]}>发一条测试通知</Text>
+              <View style={[styles.rowIconBox, { backgroundColor: colors.bgSecondary }]}>
+                <Ionicons name="server-outline" size={16} color={colors.textSecondary} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>服务器设置</Text>
+              </View>
+              <Text
+                style={[styles.rowValue, styles.serverValue, { color: colors.textMuted }]}
+                numberOfLines={1}
+                ellipsizeMode="middle"
+              >
+                {formatServerHost(serverUrl, defaultUrl)}
+              </Text>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            <Pressable
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() =>
+                Alert.alert(
+                  '关于 ChopChop',
+                  `版本 v${version}\n一个接一个，麻溜搞定。\n跨端个人待办与持续提醒助手。`
+                )
+              }
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowIconBox, { backgroundColor: colors.bgSecondary }]}>
+                <Ionicons name="information-circle-outline" size={17} color={colors.textSecondary} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>关于 ChopChop</Text>
+              </View>
+              <Text style={[styles.rowValueMuted, { color: colors.textMuted }]}>v{version}</Text>
             </Pressable>
           </View>
         </View>
 
-        {/* Server URL */}
-        <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-          <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>服务器地址</Text>
-          <View style={styles.serverRow}>
-            <TextInput
-              style={[
-                styles.input,
-                { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
-              ]}
-              value={urlDraft}
-              onChangeText={setUrlDraft}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-            />
-            <Pressable
-              style={[styles.saveBtn, { backgroundColor: colors.accent }]}
-              onPress={handleSaveServer}
-              disabled={savingUrl}
-            >
-              <Text style={{ color: colors.onAccent, fontWeight: '600', fontSize: 13 }}>保存</Text>
-            </Pressable>
-          </View>
-        </View>
-
-        {/* Version & Logout */}
-        <View style={styles.footerBlock}>
-          <Pressable
-            style={[styles.guideBtn, { backgroundColor: colors.bgCard, borderColor: colors.border }]}
-            onPress={() => setWelcomeGuideOpen(true)}
-          >
-            <Ionicons name="compass-outline" size={17} color={colors.accent} />
-            <Text style={[styles.guideText, { color: colors.textPrimary }]}>查看新手使用引导</Text>
-          </Pressable>
-          <Text style={[styles.versionText, { color: colors.textMuted }]}>
-            ChopChop Mobile v{version} · top.cone387.chopchop
-          </Text>
-          <Pressable
-            style={[styles.logoutBtn, { backgroundColor: colors.dangerSoft }]}
-            onPress={handleLogout}
-          >
-            <Ionicons name="log-out-outline" size={18} color={colors.danger} />
-            <Text style={[styles.logoutText, { color: colors.danger }]}>退出登录</Text>
-          </Pressable>
-        </View>
+        {/* Destructive Sign-out Card */}
+        <Pressable
+          style={({ pressed }) => [
+            styles.logoutCard,
+            {
+              backgroundColor: colors.bgCard,
+              borderColor: colors.border,
+              opacity: pressed ? 0.72 : 1,
+            },
+          ]}
+          onPress={handleLogout}
+          accessibilityRole="button"
+        >
+          <Ionicons name="log-out-outline" size={18} color={colors.danger} />
+          <Text style={[styles.logoutText, { color: colors.danger }]}>退出登录</Text>
+        </Pressable>
       </ScrollView>
+
+      {/* Reminder Interval Picker Bottom Sheet */}
+      <Modal
+        visible={intervalSheetOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIntervalSheetOpen(false)}
+      >
+        <Pressable
+          style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]}
+          onPress={() => setIntervalSheetOpen(false)}
+        >
+          <Pressable
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: colors.bgCard,
+                borderColor: colors.border,
+                paddingBottom: sheetBottomPad,
+              },
+            ]}
+            onPress={e => e.stopPropagation()}
+          >
+            <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+            <View style={styles.sheetHeader}>
+              <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>默认持续提醒间隔</Text>
+              <Pressable onPress={() => setIntervalSheetOpen(false)} hitSlop={10}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <Text style={[styles.sheetDesc, { color: colors.textMuted }]}>
+              新到期提醒在未确认前，将按此间隔向你的所有设备重复推送（云端同步）。
+            </Text>
+            <View style={styles.sheetList}>
+              {INTERVAL_OPTIONS.map(opt => {
+                const active = cloudSettings.defaultReminderIntervalMinutes === opt.minutes;
+                return (
+                  <Pressable
+                    key={opt.minutes}
+                    disabled={savingInterval}
+                    style={({ pressed }) => [
+                      styles.sheetOptionRow,
+                      active && { backgroundColor: colors.accentSoft },
+                      !active && pressed && { backgroundColor: rowPressedBg },
+                    ]}
+                    onPress={() => void handleIntervalChange(opt.minutes)}
+                  >
+                    <Text
+                      style={[
+                        styles.sheetOptionText,
+                        { color: active ? colors.accent : colors.textPrimary },
+                        active && { fontWeight: '700' },
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                    {active ? <Ionicons name="checkmark" size={19} color={colors.accent} /> : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Push Diagnostics Bottom Sheet */}
+      <Modal
+        visible={pushSheetOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPushSheetOpen(false)}
+      >
+        <Pressable
+          style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]}
+          onPress={() => setPushSheetOpen(false)}
+        >
+          <Pressable
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: colors.bgCard,
+                borderColor: colors.border,
+                paddingBottom: sheetBottomPad,
+              },
+            ]}
+            onPress={e => e.stopPropagation()}
+          >
+            <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+            <View style={styles.sheetHeader}>
+              <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>推送通道与诊断</Text>
+              <Pressable onPress={() => setPushSheetOpen(false)} hitSlop={10}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <View style={[styles.diagBox, { backgroundColor: colors.bgSecondary }]}>
+              <Text style={[styles.diagLabel, { color: colors.textMuted }]}>当前通道状态</Text>
+              <Text style={[styles.diagValue, { color: colors.textPrimary }]}>
+                {pushStatus?.registeredWithServer
+                  ? '已绑定本机推送通道（APNs / FCM）'
+                  : pushStatus?.error || '尚未注册（真机打包后自动激活）'}
+              </Text>
+              {pushStatus?.expoPushToken ? (
+                <>
+                  <Text style={[styles.diagLabel, { color: colors.textMuted, marginTop: 8 }]}>
+                    设备推送令牌
+                  </Text>
+                  <Text style={[styles.mono, { color: colors.textSecondary }]} selectable numberOfLines={2}>
+                    {pushStatus.expoPushToken}
+                  </Text>
+                </>
+              ) : null}
+            </View>
+            <View style={styles.sheetBtnRow}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.sheetActionBtn,
+                  { backgroundColor: colors.accentSoft, opacity: pressed || testingPush ? 0.7 : 1 },
+                ]}
+                onPress={handleReregisterPush}
+                disabled={testingPush}
+              >
+                {testingPush ? (
+                  <ActivityIndicator size="small" color={colors.accent} />
+                ) : (
+                  <Ionicons name="refresh-outline" size={16} color={colors.accent} />
+                )}
+                <Text style={[styles.sheetActionText, { color: colors.accent }]}>重新注册推送</Text>
+              </Pressable>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.sheetActionBtn,
+                  { backgroundColor: colors.bgSecondary, opacity: pressed ? 0.7 : 1 },
+                ]}
+                onPress={handleTestLocal}
+              >
+                <Ionicons name="notifications-outline" size={16} color={colors.textPrimary} />
+                <Text style={[styles.sheetActionText, { color: colors.textPrimary }]}>发测试通知</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      {/* Server Settings Bottom Sheet (Keyboard-safe) */}
+      <Modal
+        visible={serverSheetOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setServerSheetOpen(false)}
+      >
+        <Pressable
+          style={[styles.sheetBackdrop, { backgroundColor: colors.overlay }]}
+          onPress={() => setServerSheetOpen(false)}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={styles.sheetKeyboardWrap}
+          >
+            <Pressable
+              style={[
+                styles.sheet,
+                {
+                  backgroundColor: colors.bgCard,
+                  borderColor: colors.border,
+                  paddingBottom: sheetBottomPad,
+                },
+              ]}
+              onPress={e => e.stopPropagation()}
+            >
+              <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+              <View style={styles.sheetHeader}>
+                <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>服务器设置</Text>
+                <Pressable onPress={() => setServerSheetOpen(false)} hitSlop={10}>
+                  <Ionicons name="close" size={22} color={colors.textMuted} />
+                </Pressable>
+              </View>
+              <Text style={[styles.sheetDesc, { color: colors.textMuted }]}>
+                默认连接 ChopChop 官方云端服务，仅在自建私有服务端时修改此项。
+              </Text>
+              <TextInput
+                style={[
+                  styles.serverInput,
+                  {
+                    backgroundColor: colors.bgInput,
+                    color: colors.textPrimary,
+                    borderColor: colors.border,
+                  },
+                ]}
+                value={urlDraft}
+                onChangeText={setUrlDraft}
+                placeholder={defaultUrl}
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                returnKeyType="done"
+                onSubmitEditing={() => void handleSaveServer()}
+              />
+              {urlDraft.trim().replace(/\/+$/, '') !== defaultUrl ? (
+                <Pressable
+                  style={styles.resetUrlBtn}
+                  onPress={() => setUrlDraft(defaultUrl)}
+                >
+                  <Text style={[styles.resetUrlText, { color: colors.accent }]}>
+                    恢复官方默认地址
+                  </Text>
+                </Pressable>
+              ) : null}
+              <View style={styles.sheetBtnRow}>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.sheetActionBtn,
+                    { backgroundColor: colors.bgSecondary, opacity: pressed ? 0.7 : 1 },
+                  ]}
+                  onPress={() => setServerSheetOpen(false)}
+                >
+                  <Text style={[styles.sheetActionText, { color: colors.textSecondary }]}>取消</Text>
+                </Pressable>
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.sheetActionBtn,
+                    { backgroundColor: colors.accent, opacity: pressed || savingUrl ? 0.75 : 1 },
+                  ]}
+                  disabled={savingUrl}
+                  onPress={() => void handleSaveServer()}
+                >
+                  {savingUrl ? (
+                    <ActivityIndicator size="small" color={colors.onAccent} />
+                  ) : (
+                    <Text style={[styles.sheetActionText, { color: colors.onAccent }]}>保存并连接</Text>
+                  )}
+                </Pressable>
+              </View>
+            </Pressable>
+          </KeyboardAvoidingView>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  flex: { flex: 1 },
   header: {
     paddingHorizontal: 16,
     paddingVertical: 10,
@@ -361,22 +757,33 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 22,
     fontWeight: '700',
+    letterSpacing: -0.3,
   },
   content: {
-    padding: 16,
-    gap: 14,
-    paddingBottom: 40,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    gap: 18,
   },
-  card: {
+  sectionBlock: {
+    gap: 7,
+  },
+  sectionHeader: {
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 6,
+    letterSpacing: 0.2,
+  },
+  groupCard: {
     borderRadius: 14,
     borderWidth: 1,
-    padding: 15,
-    gap: 10,
+    overflow: 'hidden',
   },
   accountRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
   },
   avatar: {
     width: 44,
@@ -384,6 +791,14 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarLetter: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  accountMeta: {
+    flex: 1,
+    minWidth: 0,
   },
   accountName: {
     fontSize: 16,
@@ -400,6 +815,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 999,
+    flexShrink: 0,
   },
   statusDot: {
     width: 6,
@@ -410,118 +826,251 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
-  sectionTitle: {
+  appearanceBlock: {
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 10,
+  },
+  insetDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 14,
+  },
+  segmentTrack: {
+    flexDirection: 'row',
+    borderRadius: 10,
+    padding: 3,
+    gap: 3,
+  },
+  segmentBtn: {
+    flex: 1,
+    height: 34,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
+  segmentBtnActive: {
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 1,
+  },
+  segmentText: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  segmentTextActive: {
+    fontWeight: '700',
+  },
+  rowHeaderInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  swatchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  swatchOuter: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  swatchDot: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 52,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 11,
+  },
+  rowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 55,
+  },
+  rowIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowBody: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  rowTitle: {
     fontSize: 15,
+    fontWeight: '500',
+  },
+  rowSub: {
+    fontSize: 12,
+  },
+  rowValue: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  rowValueMuted: {
+    fontSize: 13,
+  },
+  serverValue: {
+    maxWidth: 130,
+  },
+  inlineActionBtn: {
+    minWidth: 56,
+    height: 30,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineActionText: {
+    fontSize: 12,
     fontWeight: '600',
   },
-  hint: {
-    fontSize: 12,
-    lineHeight: 18,
+  countPill: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  mono: {
+  countPillText: {
+    color: '#FFFFFF',
     fontSize: 11,
-    fontFamily: 'Courier',
+    fontWeight: '700',
   },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 9,
-    borderWidth: 1,
-  },
-  subLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  paletteChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  paletteDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  btnRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 4,
-  },
-  actionBtn: {
-    flex: 1,
-    height: 38,
-    borderRadius: 9,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  actionBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  serverRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  input: {
-    flex: 1,
-    height: 40,
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    fontSize: 13,
-  },
-  saveBtn: {
-    paddingHorizontal: 16,
-    height: 40,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  footerBlock: {
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 8,
-  },
-  guideBtn: {
-    width: '100%',
-    height: 44,
-    borderRadius: 12,
+  logoutCard: {
+    height: 48,
+    borderRadius: 14,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-  },
-  guideText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  versionText: {
-    fontSize: 12,
-  },
-  logoutBtn: {
-    width: '100%',
-    height: 46,
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
+    marginTop: 2,
   },
   logoutText: {
     fontSize: 15,
+    fontWeight: '600',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  sheetKeyboardWrap: {
+    width: '100%',
+  },
+  sheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    gap: 12,
+  },
+  sheetHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginBottom: 4,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sheetTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  sheetDesc: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  sheetList: {
+    gap: 4,
+  },
+  sheetOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 46,
+    paddingHorizontal: 14,
+    borderRadius: 11,
+  },
+  sheetOptionText: {
+    fontSize: 15,
+    fontWeight: '500',
+  },
+  diagBox: {
+    borderRadius: 12,
+    padding: 14,
+    gap: 4,
+  },
+  diagLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  diagValue: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  mono: {
+    fontSize: 11,
+    fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }),
+    lineHeight: 16,
+  },
+  serverInput: {
+    height: 44,
+    borderRadius: 11,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 14,
+  },
+  resetUrlBtn: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+  },
+  resetUrlText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  sheetBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  sheetActionBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  sheetActionText: {
+    fontSize: 14,
     fontWeight: '600',
   },
 });
