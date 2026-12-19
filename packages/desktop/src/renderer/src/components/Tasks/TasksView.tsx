@@ -23,6 +23,8 @@ import type { TaskSource } from '@chopchop/shared'
 import TaskSourceDialog from './TaskSourceDialog'
 
 import TaskIcon, { type IconName } from './TaskIcon'
+import CollectionIcon from './CollectionIcon'
+import IconPickerPopover, { type IconPickerTarget } from './IconPickerPopover'
 import useTaskMenus from './useTaskMenus'
 import useTaskLayoutOrder from './useTaskLayoutOrder'
 import useTaskViewPreferences from './useTaskViewPreferences'
@@ -729,6 +731,82 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     } finally { favoritePending.current.delete(project.id); setFavoriteSaving([...favoritePending.current]) }
   }
 
+  const [iconPicker, setIconPicker] = useState<IconPickerTarget | null>(null)
+
+  const openProjectIconPicker = (project: TaskProject, anchorEl: HTMLElement) => {
+    const rect = anchorEl.getBoundingClientRect()
+    setIconPicker({
+      kind: 'project',
+      id: project.id,
+      name: project.name,
+      icon: project.icon ?? null,
+      color: project.color ?? null,
+      fallback: 'list',
+      anchorRect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }
+    })
+  }
+
+  const openGroupIconPicker = (group: TaskGroup, anchorEl: HTMLElement) => {
+    const rect = anchorEl.getBoundingClientRect()
+    setIconPicker({
+      kind: 'group',
+      id: group.id,
+      name: group.name,
+      icon: group.icon ?? null,
+      color: group.color ?? null,
+      fallback: 'folder',
+      anchorRect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right }
+    })
+  }
+
+  const applyIconAppearance = async (patch: { icon?: string | null; color?: string | null }) => {
+    if (!iconPicker) return
+    const target = iconPicker
+    if (target.kind === 'project') {
+      if (!window.electronAPI.tasks.setProjectAppearance) return
+      const prev = projects
+      setProjects(current => current.map(item => item.id === target.id ? {
+        ...item,
+        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+        ...(patch.color !== undefined ? { color: patch.color } : {})
+      } : item))
+      try {
+        const saved = await window.electronAPI.tasks.setProjectAppearance(target.id, patch)
+        if (saved) setProjects(current => current.map(item => item.id === saved.id ? saved : item))
+      } catch (reason) {
+        setProjects(prev)
+        setError(`清单图标保存失败：${String(reason)}`)
+      }
+    } else {
+      if (!window.electronAPI.tasks.setGroupAppearance) return
+      const prev = groups
+      setGroups(current => current.map(item => item.id === target.id ? {
+        ...item,
+        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+        ...(patch.color !== undefined ? { color: patch.color } : {})
+      } : item))
+      try {
+        const saved = await window.electronAPI.tasks.setGroupAppearance(target.id, patch)
+        if (saved) setGroups(current => current.map(item => item.id === saved.id ? saved : item))
+      } catch (reason) {
+        setGroups(prev)
+        setError(`分组图标保存失败：${String(reason)}`)
+      }
+    }
+  }
+
+  const liveIconPicker: IconPickerTarget | null = iconPicker
+    ? iconPicker.kind === 'project'
+      ? (() => {
+          const p = projects.find(item => item.id === iconPicker.id)
+          return p ? { ...iconPicker, name: p.name, icon: p.icon ?? null, color: p.color ?? null } : null
+        })()
+      : (() => {
+          const g = groups.find(item => item.id === iconPicker.id)
+          return g ? { ...iconPicker, name: g.name, icon: g.icon ?? null, color: g.color ?? null } : null
+        })()
+    : null
+
   const toggleExcludeFromUnplanned = async (project: TaskProject) => {
     if (!window.electronAPI.tasks.setProjectExcludeFromUnplanned) return
     const prev = projects
@@ -768,7 +846,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         : <>
 
             <button type="button" className="tasks-project-select" {...(favorite ? {} : layoutOrder.handle(projectScope, project.id, projectIds))} aria-current={selection === id || undefined} onClick={() => setSelection(id)}>
-              <TaskIcon name={project.isDefault ? 'inbox' : 'task'} />
+              {project.isDefault && !project.icon && !project.color
+                ? <TaskIcon name="inbox" />
+                : <CollectionIcon icon={project.icon} color={project.color} fallback="list" size={16} />}
               <span className="tasks-nav-label">{project.name}</span>
               <span className="tasks-project-badges">
                 {project.excludeFromUnplanned && <span className="tasks-wishlist-tag" title="愿望清单：未排期任务不计入「待规划」">愿望</span>}
@@ -783,6 +863,10 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             <details className="tasks-project-menu">
               <summary aria-label={`管理清单 ${project.name}`} title="管理清单"><TaskIcon name="more" /></summary>
               <div className="tasks-item-menu-popover">
+                <button type="button" onClick={e => {
+                  const summary = e.currentTarget.closest('details')?.querySelector('summary') as HTMLElement | null
+                  openProjectIconPicker(project, summary ?? e.currentTarget)
+                }}><CollectionIcon icon={project.icon} color={project.color} fallback="star" size={15} />图标与颜色</button>
                 <button type="button" disabled={favoriteSaving.includes(project.id)} aria-label={`${project.isFavorite ? '取消喜欢' : '标记为喜欢'} ${project.name}`} onClick={() => void toggleFavorite(project)}><TaskIcon name="heart" />{project.isFavorite ? '取消喜欢' : '标记为喜欢'}</button>
                 {!project.isDefault && <button type="button" onClick={e => { void toggleExcludeFromUnplanned(project); e.currentTarget.closest('details')?.removeAttribute('open') }}><TaskIcon name="filter" />{project.excludeFromUnplanned ? '计入待规划' : '设为愿望清单'}</button>}
                 <button type="button" aria-label={`重命名 ${project.name}`} onClick={() => setRenaming({ id: project.id, name: project.name, original: project.name, favorite })}><TaskIcon name="edit" />重命名</button>
@@ -975,7 +1059,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         </section>}
         {orderedGroups.map(group => <div {...layoutOrder.drop('sidebar:groups', group.id, sidebarGroupIds)} className="tasks-group-shell" key={group.id} data-group-id={group.id} ref={element => { groupRefs.current[group.id] = element }}>
           <details className="tasks-project-group" open={!closedSidebarGroups.includes(`group:${group.id}`)}>
-            <summary {...layoutOrder.handle('sidebar:groups', group.id, sidebarGroupIds)} onClick={event => { event.preventDefault(); toggleSidebarGroup(`group:${group.id}`) }} aria-label={`折叠或展开分组 ${group.name}`}><span className="tasks-disclosure-icon"><TaskIcon name="disclosure" /></span><span>{group.name}</span></summary>
+            <summary {...layoutOrder.handle('sidebar:groups', group.id, sidebarGroupIds)} onClick={event => { event.preventDefault(); toggleSidebarGroup(`group:${group.id}`) }} aria-label={`折叠或展开分组 ${group.name}`}><span className="tasks-disclosure-icon"><TaskIcon name="disclosure" /></span><CollectionIcon icon={group.icon} color={group.color} fallback="folder" size={14} className="tasks-group-icon" /><span className="tasks-group-name">{group.name}</span></summary>
             <ul role="list">{layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => !project.archivedAt && project.groupId === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id).map(project => renderProject(project))}</ul>
             {!projects.some(project => !project.archivedAt && project.groupId === group.id) && <button type="button" className="tasks-empty-group-add" onClick={() => startGroupProject(group)}><TaskIcon name="plus" />添加第一个清单</button>}
           </details>
@@ -983,6 +1067,10 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             <details className="tasks-project-menu">
               <summary aria-label={`管理分组 ${group.name}`} title="管理分组"><TaskIcon name="more" /></summary>
               <div className="tasks-item-menu-popover">
+                <button type="button" onClick={e => {
+                  const summary = e.currentTarget.closest('details')?.querySelector('summary') as HTMLElement | null
+                  openGroupIconPicker(group, summary ?? e.currentTarget)
+                }}><CollectionIcon icon={group.icon} color={group.color} fallback="folder" size={15} />图标与颜色</button>
                 <button type="button" onClick={() => { setGroupRenaming({ ...group }); setNewGroup(null); setNewProject(null); setError('') }}><TaskIcon name="edit" />重命名</button>
                 {!group.isDefault && <button type="button" className="tasks-item-menu-danger" onClick={() => removeGroup(group)}><TaskIcon name="trash" />删除分组</button>}
               </div>
@@ -1035,7 +1123,15 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       <header className="tasks-page-heading tasks-page-heading-compact">
         <div className="tasks-heading-left">
           {sidebarCollapsed && !hideSidebarHeader && <button ref={sidebarToggleRef} type="button" className="tasks-sidebar-toggle" aria-label="展开任务侧栏" title="展开任务侧栏" aria-expanded="false" aria-controls="tasks-sidebar" onClick={toggleSidebar}><TaskIcon name="sidebar" /></button>}
-          <span className="tasks-heading-icon"><TaskIcon name={headingIcon} /></span>
+          <span className="tasks-heading-icon">
+            {(() => {
+              const activeProject = selection.startsWith('project:') ? projects.find(p => p.id === selection.slice(8)) : null
+              if (activeProject && (!activeProject.isDefault || activeProject.icon || activeProject.color)) {
+                return <CollectionIcon icon={activeProject.icon} color={activeProject.color} fallback="list" size={18} />
+              }
+              return <TaskIcon name={headingIcon} />
+            })()}
+          </span>
           <h1>{periodOptions ? <span className="tasks-period-switch" role="group" aria-label="任务时间范围">
             {periodOptions.map(period => <button key={period.id} type="button" data-task-period={period.id} aria-pressed={selection === period.id} onClick={() => setSelection(period.id)}>{period.label}</button>)}
           </span> : selectionTitle}</h1>
@@ -1331,6 +1427,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0 && draft !== null)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
+    {liveIconPicker && <IconPickerPopover target={liveIconPicker} onChange={patch => void applyIconAppearance(patch)} onClose={() => setIconPicker(null)} />}
     {toast && <div role="status" className="tasks-toast" data-has-undo={toast.undoTaskId ? 'true' : undefined}>
       {toast.undoTaskId && <span className="tasks-toast-check" aria-hidden="true">✓</span>}
       <span className="tasks-toast-text">{toast.text}</span>

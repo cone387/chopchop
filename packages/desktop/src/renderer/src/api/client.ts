@@ -282,6 +282,8 @@ export class ChopChopClient {
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isFavorite: favorite }) }),
       setProjectExcludeFromUnplanned: (id: string, exclude: boolean) =>
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ excludeFromUnplanned: exclude }) }),
+      setProjectAppearance: (id: string, appearance: { icon?: string | null; color?: string | null }) =>
+        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       archiveProject: (id: string, archived: boolean) =>
         this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) }),
       deleteProject: (id: string) => this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -290,6 +292,8 @@ export class ChopChopClient {
       createGroup: (name: string) => this.request('/api/groups', { method: 'POST', body: JSON.stringify({ name }) }),
       renameGroup: (id: string, name: string) =>
         this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+      setGroupAppearance: (id: string, appearance: { icon?: string | null; color?: string | null }) =>
+        this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       deleteGroup: (id: string) => this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
       views: () => this.request('/api/views'),

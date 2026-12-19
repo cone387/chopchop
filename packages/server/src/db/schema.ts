@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS task_groups (
   user_id TEXT NOT NULL,
   id TEXT NOT NULL,
   name TEXT NOT NULL,
+  icon TEXT,
+  color TEXT,
   created_at BIGINT NOT NULL,
   PRIMARY KEY (user_id, id)
 );
@@ -16,6 +18,8 @@ CREATE TABLE IF NOT EXISTS task_projects (
   group_id TEXT,
   is_favorite INTEGER NOT NULL DEFAULT 0,
   exclude_from_unplanned INTEGER NOT NULL DEFAULT 0,
+  icon TEXT,
+  color TEXT,
   archived_at BIGINT,
   created_at BIGINT NOT NULL,
   PRIMARY KEY (user_id, id),
@@ -23,6 +27,10 @@ CREATE TABLE IF NOT EXISTS task_projects (
 );
 
 ALTER TABLE task_projects ADD COLUMN IF NOT EXISTS exclude_from_unplanned INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task_projects ADD COLUMN IF NOT EXISTS icon TEXT;
+ALTER TABLE task_projects ADD COLUMN IF NOT EXISTS color TEXT;
+ALTER TABLE task_groups ADD COLUMN IF NOT EXISTS icon TEXT;
+ALTER TABLE task_groups ADD COLUMN IF NOT EXISTS color TEXT;
 
 CREATE TABLE IF NOT EXISTS task_fields (
   user_id TEXT NOT NULL,

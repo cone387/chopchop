@@ -10,6 +10,8 @@ import {
   matchesTaskView,
   nextTaskOccurrence,
   nextUnfiredReminderAt,
+  normalizeColorId,
+  normalizeIconId,
   parseImportedRepeatRule,
   remindersFiredSummary,
   repeatRuleFor,
@@ -853,6 +855,8 @@ export class PostgresTaskStore {
       groupId: r.group_id != null ? String(r.group_id) : null,
       isFavorite: Number(r.is_favorite) === 1,
       excludeFromUnplanned: Number(r.exclude_from_unplanned ?? 0) === 1,
+      icon: r.icon != null ? String(r.icon) : null,
+      color: r.color != null ? String(r.color) : null,
       ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
       createdAt: Number(r.created_at)
     }
@@ -917,6 +921,31 @@ export class PostgresTaskStore {
     return this.rowToProject(r)
   }
 
+  async setProjectAppearance(userId: string, id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskProject> {
+    const sets: string[] = []
+    const params: unknown[] = [userId, id]
+    if (appearance.icon !== undefined) {
+      params.push(appearance.icon === null ? null : normalizeIconId(appearance.icon))
+      sets.push(`icon = $${params.length}`)
+    }
+    if (appearance.color !== undefined) {
+      params.push(appearance.color === null ? null : normalizeColorId(appearance.color))
+      sets.push(`color = $${params.length}`)
+    }
+    if (!sets.length) {
+      const existing = await this.pool.query(`SELECT * FROM task_projects WHERE user_id = $1 AND id = $2`, [userId, id])
+      if (!existing.rows[0]) throw new Error('清单不存在。')
+      return this.rowToProject(existing.rows[0])
+    }
+    const res = await this.pool.query(
+      `UPDATE task_projects SET ${sets.join(', ')} WHERE user_id = $1 AND id = $2 RETURNING *`,
+      params
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return this.rowToProject(r)
+  }
+
   async archiveProject(userId: string, id: string, archived: boolean, now = Date.now()): Promise<TaskProject> {
     const res = await this.pool.query(
       `UPDATE task_projects SET archived_at = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
@@ -945,16 +974,25 @@ export class PostgresTaskStore {
 
   // ---- Groups ----
 
+  private rowToGroup(r: Record<string, unknown>): TaskGroup {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      icon: r.icon != null ? String(r.icon) : null,
+      color: r.color != null ? String(r.color) : null
+    }
+  }
+
   async groups(userId: string): Promise<TaskGroup[]> {
     const res = await this.pool.query(`SELECT * FROM task_groups WHERE user_id = $1 ORDER BY created_at ASC`, [userId])
-    return res.rows.map(r => ({ id: r.id, name: r.name }))
+    return res.rows.map(r => this.rowToGroup(r))
   }
 
   async createGroup(userId: string, name: string, now = Date.now()): Promise<TaskGroup> {
     const cleanName = assertGroupName(name)
     const id = randomUUID()
     await this.pool.query(`INSERT INTO task_groups (user_id, id, name, created_at) VALUES ($1, $2, $3, $4)`, [userId, id, cleanName, now])
-    return { id, name: cleanName }
+    return { id, name: cleanName, icon: null, color: null }
   }
 
   async renameGroup(userId: string, id: string, name: string): Promise<TaskGroup> {
@@ -962,7 +1000,32 @@ export class PostgresTaskStore {
     const res = await this.pool.query(`UPDATE task_groups SET name = $3 WHERE user_id = $1 AND id = $2 RETURNING *`, [userId, id, cleanName])
     const r = res.rows[0]
     if (!r) throw new Error('分组不存在。')
-    return { id: r.id, name: r.name }
+    return this.rowToGroup(r)
+  }
+
+  async setGroupAppearance(userId: string, id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskGroup> {
+    const sets: string[] = []
+    const params: unknown[] = [userId, id]
+    if (appearance.icon !== undefined) {
+      params.push(appearance.icon === null ? null : normalizeIconId(appearance.icon))
+      sets.push(`icon = $${params.length}`)
+    }
+    if (appearance.color !== undefined) {
+      params.push(appearance.color === null ? null : normalizeColorId(appearance.color))
+      sets.push(`color = $${params.length}`)
+    }
+    if (!sets.length) {
+      const existing = await this.pool.query(`SELECT * FROM task_groups WHERE user_id = $1 AND id = $2`, [userId, id])
+      if (!existing.rows[0]) throw new Error('分组不存在。')
+      return this.rowToGroup(existing.rows[0])
+    }
+    const res = await this.pool.query(
+      `UPDATE task_groups SET ${sets.join(', ')} WHERE user_id = $1 AND id = $2 RETURNING *`,
+      params
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('分组不存在。')
+    return this.rowToGroup(r)
   }
 
   async deleteGroup(userId: string, id: string, now = Date.now()): Promise<void> {
@@ -1113,14 +1176,14 @@ export class PostgresTaskStore {
 
       for (const g of payload.groups ?? []) {
         await client.query(
-          `INSERT INTO task_groups (user_id, id, name, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-          [userId, g.id, g.name, g.created_at ?? Date.now()]
+          `INSERT INTO task_groups (user_id, id, name, icon, color, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
+          [userId, g.id, g.name, normalizeIconId(g.icon), normalizeColorId(g.color), g.created_at ?? Date.now()]
         )
       }
       for (const p of payload.projects ?? []) {
         await client.query(
-          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
-          [userId, p.id, p.name, p.group_id ?? null, p.is_favorite ?? 0, p.archived_at ?? null, p.created_at ?? Date.now()]
+          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, icon, color, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING`,
+          [userId, p.id, p.name, p.group_id ?? null, p.is_favorite ?? 0, p.exclude_from_unplanned ?? 0, normalizeIconId(p.icon), normalizeColorId(p.color), p.archived_at ?? null, p.created_at ?? Date.now()]
         )
       }
       if (payload.movedProjectIds?.length && payload.groups?.[0]?.id) {
@@ -1226,14 +1289,14 @@ export class PostgresTaskStore {
 
       for (const g of groups) {
         await client.query(
-          `INSERT INTO task_groups (user_id, id, name, created_at) VALUES ($1, $2, $3, $4)`,
-          [userId, g.id, g.name, Number(g.created_at ?? Date.now())]
+          `INSERT INTO task_groups (user_id, id, name, icon, color, created_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [userId, g.id, g.name, normalizeIconId(g.icon), normalizeColorId(g.color), Number(g.created_at ?? Date.now())]
         )
       }
       for (const p of projects) {
         await client.query(
-          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [userId, p.id, p.name, p.group_id ?? null, Number(p.is_favorite ?? 0), Number(p.exclude_from_unplanned ?? 0), p.archived_at != null ? Number(p.archived_at) : null, Number(p.created_at ?? Date.now())]
+          `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, icon, color, archived_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [userId, p.id, p.name, p.group_id ?? null, Number(p.is_favorite ?? 0), Number(p.exclude_from_unplanned ?? 0), normalizeIconId(p.icon), normalizeColorId(p.color), p.archived_at != null ? Number(p.archived_at) : null, Number(p.created_at ?? Date.now())]
         )
       }
       for (const f of fields) {

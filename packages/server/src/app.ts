@@ -279,13 +279,24 @@ export async function createChopChopApp(options: {
   })
   app.patch('/api/projects/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    const body = req.body as { name?: string; groupId?: string | null; isFavorite?: boolean; excludeFromUnplanned?: boolean; archived?: boolean }
+    const body = req.body as {
+      name?: string
+      groupId?: string | null
+      isFavorite?: boolean
+      excludeFromUnplanned?: boolean
+      archived?: boolean
+      icon?: string | null
+      color?: string | null
+    }
     let project = null
     if (body.name !== undefined) project = await taskStore.renameProject(req.authUser!.id, id, body.name)
     if (body.groupId !== undefined) project = await taskStore.moveProject(req.authUser!.id, id, body.groupId)
     if (body.isFavorite !== undefined) project = await taskStore.favoriteProject(req.authUser!.id, id, body.isFavorite)
     if (body.excludeFromUnplanned !== undefined) project = await taskStore.setProjectExcludeFromUnplanned(req.authUser!.id, id, body.excludeFromUnplanned)
     if (body.archived !== undefined) project = await taskStore.archiveProject(req.authUser!.id, id, body.archived)
+    if (body.icon !== undefined || body.color !== undefined) {
+      project = await taskStore.setProjectAppearance(req.authUser!.id, id, { icon: body.icon, color: body.color })
+    }
     broadcastTasksChanged(req.authUser!.id)
     return project
   })
@@ -306,8 +317,12 @@ export async function createChopChopApp(options: {
   })
   app.patch('/api/groups/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    const { name } = req.body as { name: string }
-    const g = await taskStore.renameGroup(req.authUser!.id, id, name)
+    const body = req.body as { name?: string; icon?: string | null; color?: string | null }
+    let g = null
+    if (body.name !== undefined) g = await taskStore.renameGroup(req.authUser!.id, id, body.name)
+    if (body.icon !== undefined || body.color !== undefined) {
+      g = await taskStore.setGroupAppearance(req.authUser!.id, id, { icon: body.icon, color: body.color })
+    }
     broadcastTasksChanged(req.authUser!.id)
     return g
   })

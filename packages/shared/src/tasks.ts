@@ -35,6 +35,8 @@ export interface TaskGroup {
   isDefault?: boolean
   id: string
   name: string
+  icon?: string | null
+  color?: string | null
 }
 
 export interface TaskProject {
@@ -44,6 +46,8 @@ export interface TaskProject {
   groupId?: string | null
   id: string
   name: string
+  icon?: string | null
+  color?: string | null
   archivedAt?: number
   createdAt: number
 }
@@ -419,12 +423,14 @@ export interface TasksAPI {
   groups(): Promise<TaskGroup[]>
   createGroup(name: string): Promise<TaskGroup>
   renameGroup(id: string, name: string): Promise<TaskGroup>
+  setGroupAppearance?(id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskGroup>
   deleteGroup(id: string, deleteContents?: boolean): Promise<void>
   moveProject(id: string, groupId: string | null): Promise<TaskProject>
   createProject(name: string, groupId?: string | null): Promise<TaskProject>
   renameProject(id: string, name: string): Promise<TaskProject>
   favoriteProject(id: string, favorite: boolean): Promise<TaskProject>
   setProjectExcludeFromUnplanned?(id: string, exclude: boolean): Promise<TaskProject>
+  setProjectAppearance?(id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskProject>
   archiveProject(id: string, archived: boolean): Promise<TaskProject>
   deleteProject(id: string): Promise<void>
   views(): Promise<TaskView[]>
