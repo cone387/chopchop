@@ -109,7 +109,7 @@ app.whenReady().then(async () => {
 
   fs.writeFileSync(path.join(brandDir, 'chopchop-icon-1024.png'), png1024)
   fs.writeFileSync(path.join(brandDir, 'chopchop-icon-256.png'), png256)
-  fs.writeFileSync(path.join(desktopResDir, 'icon.png'), png256)
+  fs.writeFileSync(path.join(desktopResDir, 'icon.png'), png1024)
   fs.writeFileSync(path.join(desktopResDir, 'tray-normal.png'), png32)
   fs.writeFileSync(path.join(desktopResDir, 'tray-alert.png'), alertPng32)
   fs.writeFileSync(path.join(mobileAssetsDir, 'icon.png'), mobileIconPng)
