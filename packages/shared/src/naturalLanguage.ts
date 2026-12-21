@@ -1,3 +1,5 @@
+import { Lunar, LunarMonth, Solar } from 'lunar-typescript'
+import { nextTaskOccurrence, repeatDescription, type TaskRepeatRule } from './taskScheduling.js'
 import type { TaskPriority, TaskRecurrence } from './tasks.js'
 
 export interface TaskParseProjectHint {
@@ -22,6 +24,7 @@ export interface TaskParseResult {
   dueAt?: number | null
   reminderTimes?: number[]
   recurrence?: TaskRecurrence
+  repeatRule?: TaskRepeatRule | null
   checklist?: { title: string }[]
   source: 'llm' | 'local'
   summary?: string
@@ -68,6 +71,48 @@ function parseCnOrAsciiNumber(raw: string): number {
   return CN_NUM_MAP[raw] ?? Number.NaN
 }
 
+function parseLunarMonth(raw: string): number {
+  if (raw === '正') return 1
+  if (raw === '冬') return 11
+  if (raw === '腊') return 12
+  return parseCnOrAsciiNumber(raw)
+}
+
+function parseLunarDay(raw: string): number {
+  const clean = raw.replace(/[日号]$/, '')
+  if (clean === '二十') return 20
+  if (clean === '三十') return 30
+  if (clean.startsWith('初')) return parseCnOrAsciiNumber(clean.slice(1))
+  if (clean.startsWith('廿')) return 20 + parseCnOrAsciiNumber(clean.slice(1))
+  return parseCnOrAsciiNumber(clean)
+}
+
+function nextLunarYearlyDate(lunarMonth: number, lunarDay: number, baseNow: Date): Date | null {
+  const startYear = Solar.fromDate(baseNow).getLunar().getYear()
+  const todayStart = new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate()).getTime()
+  for (let y = startYear; y <= startYear + 2; y++) {
+    const m = LunarMonth.fromYm(y, lunarMonth) ?? LunarMonth.fromYm(y, Math.abs(lunarMonth))
+    if (!m) continue
+    const solar = Lunar.fromYmd(y, m.getMonth(), Math.min(lunarDay, m.getDayCount())).getSolar()
+    const d = new Date(solar.getYear(), solar.getMonth() - 1, solar.getDay(), 9, 0, 0, 0)
+    if (d.getTime() >= todayStart) return d
+  }
+  return null
+}
+
+function nextLunarMonthlyDate(lunarDay: number, baseNow: Date): Date | null {
+  const baseLunar = Solar.fromDate(baseNow).getLunar()
+  const todayStart = new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate()).getTime()
+  let cursor = LunarMonth.fromYm(baseLunar.getYear(), baseLunar.getMonth())
+  for (let i = 0; i < 6 && cursor; i++) {
+    const solar = Lunar.fromYmd(cursor.getYear(), cursor.getMonth(), Math.min(lunarDay, cursor.getDayCount())).getSolar()
+    const d = new Date(solar.getYear(), solar.getMonth() - 1, solar.getDay(), 9, 0, 0, 0)
+    if (d.getTime() >= todayStart) return d
+    cursor = cursor.next(1)
+  }
+  return null
+}
+
 function formatDueSummary(ts: number, now: number): string {
   const d = new Date(ts)
   const n = new Date(now)
@@ -92,14 +137,12 @@ export function buildTaskParseSummary(
   if (result.priority === 'high') parts.push('高优')
   else if (result.priority === 'low') parts.push('低优')
   if (result.recurrence && result.recurrence !== 'none') {
-    const recLabels: Partial<Record<TaskRecurrence, string>> = {
-      daily: '每天',
-      weekdays: '工作日',
-      weekly: '每周',
-      monthly: '每月',
-      yearly: '每年'
+    try {
+      const desc = repeatDescription(result.recurrence, result.repeatRule ?? null)
+      if (desc && desc !== '不重复') parts.push(desc)
+    } catch {
+      // ignore invalid custom rule in preview
     }
-    if (recLabels[result.recurrence]) parts.push(recLabels[result.recurrence]!)
   }
   if (result.reminderTimes?.length) {
     parts.push('已设提醒')
@@ -128,11 +171,17 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
   let working = original
   let priority: TaskPriority | undefined
   let recurrence: TaskRecurrence | undefined
+  let repeatRule: TaskRepeatRule | null | undefined
   let projectId: string | null | undefined
   let dueDate: Date | null = null
   let hasExplicitTime = false
+  let hasExplicitDate = false
   let reminderOffsetMs: number | null = null
   let wantsReminderAtDue = false
+
+  const baseNow = new Date(now)
+  const makeDay = (offsetDays: number) =>
+    new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate() + offsetDays, 9, 0, 0, 0)
 
   // 1. Project hashtag matching: #清单名
   if (req.projects?.length) {
@@ -157,19 +206,141 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
     working = working.replace(/(?:^|\s)(?:低优先级|低优|不急|!低|p3)(?=\s|$|[，,。！!])/gi, ' ')
   }
 
-  // 3. Recurrence
-  const recPatterns: [RegExp, TaskRecurrence][] = [
-    [/每个?工作日/g, 'weekdays'],
-    [/每天|每日/g, 'daily'],
-    [/每周|每星期/g, 'weekly'],
-    [/每月/g, 'monthly'],
-    [/每年/g, 'yearly']
-  ]
-  for (const [re, rec] of recPatterns) {
-    if (re.test(working)) {
-      recurrence = rec
-      working = working.replace(re, ' ')
-      break
+  // 3. Recurrence (extract date-bearing recurrence phrases before generic date parsing so weekdays/monthDays aren't lost)
+  const lunarYearlyMatch = working.match(
+    /(每年)?\s*农历(闰)?(正|冬|腊|\d{1,2}|[一二三四五六七八九十]{1,2})月(初[一二三四五六七八九十]|十[一二三四五六七八九]|二十|廿[一二三四五六七八九]|三十|\d{1,2}[日号]?)/
+  )
+  const lunarMonthlyMatch = working.match(
+    /(?:每(?:个)?农历月|农历每月)\s*(初[一二三四五六七八九十]|十[一二三四五六七八九]|二十|廿[一二三四五六七八九]|三十|\d{1,2}[日号]?)/
+  )
+  const everyWeekdayMatch = working.match(/每(?:周|星期)([一二三四五六日天])/)
+  const everyMonthDayMatch = working.match(/每月\s*(\d{1,2})\s*[日号]/)
+  const everyMonthEndMatch = working.match(/每月最后一天|每月末/)
+  const customIntervalMatch = working.match(
+    /每(?:隔)?\s*(\d+|[一二两三四五六七八九十]+)\s*个?(分钟|小时|天|日|周|星期|月|年)/
+  )
+
+  if (lunarYearlyMatch) {
+    const isLeap = Boolean(lunarYearlyMatch[2])
+    const m = parseLunarMonth(lunarYearlyMatch[3])
+    const d = parseLunarDay(lunarYearlyMatch[4])
+    if (Number.isInteger(m) && m >= 1 && m <= 12 && Number.isInteger(d) && d >= 1 && d <= 30) {
+      const lunarMonth = isLeap ? -m : m
+      const next = nextLunarYearlyDate(lunarMonth, d, baseNow)
+      if (next) {
+        dueDate = next
+        hasExplicitDate = true
+      }
+      if (lunarYearlyMatch[1]) {
+        recurrence = 'custom'
+        repeatRule = { frequency: 'lunarYearly', interval: 1, basis: 'scheduled', lunarMonth, lunarDay: d }
+      }
+      working = working.replace(lunarYearlyMatch[0], ' ')
+    }
+  } else if (lunarMonthlyMatch) {
+    const d = parseLunarDay(lunarMonthlyMatch[1])
+    if (Number.isInteger(d) && d >= 1 && d <= 30) {
+      recurrence = 'custom'
+      repeatRule = { frequency: 'lunarMonthly', interval: 1, basis: 'scheduled', lunarDay: d }
+      const next = nextLunarMonthlyDate(d, baseNow)
+      if (next) {
+        dueDate = next
+        hasExplicitDate = true
+      }
+      working = working.replace(lunarMonthlyMatch[0], ' ')
+    }
+  } else if (/法定工作日/.test(working)) {
+    recurrence = 'legalWorkdays'
+    working = working.replace(/(?:每个?)?法定工作日(?:每天|每日)?/g, ' ')
+  } else if (/法定节假日/.test(working)) {
+    recurrence = 'legalHolidays'
+    working = working.replace(/(?:每个?)?法定节假日(?:每天|每日)?/g, ' ')
+  } else if (/(?:每个?工作日(?:每天|每日)?|工作日(?:每天|每日))/.test(working)) {
+    recurrence = 'weekdays'
+    working = working.replace(/(?:每个?工作日(?:每天|每日)?|工作日(?:每天|每日))/g, ' ')
+  } else if (/每个?周末/.test(working)) {
+    recurrence = 'weekends'
+    working = working.replace(/每个?周末/g, ' ')
+  } else if (everyWeekdayMatch) {
+    recurrence = 'weekly'
+    const targetDow = WEEKDAY_MAP[everyWeekdayMatch[1]]
+    const curMon = baseNow.getDay() === 0 ? 7 : baseNow.getDay()
+    const tgtMon = targetDow === 0 ? 7 : targetDow
+    let delta = tgtMon - curMon
+    if (delta < 0) delta += 7
+    dueDate = makeDay(delta)
+    working = working.replace(everyWeekdayMatch[0], ' ')
+  } else if (everyMonthDayMatch) {
+    const dayOfMonth = Number(everyMonthDayMatch[1])
+    if (dayOfMonth >= 1 && dayOfMonth <= 31) {
+      recurrence = 'monthly'
+      let year = baseNow.getFullYear()
+      let month = baseNow.getMonth()
+      let lastDay = new Date(year, month + 1, 0).getDate()
+      let candidate = new Date(year, month, Math.min(dayOfMonth, lastDay), 9, 0, 0, 0)
+      if (candidate.getTime() < makeDay(0).getTime()) {
+        month += 1
+        if (month > 11) { month = 0; year += 1 }
+        lastDay = new Date(year, month + 1, 0).getDate()
+        candidate = new Date(year, month, Math.min(dayOfMonth, lastDay), 9, 0, 0, 0)
+      }
+      dueDate = candidate
+      working = working.replace(everyMonthDayMatch[0], ' ')
+    }
+  } else if (everyMonthEndMatch) {
+    recurrence = 'custom'
+    repeatRule = { frequency: 'monthly', interval: 1, basis: 'scheduled', monthDays: [-1] }
+    const lastDay = new Date(baseNow.getFullYear(), baseNow.getMonth() + 1, 0).getDate()
+    dueDate = new Date(baseNow.getFullYear(), baseNow.getMonth(), lastDay, 9, 0, 0, 0)
+    working = working.replace(everyMonthEndMatch[0], ' ')
+  } else if (customIntervalMatch) {
+    const n = parseCnOrAsciiNumber(customIntervalMatch[1])
+    const unit = customIntervalMatch[2]
+    if (Number.isInteger(n) && n >= 1) {
+      if (unit === '分钟' && n <= 1440) {
+        recurrence = 'custom'
+        repeatRule = { frequency: 'minutely', interval: n, basis: 'scheduled' }
+      } else if (unit === '小时' && n <= 720) {
+        recurrence = 'custom'
+        repeatRule = { frequency: 'hourly', interval: n, basis: 'scheduled' }
+      } else if ((unit === '天' || unit === '日') && n <= 365) {
+        recurrence = n === 1 ? 'daily' : 'custom'
+        if (n > 1) repeatRule = { frequency: 'daily', interval: n, basis: 'scheduled' }
+      } else if ((unit === '周' || unit === '星期') && n <= 365) {
+        recurrence = n === 1 ? 'weekly' : 'custom'
+        if (n > 1) repeatRule = { frequency: 'weekly', interval: n, basis: 'scheduled' }
+      } else if (unit === '月' && n <= 365) {
+        recurrence = n === 1 ? 'monthly' : 'custom'
+        if (n > 1) repeatRule = { frequency: 'monthly', interval: n, basis: 'scheduled' }
+      } else if (unit === '年' && n <= 365) {
+        recurrence = n === 1 ? 'yearly' : 'custom'
+        if (n > 1) repeatRule = { frequency: 'yearly', interval: n, basis: 'scheduled' }
+      }
+      if (recurrence) {
+        working = working.replace(customIntervalMatch[0], ' ')
+      }
+    }
+  } else if (/每小时/.test(working)) {
+    recurrence = 'custom'
+    repeatRule = { frequency: 'hourly', interval: 1, basis: 'scheduled' }
+    working = working.replace(/每小时/g, ' ')
+  } else if (/每分钟/.test(working)) {
+    recurrence = 'custom'
+    repeatRule = { frequency: 'minutely', interval: 1, basis: 'scheduled' }
+    working = working.replace(/每分钟/g, ' ')
+  } else {
+    const recPatterns: [RegExp, TaskRecurrence][] = [
+      [/每天|每日/g, 'daily'],
+      [/每周|每星期/g, 'weekly'],
+      [/每月/g, 'monthly'],
+      [/每年/g, 'yearly']
+    ]
+    for (const [re, rec] of recPatterns) {
+      if (re.test(working)) {
+        recurrence = rec
+        working = working.replace(re, ' ')
+        break
+      }
     }
   }
 
@@ -183,18 +354,13 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
       const ms = unit === '分钟' ? n * 60_000 : unit === '小时' ? n * 3_600_000 : n * 86_400_000
       dueDate = new Date(now + ms)
       hasExplicitTime = unit !== '天'
+      hasExplicitDate = true
       if (!hasExplicitTime) dueDate.setHours(9, 0, 0, 0)
       working = working.replace(relMatch[0], ' ')
     }
   }
 
-  // 5. Explicit calendar date (if not already set by relative duration)
-  const baseNow = new Date(now)
-  const makeDay = (offsetDays: number) => {
-    const d = new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate() + offsetDays, 9, 0, 0, 0)
-    return d
-  }
-
+  // 5. Explicit calendar date (if not already set by relative duration or recurrence)
   if (!dueDate) {
     const isoMatch = working.match(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/)
     const cnDateMatch = working.match(/(\d{1,2})月(\d{1,2})[日号]/)
@@ -202,6 +368,7 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
 
     if (isoMatch) {
       dueDate = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), 9, 0, 0, 0)
+      hasExplicitDate = true
       working = working.replace(isoMatch[0], ' ')
     } else if (cnDateMatch) {
       const month = Number(cnDateMatch[1]) - 1
@@ -212,33 +379,41 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
         year += 1
       }
       dueDate = new Date(year, month, day, 9, 0, 0, 0)
+      hasExplicitDate = true
       working = working.replace(cnDateMatch[0], ' ')
     } else if (/大后天/.test(working)) {
       dueDate = makeDay(3)
+      hasExplicitDate = true
       working = working.replace(/大后天/, ' ')
     } else if (/后天/.test(working)) {
       dueDate = makeDay(2)
+      hasExplicitDate = true
       working = working.replace(/后天/, ' ')
     } else if (/明早/.test(working)) {
       dueDate = makeDay(1)
       dueDate.setHours(9, 0, 0, 0)
+      hasExplicitDate = true
       hasExplicitTime = true
       working = working.replace(/明早/, ' ')
     } else if (/明晚/.test(working)) {
       dueDate = makeDay(1)
       dueDate.setHours(20, 0, 0, 0)
+      hasExplicitDate = true
       hasExplicitTime = true
       working = working.replace(/明晚/, ' ')
     } else if (/明天|明日/.test(working)) {
       dueDate = makeDay(1)
+      hasExplicitDate = true
       working = working.replace(/明天|明日/, ' ')
     } else if (/今晚/.test(working)) {
       dueDate = makeDay(0)
       dueDate.setHours(20, 0, 0, 0)
+      hasExplicitDate = true
       hasExplicitTime = true
       working = working.replace(/今晚/, ' ')
     } else if (/今天|今日/.test(working)) {
       dueDate = makeDay(0)
+      hasExplicitDate = true
       working = working.replace(/今天|今日/, ' ')
     } else if (weekMatch) {
       const prefix = weekMatch[1]
@@ -254,6 +429,7 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
         if (delta <= 0) delta += 7
       }
       dueDate = makeDay(delta)
+      hasExplicitDate = true
       working = working.replace(weekMatch[0], ' ')
     }
   }
@@ -282,6 +458,26 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
       dueDate.setHours(hour, minute, 0, 0)
       hasExplicitTime = true
       working = working.replace(timeMatch[0], ' ')
+    }
+  }
+
+  // 6.5 Ensure recurring tasks always have an upcoming dueAt (server requires dueAt when recurrence != none).
+  if (recurrence && recurrence !== 'none') {
+    if (!dueDate) {
+      if (repeatRule && (repeatRule.frequency === 'minutely' || repeatRule.frequency === 'hourly')) {
+        const stepMs = repeatRule.interval * (repeatRule.frequency === 'minutely' ? 60_000 : 3_600_000)
+        const d = new Date(now + stepMs)
+        d.setSeconds(0, 0)
+        dueDate = d
+      } else {
+        dueDate = makeDay(0)
+      }
+    }
+    if (!hasExplicitDate && dueDate.getTime() <= now) {
+      const rolled = nextTaskOccurrence(dueDate.getTime(), recurrence, repeatRule ?? null, dueDate.getTime(), now, 1)
+      if (rolled != null) {
+        dueDate = new Date(rolled)
+      }
     }
   }
 
@@ -325,6 +521,7 @@ export function parseTaskLocally(req: TaskParseRequest): TaskParseResult {
     ...(dueAt != null ? { dueAt } : {}),
     ...(reminderTimes?.length ? { reminderTimes } : {}),
     ...(recurrence ? { recurrence } : {}),
+    ...(repeatRule ? { repeatRule } : {}),
     source: 'local'
   }
   const summary = buildTaskParseSummary(result, now, req.projects)

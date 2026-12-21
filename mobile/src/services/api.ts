@@ -330,8 +330,9 @@ export class ChopChopMobileClient {
     return this.request(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
   }
 
-  async deleteTask(id: string): Promise<{ ok: boolean }> {
-    return this.request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  async deleteTask(id: string, mode?: 'default' | 'single' | 'series'): Promise<{ ok: boolean }> {
+    const q = mode && mode !== 'default' ? `?mode=${encodeURIComponent(mode)}` : '';
+    return this.request(`/api/tasks/${encodeURIComponent(id)}${q}`, { method: 'DELETE' });
   }
 
   async completeOverdue(seriesId: string, ids: string[]): Promise<{ count: number }> {

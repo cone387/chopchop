@@ -16,6 +16,8 @@ export type TaskRecurrence =
   | 'custom'
 
 export type RepeatFrequency =
+  | 'minutely'
+  | 'hourly'
   | 'daily'
   | 'weekly'
   | 'monthly'
@@ -38,9 +40,13 @@ export interface TaskRepeatRule {
   monthWorkday?: 'first' | 'last'
   lunarMonth?: number
   lunarDay?: number
+  /** Multiple lunar days for lunarMonthly (e.g. [1, 15] for 初一、十五). */
+  lunarDays?: number[]
   skipWeekends?: boolean
   skipHolidays?: boolean
   onlyHolidays?: boolean
+  /** 'skip' (default) drops occurrences on skipped days; 'postpone' moves them to the next valid day. */
+  skipPolicy?: 'skip' | 'postpone'
   selectedDates?: string[]
   until?: number
   count?: number
@@ -57,7 +63,7 @@ export const TASK_RECURRENCES: TaskRecurrence[] = [
 /** Cumulative day offsets from the initial anchor date for the Ebbinghaus forgetting curve. */
 export const EBBINGHAUS_OFFSETS = [1, 2, 4, 7, 15, 30] as const
 
-const FREQUENCIES: RepeatFrequency[] = ['daily', 'weekly', 'monthly', 'yearly', 'lunarMonthly', 'lunarYearly', 'ebbinghaus', 'dates']
+const FREQUENCIES: RepeatFrequency[] = ['minutely', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'lunarMonthly', 'lunarYearly', 'ebbinghaus', 'dates']
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime())
 const integer = (n: unknown, min: number, max: number): n is number => typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max
@@ -89,7 +95,8 @@ function isSkippedDate(d: Date, rule: TaskRepeatRule): boolean {
 export function validateRepeatRule(input: unknown): TaskRepeatRule | null {
   if (input == null) return null
   const r = input as TaskRepeatRule
-  if (!FREQUENCIES.includes(r.frequency) || !integer(r.interval, 1, 365) || !['scheduled', 'completed'].includes(r.basis)) {
+  const maxInterval = r.frequency === 'minutely' ? 1440 : r.frequency === 'hourly' ? 720 : 365
+  if (!FREQUENCIES.includes(r.frequency) || !integer(r.interval, 1, maxInterval) || !['scheduled', 'completed'].includes(r.basis)) {
     throw new Error('重复规则无效。')
   }
   const result: TaskRepeatRule = { frequency: r.frequency, interval: r.interval, basis: r.basis }
@@ -99,6 +106,10 @@ export function validateRepeatRule(input: unknown): TaskRepeatRule | null {
   if (r.skipWeekends === true) result.skipWeekends = true
   if (r.skipHolidays === true) result.skipHolidays = true
   if (r.onlyHolidays === true) result.onlyHolidays = true
+  if (r.skipPolicy !== undefined) {
+    if (r.skipPolicy !== 'skip' && r.skipPolicy !== 'postpone') throw new Error('跳过策略无效。')
+    if (r.skipPolicy === 'postpone') result.skipPolicy = 'postpone'
+  }
 
   if (r.frequency === 'dates') {
     if (r.basis !== 'scheduled') throw new Error('自选日期重复按固定日期计算。')
@@ -166,6 +177,12 @@ export function validateRepeatRule(input: unknown): TaskRepeatRule | null {
 
   if ((r.frequency === 'lunarYearly' || r.frequency === 'lunarMonthly') && r.basis !== 'scheduled') {
     throw new Error('农历重复按固定农历日期计算。')
+  }
+  if (r.lunarDays !== undefined) {
+    if (r.frequency !== 'lunarMonthly' || r.basis !== 'scheduled' || !Array.isArray(r.lunarDays) || !r.lunarDays.length || r.lunarDays.length > 30 || r.lunarDays.some(n => !integer(n, 1, 30))) {
+      throw new Error('农历日期无效。')
+    }
+    result.lunarDays = [...new Set(r.lunarDays)].sort((a, b) => a - b)
   }
   if (r.lunarMonth !== undefined || r.lunarDay !== undefined) {
     if (r.frequency === 'lunarYearly') {
@@ -248,6 +265,15 @@ function advancePastSkipped(candidate: Date, rule: TaskRepeatRule): Date {
   return d
 }
 
+function resolveSkipped(candidate: Date, rule: TaskRepeatRule): Date | null {
+  if (!isSkippedDate(candidate, rule)) return candidate
+  return rule.skipPolicy === 'postpone' ? advancePastSkipped(candidate, rule) : null
+}
+
+export function isSubDayFrequency(frequency: RepeatFrequency): boolean {
+  return frequency === 'minutely' || frequency === 'hourly'
+}
+
 /** Calendar arithmetic keeps wall-clock time across DST and keeps the original month-day anchor. */
 export function nextTaskOccurrence(
   dueAt: number,
@@ -262,8 +288,16 @@ export function nextTaskOccurrence(
     return null
   }
   const completed = rule.basis === 'completed'
-  const base = new Date(completed ? completedAt : anchorAt)
-  const floor = completed ? completedAt : Math.max(dueAt, completedAt)
+  const subDay = isSubDayFrequency(rule.frequency)
+  // Completion-based repeats: sub-day rules add to the exact completion timestamp; day+ rules keep the original time of day.
+  const anchorClock = new Date(anchorAt)
+  const completedDate = new Date(completedAt)
+  const base = completed
+    ? (subDay
+        ? new Date(completedAt)
+        : new Date(withClock(completedDate.getFullYear(), completedDate.getMonth(), completedDate.getDate(), anchorClock)))
+    : anchorClock
+  const floor = completed ? completedAt : Math.max(dueAt, completedAt, anchorAt)
   const floorDate = new Date(floor)
   const accept = (at: number) => validTime(at) && at > floor && (rule.until === undefined || at <= rule.until)
 
@@ -287,7 +321,33 @@ export function nextTaskOccurrence(
   }
 
   let next: number | null = null
-  if (rule.frequency === 'daily') {
+  if (subDay) {
+    const stepMs = rule.interval * (rule.frequency === 'minutely' ? 60_000 : 3_600_000)
+    if (completed) {
+      const raw = new Date(base.getTime() + stepMs)
+      const adjusted = advancePastSkipped(raw, rule)
+      if (accept(adjusted.getTime())) next = adjusted.getTime()
+    } else {
+      let step = Math.max(1, Math.floor((floor - base.getTime()) / stepMs) + 1)
+      for (let guard = 0; guard < 120; guard++) {
+        const raw = new Date(base.getTime() + step * stepMs)
+        if (isSkippedDate(raw, rule)) {
+          if (rule.skipPolicy === 'postpone') {
+            const moved = advancePastSkipped(raw, rule)
+            if (accept(moved.getTime())) { next = moved.getTime(); break }
+            step++
+            continue
+          }
+          // Jump to the next calendar day's 00:00 so high-frequency rules don't iterate minute-by-minute over weekends/holidays.
+          const nextDayStart = new Date(raw.getFullYear(), raw.getMonth(), raw.getDate() + 1).getTime()
+          step = Math.max(step + 1, Math.ceil((nextDayStart - base.getTime()) / stepMs))
+          continue
+        }
+        if (accept(raw.getTime())) { next = raw.getTime(); break }
+        step++
+      }
+    }
+  } else if (rule.frequency === 'daily') {
     if (completed) {
       const raw = new Date(base.getTime())
       raw.setDate(raw.getDate() + rule.interval)
@@ -297,9 +357,10 @@ export function nextTaskOccurrence(
       const step = Math.max(1, Math.floor((dayNumber(floorDate) - dayNumber(base)) / rule.interval))
       const maxChecks = (rule.skipWeekends || rule.skipHolidays || rule.onlyHolidays) ? 400 : 3
       for (let i = step; i <= step + maxChecks; i++) {
-        const d = new Date(base.getTime())
-        d.setDate(base.getDate() + i * rule.interval)
-        if (!isSkippedDate(d, rule) && accept(d.getTime())) { next = d.getTime(); break }
+        const raw = new Date(base.getTime())
+        raw.setDate(base.getDate() + i * rule.interval)
+        const d = resolveSkipped(raw, rule)
+        if (d && accept(d.getTime())) { next = d.getTime(); break }
       }
     }
   } else if (rule.frequency === 'weekly') {
@@ -313,12 +374,13 @@ export function nextTaskOccurrence(
       const monday = dayNumber(base) - (base.getDay() + 6) % 7
       const span = rule.interval * 7 + (rule.skipHolidays ? 60 : 7)
       for (let i = 0; i <= span; i++) {
-        const d = new Date(floorDate.getTime())
-        d.setDate(d.getDate() + i)
-        d.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), base.getMilliseconds())
-        const week = Math.floor((dayNumber(d) - monday) / 7)
-        if (week >= 0 && week % rule.interval === 0 && days.includes(d.getDay()) && !isSkippedDate(d, rule) && accept(d.getTime())) {
-          next = d.getTime(); break
+        const raw = new Date(floorDate.getTime())
+        raw.setDate(raw.getDate() + i)
+        raw.setHours(base.getHours(), base.getMinutes(), base.getSeconds(), base.getMilliseconds())
+        const week = Math.floor((dayNumber(raw) - monday) / 7)
+        if (week >= 0 && week % rule.interval === 0 && days.includes(raw.getDay())) {
+          const d = resolveSkipped(raw, rule)
+          if (d && accept(d.getTime())) { next = d.getTime(); break }
         }
       }
     }
@@ -348,9 +410,9 @@ export function nextTaskOccurrence(
           dates = [...new Set((rule.monthDays ?? [base.getDate()]).map(day => day === -1 ? last : Math.min(day, last)))].sort((a, b) => a - b)
         }
         for (const day of dates) {
-          const candidate = new Date(withClock(year, monthIndex, day, base))
-          if (rule.monthlyMode !== 'workday' && isSkippedDate(candidate, rule)) continue
-          if (accept(candidate.getTime())) { next = candidate.getTime(); break }
+          const raw = new Date(withClock(year, monthIndex, day, base))
+          const candidate = rule.monthlyMode === 'workday' ? raw : resolveSkipped(raw, rule)
+          if (candidate && accept(candidate.getTime())) { next = candidate.getTime(); break }
         }
         if (next !== null) break
       }
@@ -378,24 +440,34 @@ export function nextTaskOccurrence(
           dates = [...new Set((rule.monthDays ?? [base.getDate()]).map(day => day === -1 ? last : Math.min(day, last)))].sort((a, b) => a - b)
         }
         for (const day of dates) {
-          const candidate = new Date(withClock(year, targetMonth, day, base))
-          if (isSkippedDate(candidate, rule)) continue
-          if (accept(candidate.getTime())) { next = candidate.getTime(); break }
+          const raw = new Date(withClock(year, targetMonth, day, base))
+          const candidate = resolveSkipped(raw, rule)
+          if (candidate && accept(candidate.getTime())) { next = candidate.getTime(); break }
         }
         if (next !== null) break
       }
     }
   } else if (rule.frequency === 'lunarMonthly') {
     const baseLunar = Solar.fromDate(base).getLunar()
-    const targetDay = rule.lunarDay ?? baseLunar.getDay()
-    let cursor = LunarMonth.fromYm(baseLunar.getYear(), baseLunar.getMonth())
+    const floorLunar = Solar.fromDate(floorDate).getLunar()
+    const targetDays = rule.lunarDays?.length ? rule.lunarDays : [rule.lunarDay ?? baseLunar.getDay()]
+    // Fast-path for interval=1: start near floorDate so multi-decade series stay O(1).
+    let cursor = rule.interval === 1
+      ? (LunarMonth.fromYm(floorLunar.getYear(), floorLunar.getMonth())?.next(-1) ?? LunarMonth.fromYm(baseLunar.getYear(), baseLunar.getMonth()))
+      : LunarMonth.fromYm(baseLunar.getYear(), baseLunar.getMonth())
+    const maxSteps = rule.interval === 1 ? 24 : 2400
     if (cursor) {
-      // Advance in steps of rule.interval lunar months
-      for (let step = 0; step <= 48; step++) {
-        const day = Math.min(targetDay, cursor.getDayCount())
-        const solar = Lunar.fromYmd(cursor.getYear(), cursor.getMonth(), day).getSolar()
-        const at = withClock(solar.getYear(), solar.getMonth() - 1, solar.getDay(), base)
-        if (step > 0 && step % rule.interval === 0 && accept(at)) { next = at; break }
+      for (let step = 0; step <= maxSteps; step++) {
+        if (cursor.getYear() >= floorLunar.getYear() - 1 && (rule.interval === 1 || step % rule.interval === 0)) {
+          const days = [...new Set(targetDays.map(d => Math.min(d, cursor!.getDayCount())))].sort((a, b) => a - b)
+          for (const day of days) {
+            const solar = Lunar.fromYmd(cursor.getYear(), cursor.getMonth(), day).getSolar()
+            const raw = new Date(withClock(solar.getYear(), solar.getMonth() - 1, solar.getDay(), base))
+            const candidate = resolveSkipped(raw, rule)
+            if (candidate && accept(candidate.getTime())) { next = candidate.getTime(); break }
+          }
+          if (next !== null) break
+        }
         cursor = cursor.next(1)
         if (!cursor) break
       }
@@ -412,8 +484,9 @@ export function nextTaskOccurrence(
       const month = LunarMonth.fromYm(year, lunarMonth) ?? LunarMonth.fromYm(year, Math.abs(lunarMonth))
       if (!month) continue
       const solar = Lunar.fromYmd(year, month.getMonth(), Math.min(lunarDay, month.getDayCount())).getSolar()
-      const at = withClock(solar.getYear(), solar.getMonth() - 1, solar.getDay(), base)
-      if (accept(at)) { next = at; break }
+      const raw = new Date(withClock(solar.getYear(), solar.getMonth() - 1, solar.getDay(), base))
+      const candidate = resolveSkipped(raw, rule)
+      if (candidate && accept(candidate.getTime())) { next = candidate.getTime(); break }
     }
   }
   return next
@@ -453,7 +526,19 @@ export function nextUnfiredReminderAt(
 }
 
 const WEEKDAY_NAMES = ['日', '一', '二', '三', '四', '五', '六']
+/** "月末" (-1) is stored first after numeric sorting but reads naturally last. */
+const monthDaysLabel = (monthDays: number[]) =>
+  [...monthDays].sort((a, b) => (a === -1 ? 32 : a) - (b === -1 ? 32 : b)).map(d => (d === -1 ? '月末' : `${d}日`)).join('、')
 const ORDINAL_LABELS: Record<number, string> = { 1: '第1个', 2: '第2个', 3: '第3个', 4: '第4个', 5: '第5个', [-1]: '最后一个' }
+
+const LUNAR_DIGITS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
+export function formatLunarDay(day: number): string {
+  if (day <= 10) return `初${LUNAR_DIGITS[day] ?? day}`
+  if (day < 20) return `十${LUNAR_DIGITS[day - 10]}`
+  if (day === 20) return '二十'
+  if (day < 30) return `廿${LUNAR_DIGITS[day - 20]}`
+  return '三十'
+}
 
 export function repeatDescription(recurrence: TaskRecurrence, rule?: TaskRepeatRule | null): string {
   if (recurrence === 'legalWorkdays') return '法定工作日'
@@ -468,7 +553,16 @@ export function repeatDescription(recurrence: TaskRecurrence, rule?: TaskRepeatR
   }
   if (r.frequency === 'ebbinghaus') return '艾宾浩斯记忆法（1/2/4/7/15/30天）'
   if (r.onlyHolidays) return '法定节假日'
-  const unit = { daily: '天', weekly: '周', monthly: '月', yearly: '年', lunarMonthly: '农历月', lunarYearly: '农历年' }[r.frequency]
+  const unit = {
+    minutely: '分钟',
+    hourly: '小时',
+    daily: '天',
+    weekly: '周',
+    monthly: '月',
+    yearly: '年',
+    lunarMonthly: '农历月',
+    lunarYearly: '农历年'
+  }[r.frequency]
   const weekdays = r.weekdays?.map(d => WEEKDAY_NAMES[d]).join('、')
   let detail = ''
   if (weekdays) detail += `（周${weekdays}）`
@@ -479,18 +573,21 @@ export function repeatDescription(recurrence: TaskRecurrence, rule?: TaskRepeatR
   } else if (r.frequency === 'yearly' && r.yearlyMode === 'weekday' && r.nthWeekday) {
     detail += `（${r.yearlyMonth ? `${r.yearlyMonth}月` : ''}${ORDINAL_LABELS[r.nthWeekday.ordinal] ?? `第${r.nthWeekday.ordinal}个`}周${WEEKDAY_NAMES[r.nthWeekday.weekday]}）`
   } else if (r.frequency === 'yearly' && (r.yearlyMonth || r.monthDays)) {
-    const days = r.monthDays?.map(d => d === -1 ? '月末' : `${d}日`).join('、') ?? ''
+    const days = r.monthDays ? monthDaysLabel(r.monthDays) : ''
     detail += `（${r.yearlyMonth ? `${r.yearlyMonth}月` : ''}${days}）`
   } else if (r.monthDays) {
-    detail += `（${r.monthDays.map(d => d === -1 ? '月末' : `${d}日`).join('、')}）`
+    detail += `（${monthDaysLabel(r.monthDays)}）`
   } else if (r.frequency === 'lunarYearly' && r.lunarMonth) {
     detail += `（${r.lunarMonth < 0 ? '闰' : ''}${Math.abs(r.lunarMonth)}月${r.lunarDay}日）`
+  } else if (r.frequency === 'lunarMonthly' && r.lunarDays?.length) {
+    detail += `（${r.lunarDays.map(formatLunarDay).join('、')}）`
   } else if (r.frequency === 'lunarMonthly' && r.lunarDay) {
-    detail += `（初${r.lunarDay <= 10 ? r.lunarDay : ''}${r.lunarDay > 10 ? `${r.lunarDay}日` : ''}）`
+    detail += `（${formatLunarDay(r.lunarDay)}）`
   }
   const skips: string[] = []
-  if (r.skipHolidays) skips.push('跳过法定节假日')
-  if (r.skipWeekends) skips.push('跳过双休日')
+  const postpone = r.skipPolicy === 'postpone'
+  if (r.skipHolidays) skips.push(postpone ? '遇法定节假日顺延' : '跳过法定节假日')
+  if (r.skipWeekends) skips.push(postpone ? '遇双休日顺延' : '跳过双休日')
   const skipText = skips.length ? ` · ${skips.join('、')}` : ''
   return `${r.basis === 'completed' ? '完成后' : '每'}${r.interval === 1 && r.basis !== 'completed' ? '' : r.interval}${unit}${detail}${skipText}${r.count ? ` · 共 ${r.count} 次` : ''}${r.until ? ` · 至 ${new Date(r.until).toLocaleDateString('zh-CN')}` : ''}`
 }

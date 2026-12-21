@@ -20,6 +20,7 @@ import TaskDisplayGroupDialog from './TaskDisplayGroupDialog'
 import TaskTrashDialog from './TaskTrashDialog'
 import TaskBackupDialog from './TaskBackupDialog'
 import TaskViewManageDialog from './TaskViewManageDialog'
+import ShortcutsHelpModal from './ShortcutsHelpModal'
 import type { TaskConversionDraft } from './taskNavigation'
 import type { TaskSource } from '@chopchop/shared'
 import TaskSourceDialog from './TaskSourceDialog'
@@ -43,9 +44,10 @@ import './Tasks.css'
 
 import type { TaskSelection as Selection, SmartTaskView as SmartView } from './taskData'
 
-export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, createRequest, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader, quickAddEnabled = true, onToggleQuickAdd }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; createRequest?: number; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean; quickAddEnabled?: boolean; onToggleQuickAdd?: (enabled: boolean) => void }) {
+export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, viewCommand, createRequest, onOpenSearch, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader, quickAddEnabled = true, onToggleQuickAdd }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; viewCommand?: { id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'stats' | 'all' }; createRequest?: number; onOpenSearch?: () => void; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean; quickAddEnabled?: boolean; onToggleQuickAdd?: (enabled: boolean) => void }) {
   const consumedTaskOpen = useRef<number | undefined>(undefined)
   const consumedProjectSelect = useRef<number | undefined>(undefined)
+  const consumedViewCommand = useRef<number | undefined>(undefined)
   const [fieldEdit, setFieldEdit] = useState<{ task: TaskRecord; field: EditableTaskField } | null>(null)
   const editField = (task: TaskRecord, field: EditableTaskField) => { setError(''); setFieldEdit({ task, field }) }
   const [sourcePreview, setSourcePreview] = useState<TaskSource | null>(null)
@@ -88,18 +90,55 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     views, setViews, fields, groups, setGroups, quarantineNotice, activeView, filterPriorities, filterProjects,
     filterDue, doneCounts, changeSeq, reloadRef } = useTaskData({ selection, setSelection, query, groupMode,
     groupFieldId, customGroups, effectiveStatus, temporaryPriorities, temporaryProjects, temporaryDue, onError: setError }, active)
-  const [toast, setToast] = useState<TaskToastNotice | null>(null)
+  const [toast, setToast] = useState<(TaskToastNotice & { nonce: number; duration: number }) | null>(null)
+  const [toastPaused, setToastPaused] = useState(false)
+  const toastRemainingRef = useRef(0)
+  const toastStartedAtRef = useRef(0)
+  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null)
+  const highlightTimerRef = useRef<number | null>(null)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set())
+  const lastSelectedIdRef = useRef<string | null>(null)
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [todayDoneCount, setTodayDoneCount] = useState(0)
   const [todayCelebration, setTodayCelebration] = useState(false)
   const todayCelebrationTimer = useRef<number | null>(null)
+
+  const flashTask = (id: string) => {
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current)
+    setHighlightedTaskId(id)
+    requestAnimationFrame(() => {
+      taskRefs.current[id]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null
+      setHighlightedTaskId(current => (current === id ? null : current))
+    }, 1600)
+  }
+
   const showNotice = (value: string | TaskToastNotice) => {
-    if (typeof value === 'string') setToast(value ? { text: value } : null)
-    else setToast(value.text ? value : null)
+    const notice = typeof value === 'string' ? (value ? { text: value } : null) : value.text ? value : null
+    if (!notice) {
+      setToast(null)
+      return
+    }
+    const duration = notice.undoTaskId ? 4400 : 3200
+    toastRemainingRef.current = duration
+    setToastPaused(false)
+    setToast({ ...notice, nonce: Date.now() + Math.random(), duration })
   }
   useEffect(() => {
     if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), toast.undoTaskId ? 4200 : 3200)
-    return () => window.clearTimeout(timer)
-  }, [toast])
+    if (toastPaused) return
+    const waitMs = Math.max(200, toastRemainingRef.current || toast.duration)
+    toastStartedAtRef.current = Date.now()
+    const timer = window.setTimeout(() => setToast(null), waitMs)
+    return () => {
+      window.clearTimeout(timer)
+      const elapsed = Date.now() - toastStartedAtRef.current
+      toastRemainingRef.current = Math.max(0, waitMs - elapsed)
+    }
+  }, [toast, toastPaused])
   useEffect(() => {
     if (!active || !toast?.undoTaskId) return
     const onUndoKey = (event: KeyboardEvent) => {
@@ -116,6 +155,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   }, [active, toast])
   useEffect(() => () => {
     if (todayCelebrationTimer.current !== null) window.clearTimeout(todayCelebrationTimer.current)
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current)
   }, [])
   const exitOnComplete = effectiveStatus === 'open'
   const exitOnReopen = effectiveStatus === 'done'
@@ -141,12 +181,16 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const nextStart = task.startAt != null && task.dueAt !== null
       ? nextDue - (task.dueAt - task.startAt)
       : task.startAt
+    const shiftedReminders = task.dueAt !== null && task.reminders?.length
+      ? task.reminders.map(r => r.at + (nextDue - task.dueAt!))
+      : undefined
     const prevTasks = tasks
     setTasks(current => current.map(item => item.id === task.id ? { ...item, dueAt: nextDue, startAt: nextStart, updatedAt: Date.now() } : item))
     showNotice(target === 'tomorrow' ? '已推迟到明天。' : '已推迟到下周。')
     void window.electronAPI.tasks.update(task.id, {
       dueAt: nextDue,
       ...(nextStart !== task.startAt ? { startAt: nextStart } : {}),
+      ...(shiftedReminders ? { reminderTimes: shiftedReminders } : {}),
       expectedUpdatedAt: task.updatedAt
     }).then(saved => {
       setTasks(current => current.map(item => item.id === saved.id ? saved : item))
@@ -183,12 +227,14 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       priority: task.priority,
       startAt: task.startAt ?? null,
       dueAt: task.dueAt,
+      reminderTimes: (task.reminders ?? []).map(r => r.at),
       recurrence: task.recurrence,
       repeatRule: task.repeatRule ?? null,
       customFields: task.customFields,
       checklist: task.checklist?.map(item => ({ ...item, id: crypto.randomUUID(), done: false }))
     }).then(created => {
       setTasks(current => [created, ...current.filter(item => item.id !== created.id)])
+      flashTask(created.id)
       showNotice('已复制任务。')
     }).catch(reason => {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -331,6 +377,19 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       }, Math.max(0, delayMs - 40))
     }
   }
+  useEffect(() => {
+    if (!active || selection !== 'today') return
+    let cancelled = false
+    void window.electronAPI.tasks.statistics(7)
+      .then(stat => {
+        if (cancelled) return
+        const latest = stat.days[stat.days.length - 1]
+        setTodayDoneCount(latest?.completed ?? 0)
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [active, selection, tasks.length, doneTasks.length, totalDone])
+
   useEffect(() => {
     if (selection !== 'today' || todayRemainingOpen > 0) {
       if (todayCelebrationTimer.current !== null) {
@@ -656,7 +715,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           remindAt: reminderTimes[0] ?? null,
           reminderTimes,
           recurrence: ('recurrence' in parsed ? parsed.recurrence : undefined) ?? 'none',
-          repeatRule: null,
+          repeatRule: ('repeatRule' in parsed ? parsed.repeatRule : null) ?? null,
           checklist: (('checklist' in parsed ? parsed.checklist : undefined) ?? []).map(item => ({
             id: crypto.randomUUID(),
             title: item.title,
@@ -670,6 +729,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         setQuickAddSmart(true)
         setTasks(current => [saved, ...current.filter(item => item.id !== saved.id)])
         const hidden = !matchesKeywordAndFilter(saved) || effectiveStatus === 'done' || !matchesSelection(saved, selection)
+        if (!hidden) flashTask(saved.id)
         if (hidden) {
           showNotice(parsed.summary ? `已创建（${parsed.summary}），当前视图暂不显示。` : '任务已添加，但当前视图或筛选条件下暂不显示。')
         } else if (parsed.summary) {
@@ -697,8 +757,23 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       if (!task) { showNotice('任务已删除或不在当前数据中，可到回收站查看。'); return }
       setSelection(task.projectId ? `project:${task.projectId}` : 'all')
       setQuery(''); clearFilters(); setError(''); setDraft(draftFromTask(task))
+      flashTask(task.id)
     }).catch(reason => setError(String(reason)))
   }, [active, taskOpenRequest, projects.length])
+  useEffect(() => {
+    if (!active || !viewCommand || consumedViewCommand.current === viewCommand.id) return
+    consumedViewCommand.current = viewCommand.id
+    onRequestConsumed?.()
+    if (viewCommand.type === 'select-view' && viewCommand.view) {
+      setSelection(viewCommand.view)
+    } else if (viewCommand.type === 'toggle-mode') {
+      if (selection !== 'done' && selection !== 'stats') {
+        setMode(mode === 'list' ? 'board' : 'list')
+      }
+    } else if (viewCommand.type === 'open-shortcuts') {
+      setShortcutsOpen(true)
+    }
+  }, [active, viewCommand, selection, mode])
   useEffect(() => {
     if (!active || !projectSelectRequest || consumedProjectSelect.current === projectSelectRequest.id) return
     consumedProjectSelect.current = projectSelectRequest.id
@@ -838,12 +913,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     }
   }
 
-  const projectStats = new Map<string, { open: number; overdue: number }>()
+  const projectStats = new Map<string, { open: number; overdue: number; unplanned: number }>()
   for (const task of tasks) {
     const key = task.projectId ?? '__inbox__'
-    const stat = projectStats.get(key) ?? { open: 0, overdue: 0 }
+    const stat = projectStats.get(key) ?? { open: 0, overdue: 0, unplanned: 0 }
     stat.open += 1
     if (isOverdue(task, now)) stat.overdue += 1
+    else if (isUnplanned(task)) stat.unplanned += 1
     projectStats.set(key, stat)
   }
 
@@ -851,7 +927,14 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const id = `project:${project.id}` as Selection
     const projectScope = `sidebar:projects:${project.groupId ?? ""}`
     const projectIds = layoutOrder.sort(projectScope, projects.filter(item => !item.archivedAt && item.groupId === project.groupId).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), item => item.id).map(item => item.id)
-    const stats = projectStats.get(project.isDefault ? '__inbox__' : project.id) ?? projectStats.get(project.id) ?? { open: 0, overdue: 0 }
+    const stats = projectStats.get(project.isDefault ? '__inbox__' : project.id) ?? projectStats.get(project.id) ?? { open: 0, overdue: 0, unplanned: 0 }
+    const unplannedCount = project.excludeFromUnplanned ? 0 : stats.unplanned
+    const badgeTooltip = (() => {
+      const details: string[] = []
+      if (stats.overdue > 0) details.push(`${stats.overdue} 条已超时`)
+      if (unplannedCount > 0) details.push(`${unplannedCount} 条待规划`)
+      return details.length ? `共 ${stats.open} 条待办（${details.join('，')}）` : `${stats.open} 条待办`
+    })()
     return <li key={project.id} {...(favorite ? {} : layoutOrder.drop(projectScope, project.id, projectIds))} data-project-id={favorite ? undefined : project.id} data-favorite-project-id={favorite ? project.id : undefined} className={`tasks-nav-row${project.isDefault ? ' tasks-inbox-row' : ''}`} data-selected={selection === id || undefined}>
       {renaming?.id === project.id && renaming.favorite === favorite
         ? <form className="tasks-new-project-form" onSubmit={submitRename}>
@@ -870,10 +953,19 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
               <span className="tasks-project-badges">
                 {project.excludeFromUnplanned && <span className="tasks-wishlist-tag" title="愿望清单：未排期任务不计入「待规划」">愿望</span>}
                 {stats.open > 0 && (
-                  <span className="tasks-count-wrap" title={stats.overdue > 0 ? `共 ${stats.open} 条待办，其中 ${stats.overdue} 条已超时` : `${stats.open} 条待办`}>
-                    <span className="tasks-count">{stats.open}</span>
-                    {stats.overdue > 0 && <span className="tasks-overdue-sup">{stats.overdue > 99 ? '99+' : stats.overdue}</span>}
-                  </span>
+                  stats.overdue > 0 ? (
+                    <span className="tasks-count-pill tasks-count-pill--overdue" title={badgeTooltip}>
+                      <span className="tasks-count-num">{stats.overdue > 99 ? '99+' : stats.overdue}</span>
+                      <span className="tasks-count-den">/{stats.open}</span>
+                    </span>
+                  ) : unplannedCount > 0 ? (
+                    <span className="tasks-count-pill tasks-count-pill--unplanned" title={badgeTooltip}>
+                      <span className="tasks-count-num">{unplannedCount > 99 ? '99+' : unplannedCount}</span>
+                      <span className="tasks-count-den">/{stats.open}</span>
+                    </span>
+                  ) : (
+                    <span className="tasks-count" title={badgeTooltip}>{stats.open}</span>
+                  )
                 )}
               </span>
             </button>
@@ -1020,6 +1112,202 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
 
   const isStatsMode = selection === 'stats'
   const isBoardMode = !isStatsMode && selection !== 'done' && mode === 'board'
+
+  // Clear multi-selection when switching views or leaving list mode
+  useEffect(() => {
+    setSelectedTaskIds(new Set())
+    lastSelectedIdRef.current = null
+  }, [selection, isBoardMode, isStatsMode])
+
+  // Prune selected IDs that are no longer visible
+  useEffect(() => {
+    if (selectedTaskIds.size === 0) return
+    const visibleSet = new Set(listTasks.map(t => t.id))
+    let changed = false
+    const next = new Set<string>()
+    selectedTaskIds.forEach(id => {
+      if (visibleSet.has(id)) next.add(id)
+      else changed = true
+    })
+    if (changed) setSelectedTaskIds(next)
+  }, [listTasks, selectedTaskIds])
+
+  const clearSelection = () => {
+    setSelectedTaskIds(new Set())
+    lastSelectedIdRef.current = null
+  }
+
+  const toggleTaskSelection = (id: string) => {
+    setSelectedTaskIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+    lastSelectedIdRef.current = id
+  }
+
+  const rangeSelectTask = (id: string) => {
+    const ids = listTasks.map(t => t.id)
+    const targetIdx = ids.indexOf(id)
+    if (targetIdx === -1) return
+    const anchorIdx = lastSelectedIdRef.current ? ids.indexOf(lastSelectedIdRef.current) : -1
+    if (anchorIdx === -1) {
+      toggleTaskSelection(id)
+      return
+    }
+    const [from, to] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx]
+    setSelectedTaskIds(prev => {
+      const next = new Set(prev)
+      for (let i = from; i <= to; i += 1) next.add(ids[i])
+      return next
+    })
+    lastSelectedIdRef.current = id
+  }
+
+  const selectAllVisible = () => {
+    if (selectedTaskIds.size === listTasks.length) {
+      clearSelection()
+    } else {
+      setSelectedTaskIds(new Set(listTasks.map(t => t.id)))
+    }
+  }
+
+  const selectedRecords = useMemo(
+    () => listTasks.filter(t => selectedTaskIds.has(t.id)),
+    [listTasks, selectedTaskIds]
+  )
+
+  const runBulkAction = async (label: string, fn: (targets: TaskRecord[]) => Promise<void>) => {
+    if (bulkBusy || selectedRecords.length === 0) return
+    setBulkBusy(true)
+    setError('')
+    try {
+      await fn(selectedRecords)
+      clearSelection()
+      showNotice(label)
+      reloadRef.current(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  const bulkComplete = () => {
+    const openTargets = selectedRecords.filter(t => t.status !== 'done')
+    if (openTargets.length === 0) return
+    void runBulkAction(`已批量完成 ${openTargets.length} 项任务。`, async () => {
+      await Promise.all(openTargets.map(t => window.electronAPI.tasks.complete(t.id)))
+    })
+  }
+
+  const bulkPostponeTomorrow = () => {
+    const openTargets = selectedRecords.filter(t => t.status !== 'done')
+    if (openTargets.length === 0) return
+    const [dayStart] = taskScheduleBounds('tomorrow', Date.now())
+    const targetDay = new Date(dayStart)
+    void runBulkAction(`已将 ${openTargets.length} 项任务推迟到明天。`, async () => {
+      await Promise.all(openTargets.map(task => {
+        const oldDue = task.dueAt !== null ? new Date(task.dueAt) : null
+        const nextDue = new Date(
+          targetDay.getFullYear(),
+          targetDay.getMonth(),
+          targetDay.getDate(),
+          oldDue ? oldDue.getHours() : 9,
+          oldDue ? oldDue.getMinutes() : 0,
+          0,
+          0
+        ).getTime()
+        const nextStart = task.startAt != null && task.dueAt !== null ? nextDue - (task.dueAt - task.startAt) : task.startAt
+        return window.electronAPI.tasks.update(task.id, {
+          dueAt: nextDue,
+          ...(nextStart !== task.startAt ? { startAt: nextStart } : {}),
+          expectedUpdatedAt: task.updatedAt
+        })
+      }))
+    })
+  }
+
+  const bulkSetPriority = (priority: TaskPriority) => {
+    void runBulkAction(`已将 ${selectedRecords.length} 项任务设为${PRIORITY_LABELS[priority]}优先级。`, async targets => {
+      await Promise.all(targets.map(t => window.electronAPI.tasks.update(t.id, { priority, expectedUpdatedAt: t.updatedAt })))
+    })
+  }
+
+  const bulkMoveProject = (projectId: string) => {
+    if (!projectId) return
+    const targetName = projects.find(p => p.id === projectId)?.name ?? '目标清单'
+    void runBulkAction(`已将 ${selectedRecords.length} 项任务移至「${targetName}」。`, async targets => {
+      await Promise.all(targets.map(t => window.electronAPI.tasks.update(t.id, { projectId, expectedUpdatedAt: t.updatedAt })))
+    })
+  }
+
+  const bulkRemove = async () => {
+    if (bulkBusy || selectedRecords.length === 0) return
+    if (!await confirm({
+      title: '批量删除任务',
+      message: `确定将已选中的 ${selectedRecords.length} 项任务移入回收站吗？可从回收站恢复。`,
+      confirmLabel: `删除 ${selectedRecords.length} 项`
+    })) return
+    void runBulkAction(`已将 ${selectedRecords.length} 项任务移入回收站。`, async targets => {
+      await Promise.all(targets.map(t => window.electronAPI.tasks.remove(t.id)))
+    })
+  }
+
+  // Global single-key efficiency shortcuts when not typing in an input or dialog
+  useEffect(() => {
+    if (!active) return
+    const onGlobalKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (target && target.closest('input, textarea, select, [contenteditable="true"]')) return
+      const modalOpen = Boolean(
+        draft || viewDraft || fieldsOpen || trashOpen || backupOpen || manageViewsOpen ||
+        collectionDialogOpen || fieldEdit || sourcePreview || displayGroupDraft || shortcutsOpen ||
+        document.querySelector('dialog:modal, .cc-search-modal')
+      )
+      if (event.key === 'Escape' && selectedTaskIds.size > 0 && !modalOpen) {
+        event.preventDefault()
+        clearSelection()
+        return
+      }
+      if (modalOpen) return
+      if (event.key === '?') {
+        event.preventDefault()
+        setShortcutsOpen(true)
+      } else if (event.key === '/') {
+        event.preventDefault()
+        onOpenSearch?.()
+      } else if (event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        if (quickAddEnabled && !isStatsMode && !isBoardMode && selection !== 'done' && quickAddInputRef.current) {
+          quickAddInputRef.current.focus()
+        } else {
+          startCreate()
+        }
+      } else if (event.key.toLowerCase() === 'v') {
+        if (!isStatsMode && selection !== 'done') {
+          event.preventDefault()
+          setMode(mode === 'list' ? 'board' : 'list')
+        }
+      } else if ((event.key.toLowerCase() === 'j' || event.key.toLowerCase() === 'k') && !target?.closest('.tasks-item[data-task-id]')) {
+        const items = Array.from(document.querySelectorAll<HTMLLIElement>('.tasks-item[data-task-id]'))
+        if (items.length > 0) {
+          event.preventDefault()
+          const chosen = event.key.toLowerCase() === 'j' ? items[0] : items[items.length - 1]
+          chosen.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', onGlobalKey)
+    return () => window.removeEventListener('keydown', onGlobalKey)
+  }, [active, draft, viewDraft, fieldsOpen, trashOpen, backupOpen, manageViewsOpen, collectionDialogOpen, fieldEdit, sourcePreview, displayGroupDraft, shortcutsOpen, selectedTaskIds.size, quickAddEnabled, isStatsMode, isBoardMode, selection, mode, onOpenSearch])
+
+  const todayCompletingCount = Object.values(completingTasks).filter(task => matchesSelection(task, 'today')).length
+  const effectiveTodayDone = todayDoneCount + todayCompletingCount
+  const todayTotalForProgress = todayRemainingOpen + effectiveTodayDone
+  const todayProgressPct = todayTotalForProgress > 0 ? Math.min(100, Math.round((effectiveTodayDone / todayTotalForProgress) * 100)) : 0
   const canCreateDisplayGroup = !isStatsMode && ((mode === 'list' && !listGrouped) || boardGroupMode === 'custom')
   const listIsEmpty = !isStatsMode && (selection === 'done' ? doneVisible.length : sorted.length) === 0
   const headingIcon: IconName = selection in SMART_ICONS
@@ -1152,6 +1440,20 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
               {periodDate(periodBounds[0])}{navigationSelection === 'week' ? ` — ${periodDate(periodBounds[1] - 1)}` : ''}
             </span>
           )}
+          {selection === 'today' && !isStatsMode && todayTotalForProgress > 0 && (
+            <div
+              className={`tasks-today-progress${todayProgressPct === 100 ? ' is-complete' : ''}`}
+              title={`今日已完成 ${effectiveTodayDone} / ${todayTotalForProgress} 项（${todayProgressPct}%）`}
+              aria-label={`今日完成进度：${effectiveTodayDone} / ${todayTotalForProgress}，${todayProgressPct}%`}
+            >
+              <span className="tasks-today-progress-track" aria-hidden="true">
+                <span className="tasks-today-progress-fill" style={{ width: `${todayProgressPct}%` }} />
+              </span>
+              <span className="tasks-today-progress-text">
+                {effectiveTodayDone}/{todayTotalForProgress}
+              </span>
+            </div>
+          )}
           {selection in SMART_DESCRIPTIONS && (
             <span className="tasks-info-tip" tabIndex={0} aria-label={SMART_DESCRIPTIONS[selection as SmartView]}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1169,6 +1471,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
               <button type="button" onClick={e => { setFieldsOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>管理字段</button>
               <button type="button" onClick={e => { setTrashOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>回收站</button>
               <button type="button" onClick={e => { setBackupOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>备份与恢复</button>
+              <button type="button" onClick={e => { setShortcutsOpen(true); e.currentTarget.closest('details')?.removeAttribute('open') }}>快捷键速查 (?)</button>
             </div>
           </details>
           <span className="tasks-loading-status" role="status" data-loading={loading || undefined}>{loading ? '加载中…' : ''}</span>
@@ -1550,16 +1853,86 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             completingMode={completingMode}
             reopeningTasks={reopeningTasks}
             reopeningMode={reopeningMode}
+            highlightedTaskId={highlightedTaskId}
             onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
             onEditField={editField} onMove={persistTaskMove} />
-        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
+        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect: toggleTaskSelection, onRangeSelect: rangeSelectTask, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
-    {toast && <div role="status" className="tasks-toast" data-has-undo={toast.undoTaskId ? 'true' : undefined}>
+    {selectedRecords.length > 0 && !isBoardMode && !isStatsMode && (
+      <div className="tasks-bulk-dock" role="toolbar" aria-label="批量操作栏">
+        <span className="tasks-bulk-count">已选 <strong>{selectedRecords.length}</strong> 项</span>
+        <button type="button" className="tasks-bulk-btn" disabled={bulkBusy} onClick={selectAllVisible}>
+          {selectedTaskIds.size === listTasks.length ? '取消全选' : '全选'}
+        </button>
+        <span className="tasks-bulk-sep" aria-hidden="true" />
+        {selectedRecords.some(t => t.status !== 'done') && (
+          <>
+            <button type="button" className="tasks-bulk-btn is-primary" disabled={bulkBusy} onClick={bulkComplete}>
+              完成
+            </button>
+            <button type="button" className="tasks-bulk-btn" disabled={bulkBusy} onClick={bulkPostponeTomorrow}>
+              推迟明天
+            </button>
+          </>
+        )}
+        <div className="tasks-bulk-priority" role="group" aria-label="批量修改优先级">
+          {(['high', 'medium', 'low'] as const).map(p => (
+            <button
+              key={p}
+              type="button"
+              className="tasks-bulk-priority-btn"
+              disabled={bulkBusy}
+              title={`批量设为${PRIORITY_LABELS[p]}优先级`}
+              onClick={() => bulkSetPriority(p)}
+            >
+              <span className="tasks-priority-dot" data-priority={p} />
+              {PRIORITY_LABELS[p]}
+            </button>
+          ))}
+        </div>
+        <select
+          className="tasks-bulk-select"
+          aria-label="批量移至清单"
+          disabled={bulkBusy}
+          value=""
+          onChange={e => { if (e.target.value) bulkMoveProject(e.target.value) }}
+        >
+          <option value="">移至清单…</option>
+          {projects.filter(p => !p.archivedAt).map(p => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </select>
+        <button type="button" className="tasks-bulk-btn is-danger" disabled={bulkBusy} onClick={() => void bulkRemove()}>
+          删除
+        </button>
+        <button type="button" className="tasks-bulk-close" aria-label="退出多选 (Esc)" title="退出多选 (Esc)" onClick={clearSelection}>
+          ×
+        </button>
+      </div>
+    )}
+    <ShortcutsHelpModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    {toast && <div
+      key={toast.nonce}
+      role="status"
+      className="tasks-toast"
+      data-has-undo={toast.undoTaskId ? 'true' : undefined}
+      data-paused={toastPaused || undefined}
+      onMouseEnter={() => setToastPaused(true)}
+      onMouseLeave={() => setToastPaused(false)}
+    >
       {toast.undoTaskId && <span className="tasks-toast-check" aria-hidden="true">✓</span>}
       <span className="tasks-toast-text">{toast.text}</span>
       {toast.undoTaskId && <button type="button" className="tasks-toast-undo" title="撤销 (Ctrl+Z)" onClick={() => { const id = toast.undoTaskId!; setToast(null); reopen(id) }}>撤销</button>}
       <button type="button" className="tasks-toast-close" aria-label="关闭提示" onClick={() => setToast(null)}>×</button>
+      <span
+        className="tasks-toast-progress"
+        aria-hidden="true"
+        style={{
+          animationDuration: `${toast.duration}ms`,
+          animationPlayState: toastPaused ? 'paused' : 'running'
+        }}
+      />
     </div>}
   </div></ChecklistDisplayContext.Provider>
 }

@@ -43,6 +43,22 @@ export async function saveTaskDraft(draft: Draft, fields: TaskSelectField[], api
     const repeatRule = draft.recurrence === 'custom' ? draft.repeatRule : null
     const remindAt = reminderTimes[0] ?? null
     const customFields = Object.fromEntries(fields.map(field => [field.id, draft.customFields[field.id] ?? null]))
-  const input = { title, note: draft.note, projectId: draft.projectId || null, priority: draft.priority, startAt, dueAt, remindAt, reminderTimes, repeatRule, recurrence: draft.recurrence, customFields, checklist: draft.checklist?.filter(item => item.title.trim()), source: draft.source, ...(draft.id && draft.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: draft.expectedUpdatedAt } : {}) }
+  const input = {
+    title,
+    note: draft.note,
+    projectId: draft.projectId || null,
+    priority: draft.priority,
+    startAt,
+    dueAt,
+    remindAt,
+    reminderTimes,
+    repeatRule,
+    recurrence: draft.recurrence,
+    customFields,
+    checklist: draft.checklist?.filter(item => item.title.trim()),
+    source: draft.source,
+    ...(draft.preserveAnchor ? { preserveAnchor: true } : {}),
+    ...(draft.id && draft.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: draft.expectedUpdatedAt } : {})
+  }
   return draft.id ? api.update(draft.id, input) : api.create(input)
 }

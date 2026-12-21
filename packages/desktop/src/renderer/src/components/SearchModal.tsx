@@ -9,17 +9,52 @@ import {
 import CollectionIcon from './Tasks/CollectionIcon'
 import { useModalFocusTrap } from './common/useModalFocusTrap'
 
+export interface CommandPaletteAction {
+  id: string
+  label: string
+  description?: string
+  keywords?: string
+  shortcut?: string
+  icon?: 'plus' | 'theme' | 'view' | 'stats' | 'sound' | 'settings' | 'bell' | 'keyboard' | 'sidebar'
+  run(): void
+}
+
 interface Props {
   open: boolean
+  commands?: CommandPaletteAction[]
   onClose(): void
   onSelectTask(taskId: string): void
   onSelectProject(projectId: string): void
 }
 
 type SearchResultItem =
+  | { kind: 'command'; id: string; command: CommandPaletteAction }
   | { kind: 'project'; id: string; project: TaskProject }
   | { kind: 'open'; id: string; task: TaskRecord }
   | { kind: 'done'; id: string; task: TaskRecord }
+
+function renderCommandGlyph(icon?: CommandPaletteAction['icon']) {
+  switch (icon) {
+    case 'plus':
+      return <path d="M12 5v14M5 12h14" />
+    case 'theme':
+      return <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></>
+    case 'stats':
+      return <path d="M5 19V11M12 19V5M19 19v-8" />
+    case 'sound':
+      return <><path d="M11 5 6 9H2v6h4l5 4V5Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /></>
+    case 'settings':
+      return <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></>
+    case 'bell':
+      return <><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></>
+    case 'keyboard':
+      return <><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" /></>
+    case 'sidebar':
+      return <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>
+    default:
+      return <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></>
+  }
+}
 
 function highlightMatch(text: string, query: string) {
   const q = query.trim()
@@ -36,7 +71,7 @@ function highlightMatch(text: string, query: string) {
   )
 }
 
-export default function SearchModal({ open, onClose, onSelectTask, onSelectProject }: Props) {
+export default function SearchModal({ open, commands = [], onClose, onSelectTask, onSelectProject }: Props) {
   const [query, setQuery] = useState('')
   const [projects, setProjects] = useState<TaskProject[]>([])
   const [openTasks, setOpenTasks] = useState<TaskRecord[]>([])
@@ -77,7 +112,7 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
   useEffect(() => {
     if (!open) return
     const q = query.trim()
-    if (!q) {
+    if (!q || q.startsWith('>')) {
       setDoneTasks([])
       setLoadingDone(false)
       return
@@ -101,27 +136,41 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
 
   const projectMap = useMemo(() => new Map(projects.map(p => [p.id, p])), [projects])
 
-  const { matchedProjects, matchedOpen, matchedDone, flatItems } = useMemo(() => {
-    const q = query.trim()
-    const lower = q.toLocaleLowerCase()
+  const { matchedCommands, matchedProjects, matchedOpen, matchedDone, flatItems } = useMemo(() => {
+    const raw = query.trim()
+    const commandOnly = raw.startsWith('>')
+    const cmdQuery = (commandOnly ? raw.slice(1).trim() : raw).toLocaleLowerCase()
 
-    const mp = q
+    const mc = cmdQuery
+      ? commands.filter(c => {
+          const hay = `${c.label} ${c.description ?? ''} ${c.keywords ?? ''}`.toLocaleLowerCase()
+          return hay.includes(cmdQuery)
+        })
+      : commandOnly
+      ? commands
+      : commands.slice(0, 5)
+
+    const lower = raw.toLocaleLowerCase()
+    const mp = !commandOnly && raw
       ? projects.filter(p => p.name.toLocaleLowerCase().includes(lower)).slice(0, 6)
       : []
 
-    const mo = q
-      ? openTasks.filter(t => matchesTaskKeyword(t, q)).slice(0, 30)
-      : openTasks.slice(0, 8)
+    const mo = commandOnly
+      ? []
+      : raw
+      ? openTasks.filter(t => matchesTaskKeyword(t, raw)).slice(0, 30)
+      : openTasks.slice(0, 6)
 
-    const md = q ? doneTasks.slice(0, 15) : []
+    const md = !commandOnly && raw ? doneTasks.slice(0, 15) : []
 
     const flat: SearchResultItem[] = [
+      ...mc.map(command => ({ kind: 'command' as const, id: `cmd:${command.id}`, command })),
       ...mp.map(project => ({ kind: 'project' as const, id: `project:${project.id}`, project })),
       ...mo.map(task => ({ kind: 'open' as const, id: `open:${task.id}`, task })),
       ...md.map(task => ({ kind: 'done' as const, id: `done:${task.id}`, task }))
     ]
-    return { matchedProjects: mp, matchedOpen: mo, matchedDone: md, flatItems: flat }
-  }, [query, projects, openTasks, doneTasks])
+    return { matchedCommands: mc, matchedProjects: mp, matchedOpen: mo, matchedDone: md, flatItems: flat }
+  }, [query, commands, projects, openTasks, doneTasks])
 
   useEffect(() => {
     setActiveIndex(0)
@@ -135,7 +184,9 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
 
   const handleSelect = (item: SearchResultItem) => {
     onClose()
-    if (item.kind === 'project') {
+    if (item.kind === 'command') {
+      item.command.run()
+    } else if (item.kind === 'project') {
       onSelectProject(item.project.id)
     } else {
       onSelectTask(item.task.id)
@@ -223,10 +274,10 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
             ref={inputRef}
             type="text"
             className="cc-search-modal-input"
-            placeholder="搜索待办任务、备注、子任务或清单…"
+            placeholder="搜索任务、清单，或输入 > 执行快捷指令…"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            aria-label="搜索任务或清单"
+            aria-label="搜索任务、清单或执行指令"
           />
           {query && (
             <button type="button" className="cc-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}>
@@ -245,6 +296,46 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
             </div>
           ) : (
             <>
+              {matchedCommands.length > 0 && (
+                <div className="cc-search-group">
+                  <div className="cc-search-group-label">
+                    {query.trim().startsWith('>') ? '快捷指令' : '快捷指令（输入 > 查看全部）'}
+                  </div>
+                  {matchedCommands.map(command => {
+                    const idx = cursor++
+                    const active = idx === activeIndex
+                    const highlightQuery = query.trim().startsWith('>') ? query.trim().slice(1).trim() : query
+                    return (
+                      <button
+                        key={`cmd:${command.id}`}
+                        type="button"
+                        data-search-index={idx}
+                        className={`cc-search-row cc-search-row-command${active ? ' active' : ''}`}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => handleSelect({ kind: 'command', id: `cmd:${command.id}`, command })}
+                      >
+                        <span className="cc-search-cmd-icon" aria-hidden="true">
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                            {renderCommandGlyph(command.icon)}
+                          </svg>
+                        </span>
+                        <div className="cc-search-row-main">
+                          <div className="cc-search-row-title">{highlightMatch(command.label, highlightQuery)}</div>
+                          {command.description && (
+                            <div className="cc-search-row-note">{command.description}</div>
+                          )}
+                        </div>
+                        {command.shortcut ? (
+                          <kbd className="cc-search-cmd-kbd">{command.shortcut}</kbd>
+                        ) : (
+                          <span className="cc-search-row-tag">执行</span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
               {matchedProjects.length > 0 && (
                 <div className="cc-search-group">
                   <div className="cc-search-group-label">清单</div>
@@ -292,7 +383,8 @@ export default function SearchModal({ open, onClose, onSelectTask, onSelectProje
 
         <div className="cc-search-modal-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-          <span><kbd>Enter</kbd> 打开定位</span>
+          <span><kbd>Enter</kbd> 执行 / 打开</span>
+          <span><kbd>&gt;</kbd> 仅看指令</span>
           <span><kbd>Esc</kbd> 关闭</span>
         </div>
       </div>

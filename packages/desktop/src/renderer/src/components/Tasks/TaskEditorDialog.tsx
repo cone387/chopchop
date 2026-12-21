@@ -71,6 +71,7 @@ export interface TaskDraft {
   originalStartAt?: number | null
   recurrenceIndex?: number
   recurrenceAnchorAt?: number | null
+  preserveAnchor?: boolean
   customFields: Record<string, string>
   displayGroupId?: string
 }
@@ -388,6 +389,20 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
               })}
             </div>
           </div>
+          {draft.id && draft.recurrence !== 'none' && due !== null && due !== draft.originalDueAt && (
+            <div className="tasks-composer-prop-row">
+              <span className="tasks-composer-prop-label" />
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.preserveAnchor)}
+                  disabled={busy}
+                  onChange={e => onChange({ ...draft, preserveAnchor: e.target.checked || undefined })}
+                />
+                仅修改本次时间（不影响后续重复计划）
+              </label>
+            </div>
+          )}
           {displayGroups.length > 0 && <div className="tasks-composer-prop-row">
             <span className="tasks-composer-prop-label">分组</span>
             <div className="tasks-composer-prop-controls" role="group" aria-label="任务展示分组">

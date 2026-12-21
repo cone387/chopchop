@@ -16,16 +16,19 @@ import DateTimePicker, { type DateTimePickerEvent } from '@react-native-communit
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  formatLunarDay,
+  lunarDateAt,
   PRIORITY_LABELS,
   RECURRENCE_LABELS,
-  REMIND_CHOICES,
-  remindAtFromChoice,
-  type RemindChoiceId,
+  repeatDescription,
+  repeatRuleFor,
+  type RepeatFrequency,
   type TaskChecklistItem,
   type TaskCreateInput,
   type TaskPriority,
   type TaskRecord,
   type TaskRecurrence,
+  type TaskRepeatRule,
   type TaskUpdateInput,
 } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
@@ -40,6 +43,7 @@ export interface TaskEditorSeed {
   dueAt?: number | null;
   projectId?: string | null;
   recurrence?: TaskRecurrence;
+  repeatRule?: TaskRepeatRule | null;
   reminderTimes?: number[];
   checklist?: { title: string }[];
 }
@@ -64,13 +68,53 @@ const RECURRENCE_OPTIONS: TaskRecurrence[] = [
   'lunarMonthly',
   'lunarYearly',
   'ebbinghaus',
+  'custom',
 ];
 
-function inferRemindChoice(dueAt: number | null, remindAt: number | null): RemindChoiceId {
-  if (dueAt == null || remindAt == null) return 'none';
-  const diff = dueAt - remindAt;
-  const match = REMIND_CHOICES.find(c => c.offsetMs !== null && Math.abs(c.offsetMs - diff) < 30_000);
-  return match ? match.id : 'due';
+const MOBILE_REMIND_PRESETS: { label: string; offsetMs: number }[] = [
+  { label: '截止时', offsetMs: 0 },
+  { label: '提前 5 分', offsetMs: 5 * 60_000 },
+  { label: '提前 10 分', offsetMs: 10 * 60_000 },
+  { label: '提前 30 分', offsetMs: 30 * 60_000 },
+  { label: '提前 1 小时', offsetMs: 60 * 60_000 },
+  { label: '提前 1 天', offsetMs: 24 * 60 * 60_000 },
+];
+
+const CUSTOM_FREQUENCIES: { id: RepeatFrequency; label: string }[] = [
+  { id: 'minutely', label: '分钟' },
+  { id: 'hourly', label: '小时' },
+  { id: 'daily', label: '天' },
+  { id: 'weekly', label: '周' },
+  { id: 'monthly', label: '月' },
+  { id: 'yearly', label: '年' },
+  { id: 'lunarMonthly', label: '农历月' },
+  { id: 'lunarYearly', label: '农历年' },
+];
+
+const WEEKDAY_CHIPS = [
+  { id: 1, label: '一' },
+  { id: 2, label: '二' },
+  { id: 3, label: '三' },
+  { id: 4, label: '四' },
+  { id: 5, label: '五' },
+  { id: 6, label: '六' },
+  { id: 0, label: '日' },
+];
+
+function extractReminderOffsets(dueAt: number | null, times: number[]): number[] {
+  if (dueAt == null || !times.length) return [];
+  return [...new Set(times.map(t => Math.round(dueAt - t)))].slice(0, 5);
+}
+
+function formatRemindSummary(offsets: number[]): string {
+  if (!offsets.length) return '不提醒';
+  if (offsets.length === 1) {
+    const match = MOBILE_REMIND_PRESETS.find(p => Math.abs(p.offsetMs - offsets[0]) < 30_000);
+    if (match) return match.label;
+    const mins = Math.round(offsets[0] / 60_000);
+    return mins > 0 ? `提前 ${mins} 分钟` : '已设 1 个提醒';
+  }
+  return `已设 ${offsets.length} 个提醒`;
 }
 
 export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEditorModalProps) {
@@ -83,8 +127,10 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   const [priority, setPriority] = useState<TaskPriority>('medium');
   const [projectId, setProjectId] = useState<string | null>(null);
   const [dueAt, setDueAt] = useState<number | null>(null);
-  const [remindChoice, setRemindChoice] = useState<RemindChoiceId>('none');
+  const [reminderOffsets, setReminderOffsets] = useState<number[]>([]);
   const [recurrence, setRecurrence] = useState<TaskRecurrence>('none');
+  const [repeatRule, setRepeatRule] = useState<TaskRepeatRule | null>(null);
+  const [preserveAnchor, setPreserveAnchor] = useState(false);
   const [checklist, setChecklist] = useState<TaskChecklistItem[]>([]);
   const [newChecklistText, setNewChecklistText] = useState('');
   const [customFields, setCustomFields] = useState<Record<string, string | null>>({});
@@ -101,8 +147,15 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setPriority(task.priority);
       setProjectId(task.projectId);
       setDueAt(task.dueAt);
-      setRemindChoice(inferRemindChoice(task.dueAt, task.remindAt));
+      const existingTimes = task.reminders?.length
+        ? task.reminders.map(r => r.at)
+        : task.remindAt != null
+        ? [task.remindAt]
+        : [];
+      setReminderOffsets(extractReminderOffsets(task.dueAt, existingTimes));
       setRecurrence(task.recurrence ?? 'none');
+      setRepeatRule(task.repeatRule ?? null);
+      setPreserveAnchor(false);
       setChecklist(task.checklist ? task.checklist.map(i => ({ ...i })) : []);
       setCustomFields({ ...(task.customFields ?? {}) });
     } else {
@@ -111,8 +164,10 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setPriority(seed?.priority ?? 'medium');
       setProjectId(seed?.projectId ?? null);
       setDueAt(seed?.dueAt ?? null);
-      setRemindChoice(inferRemindChoice(seed?.dueAt ?? null, seed?.reminderTimes?.[0] ?? null));
+      setReminderOffsets(extractReminderOffsets(seed?.dueAt ?? null, seed?.reminderTimes ?? []));
       setRecurrence(seed?.recurrence ?? 'none');
+      setRepeatRule(seed?.repeatRule ?? null);
+      setPreserveAnchor(false);
       setChecklist(
         seed?.checklist
           ? seed.checklist.map((item, idx) => ({
@@ -130,6 +185,31 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   }, [visible, task, seed]);
 
   const activeProjects = projects.filter(p => !p.archivedAt);
+
+  const ensureCustomRule = (): TaskRepeatRule => {
+    if (repeatRule) return repeatRule;
+    const base = repeatRuleFor(recurrence === 'none' || recurrence === 'custom' ? 'daily' : recurrence);
+    return base ?? { frequency: 'daily', interval: 1, basis: 'scheduled' };
+  };
+
+  const patchCustomRule = (patch: Partial<TaskRepeatRule>) => {
+    const next: TaskRepeatRule = { ...ensureCustomRule(), ...patch };
+    setRecurrence('custom');
+    setRepeatRule(next);
+  };
+
+  const toggleRemindPreset = (offsetMs: number) => {
+    void Haptics.selectionAsync();
+    setReminderOffsets(prev => {
+      const exists = prev.some(o => Math.abs(o - offsetMs) < 30_000);
+      if (exists) return prev.filter(o => Math.abs(o - offsetMs) >= 30_000);
+      if (prev.length >= 5) {
+        Alert.alert('提示', '最多设置 5 个提醒');
+        return prev;
+      }
+      return [...prev, offsetMs];
+    });
+  };
 
   const handleDateChange = (event: DateTimePickerEvent, selected?: Date) => {
     if (Platform.OS === 'android') setPickerMode(null);
@@ -162,8 +242,13 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
     }
     setSaving(true);
     try {
-      const computedRemindAt = remindAtFromChoice(remindChoice, dueAt);
-      const reminderTimes = computedRemindAt != null ? [computedRemindAt] : [];
+      const reminderTimes = dueAt != null
+        ? [...new Set(reminderOffsets.map(offset => Math.round(dueAt - offset)))].sort((a, b) => a - b)
+        : [];
+      const computedRemindAt = reminderTimes[0] ?? null;
+      const finalRecurrence: TaskRecurrence = dueAt ? recurrence : 'none';
+      const finalRepeatRule: TaskRepeatRule | null =
+        dueAt && finalRecurrence === 'custom' ? ensureCustomRule() : null;
       if (task) {
         const input: TaskUpdateInput = {
           title: trimmed,
@@ -173,7 +258,9 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
           dueAt,
           remindAt: computedRemindAt,
           reminderTimes,
-          recurrence: dueAt ? recurrence : 'none',
+          recurrence: finalRecurrence,
+          repeatRule: finalRepeatRule,
+          ...(preserveAnchor ? { preserveAnchor: true } : {}),
           checklist,
           customFields,
         };
@@ -187,7 +274,8 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
           dueAt,
           remindAt: computedRemindAt,
           reminderTimes: reminderTimes.length ? reminderTimes : undefined,
-          recurrence: dueAt ? recurrence : 'none',
+          recurrence: finalRecurrence,
+          repeatRule: finalRepeatRule,
           checklist: checklist.length ? checklist : undefined,
           customFields: Object.keys(customFields).length ? customFields : undefined,
         };
@@ -203,6 +291,27 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
 
   const handleDelete = () => {
     if (!task) return;
+    if (task.recurrence !== 'none' && task.status === 'open') {
+      Alert.alert('删除重复任务', `请选择删除「${task.title}」的方式`, [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '仅删除这一次',
+          onPress: async () => {
+            await deleteTask(task.id, 'single');
+            onClose();
+          },
+        },
+        {
+          text: '删除整个系列',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteTask(task.id, 'series');
+            onClose();
+          },
+        },
+      ]);
+      return;
+    }
     Alert.alert('删除任务', `确定将「${task.title}」移入回收站吗？`, [
       { text: '取消', style: 'cancel' },
       {
@@ -217,8 +326,16 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   };
 
   const dueSummary = formatDueLabel(dueAt);
-  const activeRemindLabel = REMIND_CHOICES.find(c => c.id === remindChoice)?.label ?? '不提醒';
-  const activeRecurrenceLabel = RECURRENCE_LABELS[recurrence] ?? '不重复';
+  const activeRemindLabel = formatRemindSummary(reminderOffsets);
+  const activeRecurrenceLabel = (() => {
+    try {
+      return recurrence === 'none' ? '不重复' : repeatDescription(recurrence, recurrence === 'custom' ? repeatRule : null);
+    } catch {
+      return RECURRENCE_LABELS[recurrence] ?? '不重复';
+    }
+  })();
+  const activeCustomRule = ensureCustomRule();
+  const dueLunar = dueAt != null ? lunarDateAt(dueAt) : { month: 1, day: 1 };
   const androidTopPad = Platform.OS === 'android' ? insets.top : 0;
 
   return (
@@ -422,8 +539,9 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                   style={[styles.chip, { backgroundColor: colors.dangerSoft }]}
                   onPress={() => {
                     setDueAt(null);
-                    setRemindChoice('none');
+                    setReminderOffsets([]);
                     setRecurrence('none');
+                    setRepeatRule(null);
                     setPickerMode(null);
                   }}
                 >
@@ -463,7 +581,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                 <Text
                   style={[
                     styles.scheduleRowValue,
-                    { color: remindChoice === 'none' ? colors.textMuted : colors.warning },
+                    { color: reminderOffsets.length === 0 ? colors.textMuted : colors.warning },
                   ]}
                 >
                   {activeRemindLabel}
@@ -478,11 +596,28 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               {expandedScheduleRow === 'remind' ? (
                 <View style={[styles.scheduleExpanded, { borderTopColor: colors.divider }]}>
                   <View style={styles.chipWrap}>
-                    {REMIND_CHOICES.map(choice => {
-                      const active = remindChoice === choice.id;
+                    <Pressable
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: reminderOffsets.length === 0 ? colors.warningSoft : colors.bgSecondary,
+                          borderColor: reminderOffsets.length === 0 ? colors.warning : 'transparent',
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setReminderOffsets([]);
+                      }}
+                    >
+                      <Text style={[styles.chipText, { color: reminderOffsets.length === 0 ? colors.warning : colors.textSecondary }]}>
+                        不提醒
+                      </Text>
+                    </Pressable>
+                    {MOBILE_REMIND_PRESETS.map(choice => {
+                      const active = reminderOffsets.some(o => Math.abs(o - choice.offsetMs) < 30_000);
                       return (
                         <Pressable
-                          key={choice.id}
+                          key={choice.label}
                           style={[
                             styles.chip,
                             {
@@ -490,11 +625,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                               borderColor: active ? colors.warning : 'transparent',
                             },
                           ]}
-                          onPress={() => {
-                            void Haptics.selectionAsync();
-                            setRemindChoice(choice.id);
-                            setExpandedScheduleRow(null);
-                          }}
+                          onPress={() => toggleRemindPreset(choice.offsetMs)}
                         >
                           <Text style={[styles.chipText, { color: active ? colors.warning : colors.textSecondary }]}>
                             {choice.label}
@@ -521,6 +652,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                     styles.scheduleRowValue,
                     { color: recurrence === 'none' ? colors.textMuted : colors.accent },
                   ]}
+                  numberOfLines={1}
                 >
                   {activeRecurrenceLabel}
                 </Text>
@@ -532,7 +664,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               </Pressable>
 
               {expandedScheduleRow === 'repeat' ? (
-                <View style={[styles.scheduleExpanded, { borderTopColor: colors.divider }]}>
+                <View style={[styles.scheduleExpanded, { borderTopColor: colors.divider, gap: 10 }]}>
                   <View style={styles.chipWrap}>
                     {RECURRENCE_OPTIONS.map(opt => {
                       const active = recurrence === opt;
@@ -549,7 +681,12 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                           onPress={() => {
                             void Haptics.selectionAsync();
                             setRecurrence(opt);
-                            setExpandedScheduleRow(null);
+                            if (opt === 'custom') {
+                              if (!repeatRule) setRepeatRule(ensureCustomRule());
+                            } else {
+                              setRepeatRule(null);
+                              setExpandedScheduleRow(null);
+                            }
                           }}
                         >
                           <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
@@ -559,7 +696,216 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                       );
                     })}
                   </View>
+
+                  {recurrence === 'custom' ? (
+                    <View style={{ gap: 10, paddingTop: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider }}>
+                      <View style={styles.chipWrap}>
+                        {(['scheduled', 'completed'] as const).map(basis => {
+                          const active = activeCustomRule.basis === basis;
+                          return (
+                            <Pressable
+                              key={basis}
+                              style={[styles.chip, { backgroundColor: active ? colors.accentSoft : colors.bgSecondary, borderColor: active ? colors.accent : 'transparent' }]}
+                              onPress={() => patchCustomRule({
+                                basis,
+                                weekdays: undefined,
+                                monthDays: undefined,
+                                monthlyMode: undefined,
+                                nthWeekday: undefined,
+                                monthWorkday: undefined,
+                                lunarDays: undefined,
+                                ...(basis === 'completed' && (activeCustomRule.frequency === 'lunarMonthly' || activeCustomRule.frequency === 'lunarYearly' || activeCustomRule.frequency === 'dates') ? { frequency: 'daily' } : {}),
+                              })}
+                            >
+                              <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>
+                                {basis === 'scheduled' ? '按计划（严格）' : '完成后（相对）'}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ fontSize: 13, color: colors.textSecondary }}>{activeCustomRule.basis === 'completed' ? '完成后每' : '每'}</Text>
+                        <TextInput
+                          style={{
+                            minWidth: 54,
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            color: colors.textPrimary,
+                            textAlign: 'center',
+                          }}
+                          keyboardType="number-pad"
+                          value={String(activeCustomRule.interval)}
+                          onChangeText={t => {
+                            const max = activeCustomRule.frequency === 'minutely' ? 1440 : activeCustomRule.frequency === 'hourly' ? 720 : 365;
+                            const n = Math.max(1, Math.min(max, parseInt(t, 10) || 1));
+                            patchCustomRule({ interval: n });
+                          }}
+                        />
+                        <View style={[styles.chipWrap, { flex: 1 }]}>
+                          {CUSTOM_FREQUENCIES.filter(f => activeCustomRule.basis === 'scheduled' || !['lunarMonthly', 'lunarYearly'].includes(f.id)).map(f => {
+                            const active = activeCustomRule.frequency === f.id;
+                            return (
+                              <Pressable
+                                key={f.id}
+                                style={[styles.chip, { backgroundColor: active ? colors.accentSoft : colors.bgSecondary, borderColor: active ? colors.accent : 'transparent' }]}
+                                onPress={() => patchCustomRule({
+                                  frequency: f.id,
+                                  weekdays: f.id === 'weekly' && activeCustomRule.basis === 'scheduled' ? [new Date(dueAt).getDay()] : undefined,
+                                  monthDays: f.id === 'monthly' && activeCustomRule.basis === 'scheduled' ? [new Date(dueAt).getDate()] : undefined,
+                                  monthlyMode: f.id === 'monthly' && activeCustomRule.basis === 'scheduled' ? 'date' : undefined,
+                                  nthWeekday: undefined,
+                                  monthWorkday: undefined,
+                                  lunarDay: f.id === 'lunarMonthly' || f.id === 'lunarYearly' ? dueLunar.day : undefined,
+                                  lunarMonth: f.id === 'lunarYearly' ? dueLunar.month : undefined,
+                                  lunarDays: undefined,
+                                })}
+                              >
+                                <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>{f.label}</Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </View>
+
+                      {activeCustomRule.basis === 'scheduled' && activeCustomRule.frequency === 'weekly' ? (
+                        <View style={styles.chipWrap}>
+                          {WEEKDAY_CHIPS.map(w => {
+                            const days = activeCustomRule.weekdays ?? [new Date(dueAt).getDay()];
+                            const active = days.includes(w.id);
+                            return (
+                              <Pressable
+                                key={w.id}
+                                style={[styles.chip, { backgroundColor: active ? colors.accentSoft : colors.bgSecondary, borderColor: active ? colors.accent : 'transparent' }]}
+                                onPress={() => {
+                                  const next = active ? days.filter(d => d !== w.id) : [...days, w.id];
+                                  if (next.length > 0) patchCustomRule({ weekdays: next });
+                                }}
+                              >
+                                <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>周{w.label}</Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+
+                      {activeCustomRule.basis === 'scheduled' && activeCustomRule.frequency === 'monthly' ? (
+                        <View style={styles.chipWrap}>
+                          {([
+                            { label: '按当月日期', patch: { monthlyMode: 'date' as const, monthDays: [new Date(dueAt).getDate()], monthWorkday: undefined } },
+                            { label: '月末最后一天', patch: { monthlyMode: 'date' as const, monthDays: [-1], monthWorkday: undefined } },
+                            { label: '首个工作日', patch: { monthlyMode: 'workday' as const, monthWorkday: 'first' as const, monthDays: undefined } },
+                            { label: '末个工作日', patch: { monthlyMode: 'workday' as const, monthWorkday: 'last' as const, monthDays: undefined } },
+                          ]).map(opt => (
+                            <Pressable
+                              key={opt.label}
+                              style={[styles.chip, { backgroundColor: colors.bgSecondary }]}
+                              onPress={() => patchCustomRule(opt.patch)}
+                            >
+                              <Text style={[styles.chipText, { color: colors.textSecondary }]}>{opt.label}</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      ) : null}
+
+                      {activeCustomRule.basis === 'scheduled' && activeCustomRule.frequency === 'lunarMonthly' ? (
+                        <View style={styles.chipWrap}>
+                          {[1, 15, 30].map(day => {
+                            const days = activeCustomRule.lunarDays?.length ? activeCustomRule.lunarDays : [activeCustomRule.lunarDay ?? dueLunar.day];
+                            const active = days.includes(day);
+                            return (
+                              <Pressable
+                                key={day}
+                                style={[styles.chip, { backgroundColor: active ? colors.accentSoft : colors.bgSecondary, borderColor: active ? colors.accent : 'transparent' }]}
+                                onPress={() => {
+                                  const next = active ? days.filter(d => d !== day) : [...days, day].sort((a, b) => a - b);
+                                  if (next.length > 0) {
+                                    patchCustomRule(next.length === 1 ? { lunarDay: next[0], lunarDays: undefined } : { lunarDay: undefined, lunarDays: next });
+                                  }
+                                }}
+                              >
+                                <Text style={[styles.chipText, { color: active ? colors.accent : colors.textSecondary }]}>农历{formatLunarDay(day)}</Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+
+                      <View style={styles.chipWrap}>
+                        <Pressable
+                          style={[styles.chip, { backgroundColor: activeCustomRule.skipWeekends ? colors.accentSoft : colors.bgSecondary, borderColor: activeCustomRule.skipWeekends ? colors.accent : 'transparent' }]}
+                          onPress={() => patchCustomRule({ skipWeekends: !activeCustomRule.skipWeekends || undefined })}
+                        >
+                          <Text style={[styles.chipText, { color: activeCustomRule.skipWeekends ? colors.accent : colors.textSecondary }]}>跳过双休日</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.chip, { backgroundColor: activeCustomRule.skipHolidays ? colors.accentSoft : colors.bgSecondary, borderColor: activeCustomRule.skipHolidays ? colors.accent : 'transparent' }]}
+                          onPress={() => patchCustomRule({ skipHolidays: !activeCustomRule.skipHolidays || undefined })}
+                        >
+                          <Text style={[styles.chipText, { color: activeCustomRule.skipHolidays ? colors.accent : colors.textSecondary }]}>跳过法定节假日</Text>
+                        </Pressable>
+                        {activeCustomRule.basis === 'scheduled' && (activeCustomRule.skipWeekends || activeCustomRule.skipHolidays) ? (
+                          <Pressable
+                            style={[styles.chip, { backgroundColor: activeCustomRule.skipPolicy === 'postpone' ? colors.accentSoft : colors.bgSecondary, borderColor: activeCustomRule.skipPolicy === 'postpone' ? colors.accent : 'transparent' }]}
+                            onPress={() => patchCustomRule({ skipPolicy: activeCustomRule.skipPolicy === 'postpone' ? undefined : 'postpone' })}
+                          >
+                            <Text style={[styles.chipText, { color: activeCustomRule.skipPolicy === 'postpone' ? colors.accent : colors.textSecondary }]}>遇休顺延</Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={{ fontSize: 13, color: colors.textSecondary }}>结束：</Text>
+                        <Pressable
+                          style={[styles.chip, { backgroundColor: activeCustomRule.count === undefined ? colors.accentSoft : colors.bgSecondary }]}
+                          onPress={() => patchCustomRule({ count: undefined, until: undefined })}
+                        >
+                          <Text style={[styles.chipText, { color: activeCustomRule.count === undefined ? colors.accent : colors.textSecondary }]}>不结束</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.chip, { backgroundColor: activeCustomRule.count !== undefined ? colors.accentSoft : colors.bgSecondary }]}
+                          onPress={() => patchCustomRule({ count: activeCustomRule.count ?? 5, until: undefined })}
+                        >
+                          <Text style={[styles.chipText, { color: activeCustomRule.count !== undefined ? colors.accent : colors.textSecondary }]}>按次数</Text>
+                        </Pressable>
+                        {activeCustomRule.count !== undefined ? (
+                          <TextInput
+                            style={{ minWidth: 50, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, borderWidth: 1, borderColor: colors.border, color: colors.textPrimary, textAlign: 'center' }}
+                            keyboardType="number-pad"
+                            value={String(activeCustomRule.count)}
+                            onChangeText={t => patchCustomRule({ count: Math.max(1, Math.min(10000, parseInt(t, 10) || 1)) })}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                  ) : null}
                 </View>
+              ) : null}
+
+              {task && recurrence !== 'none' && dueAt !== task.dueAt ? (
+                <>
+                  <View style={[styles.scheduleDivider, { backgroundColor: colors.divider }]} />
+                  <Pressable
+                    style={styles.scheduleRow}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setPreserveAnchor(v => !v);
+                    }}
+                  >
+                    <Ionicons
+                      name={preserveAnchor ? 'checkbox' : 'square-outline'}
+                      size={18}
+                      color={preserveAnchor ? colors.accent : colors.textMuted}
+                    />
+                    <Text style={[styles.scheduleRowTitle, { color: colors.textSecondary, fontSize: 13 }]}>
+                      仅修改本次时间（不影响后续重复计划）
+                    </Text>
+                  </Pressable>
+                </>
               ) : null}
             </View>
           ) : null}

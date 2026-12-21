@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
-import type { TaskRecord } from '@chopchop/shared'
+import type { TaskDeleteMode, TaskRecord } from '@chopchop/shared'
 import type { useConfirm } from '../common/ConfirmProvider'
 import { playTaskCompleteSound, playTaskReopenSound } from '../../utils/sound'
 
@@ -255,27 +255,64 @@ export function useTaskCommands({
     inFlightReopen.current.set(id, request)
   }
 
-  const remove = async (id: string) => {
-    if (!await confirm({ title: '删除任务', message: '将这个任务移入回收站？之后可以恢复。' })) return
+  const remove = async (id: string, requestedMode?: TaskDeleteMode) => {
+    const openTarget = tasks?.find(t => t.id === id)
+    const doneTarget = doneTasks?.find(t => t.id === id)
+    const target = openTarget ?? doneTarget
+    const isRecurringOpen = Boolean(openTarget && openTarget.recurrence !== 'none')
+    let mode: TaskDeleteMode = requestedMode ?? 'default'
+
+    if (requestedMode === 'series') {
+      if (!await confirm({ title: '删除整个重复系列', message: '将该重复系列的所有未完成期次一并移入回收站？之后可以恢复。', confirmLabel: '删除整个系列', tone: 'danger' })) return
+    } else if (requestedMode === 'single') {
+      if (!await confirm({ title: '仅删除这一次', message: '将本期移入回收站，后续重复计划照常继续？', confirmLabel: '仅删除本次', tone: 'danger' })) return
+    } else if (isRecurringOpen) {
+      let keepSeries = true
+      const ok = await confirm({
+        title: '删除重复任务',
+        message: '将本期任务移入回收站？之后可以恢复。',
+        confirmLabel: '删除',
+        tone: 'danger',
+        checkbox: {
+          label: '仅删除这一次（后续重复照常继续）',
+          defaultChecked: true,
+          onChange: checked => { keepSeries = checked }
+        }
+      })
+      if (!ok) return
+      mode = keepSeries ? 'single' : 'default'
+    } else {
+      if (!await confirm({ title: '删除任务', message: '将这个任务移入回收站？之后可以恢复。' })) return
+    }
+
     if (pendingIds.current.has(id)) return
     clearCompleting(id)
     clearReopening(id)
-    const openTarget = tasks?.find(t => t.id === id)
-    const doneTarget = doneTasks?.find(t => t.id === id)
-    if ((!openTarget && !doneTarget) || !setTasks || !setDoneTasks) {
-      void performAction(() => window.electronAPI.tasks.remove(id))
+    if (!target || !setTasks || !setDoneTasks) {
+      void performAction(() => window.electronAPI.tasks.remove(id, { mode }))
       return
     }
     pendingIds.current.add(id)
     onError('')
     onNotice('')
-    if (openTarget) setTasks(prev => prev.filter(t => t.id !== id))
-    if (doneTarget) setDoneTasks(prev => prev.filter(t => t.id !== id))
+    const prevTasks = tasks
+    const prevDone = doneTasks
+    if (mode === 'series' && target.recurrenceSeriesId) {
+      const sid = target.recurrenceSeriesId
+      setTasks(prev => prev.filter(t => t.recurrenceSeriesId !== sid))
+      if (doneTarget) setDoneTasks(prev => prev.filter(t => t.id !== id))
+    } else {
+      if (openTarget) setTasks(prev => prev.filter(t => t.id !== id))
+      if (doneTarget) setDoneTasks(prev => prev.filter(t => t.id !== id))
+    }
 
-    void window.electronAPI.tasks.remove(id)
+    void window.electronAPI.tasks.remove(id, { mode })
+      .then(() => {
+        if (mode === 'single' || mode === 'series') reload(true)
+      })
       .catch(reason => {
-        if (openTarget) setTasks(prev => [openTarget, ...prev.filter(t => t.id !== id)])
-        if (doneTarget) setDoneTasks(prev => [doneTarget, ...prev.filter(t => t.id !== id)])
+        if (prevTasks) setTasks(prevTasks)
+        if (prevDone) setDoneTasks(prevDone)
         onError(reason instanceof Error ? reason.message : String(reason))
       })
       .finally(() => {

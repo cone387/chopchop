@@ -339,6 +339,9 @@ export function applyQueueToListResult(base: TaskListResult, queue: OfflineMutat
           ...(m.patch.priority !== undefined ? { priority: m.patch.priority } : {}),
           ...(m.patch.startAt !== undefined ? { startAt: m.patch.startAt } : {}),
           ...(m.patch.dueAt !== undefined ? { dueAt: m.patch.dueAt } : {}),
+          ...(m.patch.recurrence !== undefined ? { recurrence: m.patch.recurrence } : {}),
+          ...(m.patch.repeatRule !== undefined ? { repeatRule: m.patch.repeatRule } : {}),
+          ...(m.patch.reminderTimes !== undefined ? { reminders: m.patch.reminderTimes.map(at => ({ at, firedAt: null })), remindAt: m.patch.reminderTimes[0] ?? null } : {}),
           ...(m.patch.checklist !== undefined ? { checklist: m.patch.checklist } : {}),
           customFields: nextCf,
           updatedAt: m.createdAt

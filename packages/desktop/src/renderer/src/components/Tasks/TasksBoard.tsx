@@ -50,10 +50,11 @@ interface TasksBoardProps {
   completingMode?: 'exit' | 'stay'
   reopeningTasks?: Record<string, TaskRecord>
   reopeningMode?: 'exit' | 'stay'
+  highlightedTaskId?: string | null
   onMove: (id: string, patch: TaskUpdateInput, targetId: string | null, after: boolean, groupId?: string) => Promise<void>
 }
 
-export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', onMove, onCreate, onReopen }: TasksBoardProps) {
+export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', highlightedTaskId = null, onMove, onCreate, onReopen }: TasksBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
   const positions = useRef(new Map<string, DOMRect>())
   const scrollFrame = useRef<number | null>(null)
@@ -257,7 +258,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
           {items.map(task => {
             const isCompleting = task.id in completingTasks
             const isReopening = task.id in reopeningTasks
-            return <li key={task.id} className="tasks-board-card" data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
+            return <li key={task.id} className="tasks-board-card" data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={highlightedTaskId === task.id || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
               onContextMenu={event => {
                 if ((event.target as Element).closest('input, textarea, select')) return
                 event.preventDefault()

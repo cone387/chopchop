@@ -109,9 +109,13 @@ export interface TaskUpdateInput {
   reminderTimes?: number[]
   /** 与存量合并:值 null 表示清除该字段 */
   customFields?: Record<string, string | null>
+  /** 仅修改本次时间，不重置重复序列锚点 */
+  preserveAnchor?: boolean
   /** 乐观并发校验：若传入且与数据库当前 updatedAt 不一致则拒绝覆写 */
   expectedUpdatedAt?: number
 }
+
+export type TaskDeleteMode = 'default' | 'single' | 'series'
 
 export interface TaskListOptions {
   doneLimit?: number
@@ -418,7 +422,7 @@ export interface TasksAPI {
   deleteOverdue(seriesId: string, ids: string[]): Promise<void>
   complete(id: string): Promise<TaskRecord>
   reopen(id: string): Promise<TaskRecord>
-  remove(id: string): Promise<void>
+  remove(id: string, options?: { mode?: TaskDeleteMode }): Promise<void>
   projects(): Promise<TaskProject[]>
   groups(): Promise<TaskGroup[]>
   createGroup(name: string): Promise<TaskGroup>

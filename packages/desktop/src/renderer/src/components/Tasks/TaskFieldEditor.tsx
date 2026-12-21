@@ -29,7 +29,18 @@ export default function TaskFieldEditor(props: TaskFieldEditorProps) {
       if (next === original) return
       const dueAt = next ? new Date(next).getTime() : null
       if (dueAt !== null && (!Number.isFinite(dueAt) || task.startAt != null && dueAt < task.startAt)) throw new Error('截止时间必须有效，且不能早于开始时间。')
-      const saved = await window.electronAPI.tasks.update(task.id, { dueAt, expectedUpdatedAt: task.updatedAt })
+      const patch: TaskUpdateInput = { dueAt, expectedUpdatedAt: task.updatedAt }
+      if (dueAt === null) {
+        patch.reminderTimes = []
+        if (task.recurrence !== 'none') {
+          patch.recurrence = 'none'
+          patch.repeatRule = null
+        }
+      } else if (task.dueAt !== null && task.reminders?.length) {
+        const delta = dueAt - task.dueAt
+        patch.reminderTimes = task.reminders.map(r => r.at + delta)
+      }
+      const saved = await window.electronAPI.tasks.update(task.id, patch)
       onSaved(saved)
     }} />
 }

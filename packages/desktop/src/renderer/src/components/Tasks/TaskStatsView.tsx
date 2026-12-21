@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   PRIORITY_LABELS,
   dashboardDays,
@@ -19,6 +19,46 @@ interface TaskStatsViewProps {
   range: DashboardRange
   onSelectProject(projectId: string): void
   onSelectView(selection: TaskSelection): void
+}
+
+const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+
+function formatDateWithWeekday(isoDate: string): string {
+  const parts = isoDate.split('-').map(Number)
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate
+  const d = new Date(parts[0], parts[1] - 1, parts[2])
+  const weekday = WEEKDAY_NAMES[d.getDay()] ?? ''
+  return `${parts[1]}月${parts[2]}日 ${weekday}`
+}
+
+function useAnimatedNumber(target: number, durationMs = 420): number {
+  const [display, setDisplay] = useState(target)
+  const prevRef = useRef(target)
+
+  useEffect(() => {
+    const startVal = prevRef.current
+    prevRef.current = target
+    if (startVal === target) {
+      setDisplay(target)
+      return
+    }
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setDisplay(target)
+      return
+    }
+    let raf = 0
+    const startAt = performance.now()
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startAt) / durationMs)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setDisplay(Math.round(startVal + (target - startVal) * eased))
+      if (t < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [target, durationMs])
+
+  return display
 }
 
 function buildLocalFallbackStats(
@@ -52,6 +92,7 @@ export default function TaskStatsView({
 }: TaskStatsViewProps) {
   const [stats, setStats] = useState<TaskStatistics | null>(null)
   const [loading, setLoading] = useState(true)
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
 
   const loadStats = useCallback(async (targetRange: DashboardRange) => {
     setLoading(true)
@@ -66,6 +107,7 @@ export default function TaskStatsView({
   }, [tasks, doneTasks, totalDone])
 
   useEffect(() => {
+    setHoveredIdx(null)
     void loadStats(range)
   }, [range, loadStats])
 
@@ -78,6 +120,19 @@ export default function TaskStatsView({
     const now = Date.now()
     return tasks.filter(t => t.status === 'open' && isOverdue(t, now)).length
   }, [tasks])
+
+  const streakDays = useMemo(() => {
+    const days = resolved.days
+    if (!days.length) return 0
+    let streak = 0
+    // Allow today to be 0 if yesterday had completions (streak still alive today)
+    const startIdx = days[days.length - 1].completed > 0 ? days.length - 1 : days.length - 2
+    for (let i = startIdx; i >= 0; i -= 1) {
+      if (days[i].completed > 0) streak += 1
+      else break
+    }
+    return streak
+  }, [resolved.days])
 
   const priorityCounts = useMemo(() => {
     const counts = { high: 0, medium: 0, low: 0 }
@@ -114,51 +169,88 @@ export default function TaskStatsView({
     [resolved.days]
   )
 
+  const animOpen = useAnimatedNumber(resolved.open)
+  const animOverdue = useAnimatedNumber(overdueCount)
+  const animCompleted = useAnimatedNumber(resolved.completed)
+  const animDone = useAnimatedNumber(resolved.done)
+
+  const hoveredDay = hoveredIdx !== null ? resolved.days[hoveredIdx] : null
+
   return (
     <div className="tasks-stats-view" aria-busy={loading}>
       <div className="tasks-stats-kpis">
         <button type="button" className="tasks-stats-kpi" onClick={() => onSelectView('all')}>
-          <span className="tasks-stats-kpi-value is-accent">{resolved.open}</span>
+          <span className="tasks-stats-kpi-value is-accent">{animOpen}</span>
           <span className="tasks-stats-kpi-label">进行中待办</span>
         </button>
         <button type="button" className="tasks-stats-kpi" onClick={() => onSelectView('overdue')}>
-          <span className={`tasks-stats-kpi-value${overdueCount > 0 ? ' is-danger' : ''}`}>{overdueCount}</span>
+          <span className={`tasks-stats-kpi-value${overdueCount > 0 ? ' is-danger' : ''}`}>{animOverdue}</span>
           <span className="tasks-stats-kpi-label">已逾期任务</span>
         </button>
         <button type="button" className="tasks-stats-kpi" onClick={() => onSelectView('done')}>
-          <span className="tasks-stats-kpi-value is-success">{resolved.completed}</span>
+          <span className="tasks-stats-kpi-value is-success">{animCompleted}</span>
           <span className="tasks-stats-kpi-label">近 {range} 天完成</span>
         </button>
         <button type="button" className="tasks-stats-kpi" onClick={() => onSelectView('done')}>
-          <span className="tasks-stats-kpi-value">{resolved.done}</span>
+          <span className="tasks-stats-kpi-value">{animDone}</span>
           <span className="tasks-stats-kpi-label">累计已完成</span>
         </button>
       </div>
 
       <section className="tasks-stats-card" aria-label={`近 ${range} 天每日完成趋势`}>
         <header className="tasks-stats-card-head">
-          <h2>近 {range} 天每日完成趋势</h2>
+          <div className="tasks-stats-card-title-row">
+            <h2>近 {range} 天每日完成趋势</h2>
+            {streakDays > 0 && (
+              <span className="tasks-stats-streak" title={`最近连续 ${streakDays} 天都有完成任务`}>
+                连续打卡 {streakDays} 天
+              </span>
+            )}
+          </div>
           <span className="tasks-stats-card-sub">
-            共完成 {resolved.completed} 项 · 日均 {(resolved.completed / range).toFixed(1)} 项
+            {hoveredDay
+              ? `${formatDateWithWeekday(hoveredDay.date)} · 完成 ${hoveredDay.completed} 项`
+              : `共完成 ${resolved.completed} 项 · 日均 ${(resolved.completed / range).toFixed(1)} 项`}
           </span>
         </header>
-        <div className="tasks-stats-chart" role="img" aria-label={`近 ${range} 天完成柱状图`}>
+        <div
+          key={`chart-${range}`}
+          className="tasks-stats-chart"
+          role="img"
+          aria-label={`近 ${range} 天完成柱状图`}
+          onMouseLeave={() => setHoveredIdx(null)}
+        >
           {resolved.days.map((day, idx) => {
             const pct = (day.completed / maxDayCount) * 100
             const showLabel = range === 7 || idx % 5 === 0 || idx === resolved.days.length - 1
+            const active = hoveredIdx === idx
+            const delayMs = Math.min(idx * (range === 7 ? 38 : 14), 380)
             return (
               <div
                 key={day.date}
-                className="tasks-stats-bar-col"
-                title={`${day.date}：完成 ${day.completed} 项`}
+                tabIndex={0}
+                className={`tasks-stats-bar-col${active ? ' is-active' : ''}`}
+                aria-label={`${formatDateWithWeekday(day.date)}，完成 ${day.completed} 项`}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onFocus={() => setHoveredIdx(idx)}
+                onBlur={() => setHoveredIdx(current => (current === idx ? null : current))}
               >
+                {active && (
+                  <div className="tasks-stats-tooltip" role="tooltip">
+                    <span className="tasks-stats-tooltip-date">{formatDateWithWeekday(day.date)}</span>
+                    <strong>{day.completed} 项</strong>
+                  </div>
+                )}
                 <div className="tasks-stats-bar-track">
                   {day.completed > 0 && range === 7 && (
                     <span className="tasks-stats-bar-num">{day.completed}</span>
                   )}
                   <div
                     className={`tasks-stats-bar-fill${day.completed > 0 ? ' is-filled' : ''}`}
-                    style={{ height: `${Math.max(day.completed > 0 ? 10 : 3, pct)}%` }}
+                    style={{
+                      height: `${Math.max(day.completed > 0 ? 10 : 3, pct)}%`,
+                      animationDelay: `${delayMs}ms`
+                    }}
                   />
                 </div>
                 <span className="tasks-stats-bar-label">

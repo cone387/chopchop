@@ -238,7 +238,11 @@ export async function createChopChopApp(options: {
 
   app.patch('/api/tasks/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    const task = await taskStore.update(req.authUser!.id, id, req.body as TaskUpdateInput)
+    const patch = req.body as TaskUpdateInput
+    const task = await taskStore.update(req.authUser!.id, id, patch)
+    if (patch.dueAt !== undefined || patch.reminderTimes !== undefined || patch.remindAt !== undefined) {
+      await broadcastRemindersChanged(req.authUser!.id)
+    }
     broadcastTasksChanged(req.authUser!.id)
     return task
   })
@@ -273,9 +277,10 @@ export async function createChopChopApp(options: {
 
   app.delete('/api/tasks/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    await taskStore.remove(req.authUser!.id, id)
-    const resolved = await reminderStore.resolveForTask(req.authUser!.id, id, 'obsolete')
-    if (resolved) await broadcastRemindersChanged(req.authUser!.id)
+    const q = req.query as { mode?: string }
+    const mode = q.mode === 'single' || q.mode === 'series' ? q.mode : 'default'
+    await taskStore.remove(req.authUser!.id, id, { mode })
+    await broadcastRemindersChanged(req.authUser!.id)
     broadcastTasksChanged(req.authUser!.id)
     return { ok: true }
   })
@@ -332,6 +337,7 @@ export async function createChopChopApp(options: {
   app.delete('/api/projects/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
     await taskStore.deleteProject(req.authUser!.id, id)
+    await broadcastRemindersChanged(req.authUser!.id)
     broadcastTasksChanged(req.authUser!.id)
     return { ok: true }
   })
@@ -358,7 +364,9 @@ export async function createChopChopApp(options: {
   app.delete('/api/groups/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
     const q = req.query as { deleteContents?: string }
-    await taskStore.deleteGroup(req.authUser!.id, id, q.deleteContents === '1' || q.deleteContents === 'true')
+    const deleteContents = q.deleteContents === '1' || q.deleteContents === 'true'
+    await taskStore.deleteGroup(req.authUser!.id, id, deleteContents)
+    if (deleteContents) await broadcastRemindersChanged(req.authUser!.id)
     broadcastTasksChanged(req.authUser!.id)
     return { ok: true }
   })

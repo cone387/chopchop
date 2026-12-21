@@ -108,6 +108,7 @@ export default function QuickAddModal({
       let finalDueAt: number | null = computeDueAt();
       let finalProjectId: string | null = projectId;
       let finalRecurrence: TaskRecurrence = 'none';
+      let finalRepeatRule = null as import('@chopchop/shared').TaskRepeatRule | null;
       let finalReminderTimes: number[] | undefined;
       let finalChecklist: { title: string }[] | undefined;
 
@@ -120,6 +121,7 @@ export default function QuickAddModal({
         }
         if (localPreview.projectId !== undefined) finalProjectId = localPreview.projectId;
         if (localPreview.recurrence) finalRecurrence = localPreview.recurrence;
+        if (localPreview.repeatRule) finalRepeatRule = localPreview.repeatRule;
         if (localPreview.reminderTimes?.length) finalReminderTimes = localPreview.reminderTimes;
         if (localPreview.checklist?.length) finalChecklist = localPreview.checklist;
       }
@@ -132,6 +134,7 @@ export default function QuickAddModal({
         remindAt: finalReminderTimes?.[0] ?? null,
         reminderTimes: finalReminderTimes,
         recurrence: finalDueAt ? finalRecurrence : 'none',
+        repeatRule: finalDueAt && finalRecurrence === 'custom' ? finalRepeatRule : null,
         projectId: finalProjectId,
         checklist: finalChecklist?.map((item, idx) => ({
           id: `item_${Date.now()}_${idx}`,
@@ -158,6 +161,7 @@ export default function QuickAddModal({
         dueAt: parsed.dueAt !== undefined ? parsed.dueAt : computeDueAt(),
         projectId: parsed.projectId !== undefined ? parsed.projectId : projectId,
         recurrence: parsed.recurrence,
+        repeatRule: parsed.repeatRule ?? null,
         reminderTimes: parsed.reminderTimes,
         checklist: parsed.checklist,
       };

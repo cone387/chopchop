@@ -21,10 +21,16 @@ describe('repeat scheduling', () => {
     expect(nextTaskOccurrence(at(2026, 9, 11), 'custom', { ...rule, monthDays: [...rule.monthDays] })).toBe(at(2026, 9, 30))
     expect(nextTaskOccurrence(at(2026, 2, 28), 'custom', { ...rule, monthDays: [30, 31] }, at(2026, 1, 30))).toBe(at(2026, 3, 30))
   })
-  test('completion-based intervals start from actual completion time', () => {
+  test('completion-based intervals count from the completion date but keep the original time of day', () => {
     const due = at(2026, 9, 21), completed = at(2026, 9, 23, 14)
-    expect(nextTaskOccurrence(due, 'custom', { frequency: 'daily', interval: 3, basis: 'completed' }, due, completed)).toBe(at(2026, 9, 26, 14))
-    expect(nextTaskOccurrence(due, 'custom', { frequency: 'monthly', interval: 1, basis: 'completed' }, due, completed)).toBe(at(2026, 10, 23, 14))
+    expect(nextTaskOccurrence(due, 'custom', { frequency: 'daily', interval: 3, basis: 'completed' }, due, completed)).toBe(at(2026, 9, 26))
+    expect(nextTaskOccurrence(due, 'custom', { frequency: 'weekly', interval: 1, basis: 'completed' }, due, completed)).toBe(at(2026, 9, 30))
+    expect(nextTaskOccurrence(due, 'custom', { frequency: 'monthly', interval: 1, basis: 'completed' }, due, completed)).toBe(at(2026, 10, 23))
+    expect(nextTaskOccurrence(due, 'custom', { frequency: 'yearly', interval: 1, basis: 'completed' }, due, completed)).toBe(at(2027, 9, 23))
+    // Finishing late at night still lands on the original clock time, never earlier than the completion itself.
+    const evening = at(2026, 9, 21, 18)
+    expect(nextTaskOccurrence(evening, 'custom', { frequency: 'daily', interval: 1, basis: 'completed' }, evening, at(2026, 9, 21, 23))).toBe(at(2026, 9, 22, 18))
+    expect(nextTaskOccurrence(evening, 'custom', { frequency: 'daily', interval: 1, basis: 'completed' }, evening, at(2026, 9, 22, 1))).toBe(at(2026, 9, 23, 18))
   })
   test('end count includes current occurrence; end date is inclusive', () => {
     const due = at(2026, 9, 21)

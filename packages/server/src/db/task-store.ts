@@ -5,6 +5,7 @@ import {
   DUE_RANGE_LABELS,
   dashboardDays,
   isOverdue,
+  isSubDayFrequency,
   matchesTaskKeyword,
   matchesTaskSchedule,
   matchesTaskView,
@@ -24,6 +25,7 @@ import {
   type DashboardRange,
   type TaskChecklistItem,
   type TaskCreateInput,
+  type TaskDeleteMode,
   type TaskDueRange,
   type TaskFieldOption,
   type TaskGroup,
@@ -411,8 +413,11 @@ export class PostgresTaskStore {
   }
 
   async listActiveUsers(): Promise<string[]> {
+    // Users with open work, plus users whose recurring series head is waiting to roll forward (it may already be done).
     const res = await this.pool.query<{ user_id: string }>(
-      `SELECT DISTINCT user_id FROM tasks WHERE status = 'open'`
+      `SELECT DISTINCT user_id FROM tasks
+       WHERE status = 'open'
+          OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)`
     )
     return res.rows.map(r => r.user_id)
   }
@@ -650,9 +655,23 @@ export class PostgresTaskStore {
       const remindFiredAt = remindersFiredSummary(reminders)
       const nextRemindAt = current.status === 'open' ? nextUnfiredReminderAt(reminders, checklist) : null
       const seriesId = effectiveRule ? (current.recurrenceSeriesId ?? randomUUID()) : current.recurrenceSeriesId ?? null
-      const anchorAt = dueAt != null && (patch.dueAt !== undefined || patch.recurrence !== undefined || patch.repeatRule !== undefined)
+      const anchorAt = dueAt != null && (
+        (!patch.preserveAnchor && patch.dueAt !== undefined) ||
+        patch.recurrence !== undefined ||
+        patch.repeatRule !== undefined ||
+        current.recurrenceAnchorAt == null
+      )
         ? dueAt
         : current.recurrenceAnchorAt
+
+      if (patch.dueAt !== undefined || patch.reminderTimes !== undefined || patch.remindAt !== undefined) {
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
+          [userId, id, now]
+        )
+      }
 
       const updatedRes = await client.query<RawTaskRow>(
         `UPDATE tasks SET
@@ -784,16 +803,48 @@ export class PostgresTaskStore {
       const row = res.rows[0]
       if (!row) throw new Error('任务不存在。')
       const task = rowToTask(row)
+      let clearGenerated = false
+      const rule = repeatRuleFor(task.recurrence, task.repeatRule ?? null)
+      // Undo of a completion-based repeat removes its immediately spawned (unedited, still open) successor so no duplicate remains.
+      if (rule?.basis === 'completed' && row.recurrence_generated_at != null && task.recurrenceSeriesId) {
+        const genAt = Number(row.recurrence_generated_at)
+        const nextIndex = (task.recurrenceIndex ?? 1) + 1
+        const succRes = await client.query<RawTaskRow>(
+          `SELECT * FROM tasks
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND recurrence_index = $3
+             AND status = 'open' AND updated_at = $4
+           FOR UPDATE`,
+          [userId, task.recurrenceSeriesId, nextIndex, genAt]
+        )
+        if (succRes.rows[0]) {
+          await client.query(
+            `UPDATE persistent_reminders
+             SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+             WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
+            [userId, succRes.rows[0].id, now]
+          )
+          await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = $2`, [userId, succRes.rows[0].id])
+          clearGenerated = true
+        }
+      }
       const nextRemindAt = nextUnfiredReminderAt(task.reminders ?? [], task.checklist ?? [])
       const updated = await client.query<RawTaskRow>(
-        `UPDATE tasks SET status = 'open', completed_at = NULL, next_remind_at = $3, updated_at = $4 WHERE user_id = $1 AND id = $2 RETURNING *`,
-        [userId, id, nextRemindAt, now]
+        `UPDATE tasks
+         SET status = 'open',
+             completed_at = NULL,
+             next_remind_at = $3,
+             updated_at = $4,
+             recurrence_generated_at = CASE WHEN $5::boolean THEN NULL ELSE recurrence_generated_at END
+         WHERE user_id = $1 AND id = $2
+         RETURNING *`,
+        [userId, id, nextRemindAt, now, clearGenerated]
       )
       return rowToTask(updated.rows[0])
     })
   }
 
-  async remove(userId: string, id: string, now = Date.now()): Promise<void> {
+  async remove(userId: string, id: string, options?: { mode?: TaskDeleteMode }, now = Date.now()): Promise<void> {
+    const mode: TaskDeleteMode = options?.mode ?? 'default'
     await this.withTx(async client => {
       const res = await client.query<RawTaskRow>(
         `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
@@ -801,10 +852,55 @@ export class PostgresTaskStore {
       )
       const row = res.rows[0]
       if (!row) return
-      const payload = { groups: [], projects: [], fields: [], tasks: [row] }
+
+      if (mode === 'series' && row.recurrence_series_id) {
+        const seriesRes = await client.query<RawTaskRow>(
+          `SELECT * FROM tasks
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND (status = 'open' OR id = $3)
+           FOR UPDATE`,
+          [userId, row.recurrence_series_id, id]
+        )
+        const rows = seriesRes.rows
+        if (!rows.length) return
+        const ids = rows.map(r => r.id)
+        const payload = { groups: [], projects: [], fields: [], tasks: rows }
+        await client.query(
+          `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'task', $3, $4, $5, $6)`,
+          [userId, randomUUID(), rows.length > 1 ? `${row.title}（整个系列 ${rows.length} 期）` : row.title, now, rows.length, JSON.stringify(payload)]
+        )
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+          [userId, ids, now]
+        )
+        await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = ANY($2::text[])`, [userId, ids])
+        return
+      }
+
+      let targetRow = row
+      if (mode === 'single' && row.recurrence_generated_at == null) {
+        const task = rowToTask(row)
+        const rule = repeatRuleFor(task.recurrence, task.repeatRule ?? null)
+        if (rule?.basis === 'scheduled' && task.dueAt != null) {
+          const spawned = await this.spawnNextOccurrence(client, userId, row, task.dueAt, now)
+          if (spawned) {
+            const refreshed = await client.query<RawTaskRow>(`SELECT * FROM tasks WHERE user_id = $1 AND id = $2`, [userId, id])
+            if (refreshed.rows[0]) targetRow = refreshed.rows[0]
+          }
+        }
+      }
+
+      const payload = { groups: [], projects: [], fields: [], tasks: [targetRow] }
       await client.query(
         `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'task', $3, $4, 1, $5)`,
-        [userId, randomUUID(), row.title, now, JSON.stringify(payload)]
+        [userId, randomUUID(), targetRow.title, now, JSON.stringify(payload)]
+      )
+      await client.query(
+        `UPDATE persistent_reminders
+         SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+         WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
+        [userId, id, now]
       )
       await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = $2`, [userId, id])
     })
@@ -828,7 +924,22 @@ export class PostgresTaskStore {
         [userId, seriesId, ids]
       )
       if (!rowsRes.rows.length) return 0
-      const payload = { groups: [], projects: [], fields: [], tasks: rowsRes.rows }
+      // Clearing missed occurrences must not end the series: if the head (the row the next occurrence is generated
+      // from) is among them, hand the series over to its successor before deleting it.
+      let spawned = false
+      for (const row of rowsRes.rows) {
+        if (row.recurrence_generated_at != null) continue
+        const task = rowToTask(row)
+        if (repeatRuleFor(task.recurrence, task.repeatRule ?? null)?.basis !== 'scheduled' || task.dueAt == null) continue
+        if (await this.spawnNextOccurrence(client, userId, row, task.dueAt, now)) spawned = true
+      }
+      const deletedRows = spawned
+        ? (await client.query<RawTaskRow>(
+          `SELECT * FROM tasks WHERE user_id = $1 AND id = ANY($2::text[])`,
+          [userId, rowsRes.rows.map(r => r.id)]
+        )).rows
+        : rowsRes.rows
+      const payload = { groups: [], projects: [], fields: [], tasks: deletedRows }
       await client.query(
         `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'task', $3, $4, $5, $6)`,
         [userId, randomUUID(), `${rowsRes.rows[0].title}（逾期 ${rowsRes.rows.length} 期）`, now, rowsRes.rows.length, JSON.stringify(payload)]
@@ -841,13 +952,16 @@ export class PostgresTaskStore {
     })
   }
 
+  /**
+   * Strict (scheduled-basis) series roll forward on the calendar regardless of completion: the head occurrence may be
+   * open or already done. Missed periods each become their own open occurrence.
+   */
   async generateScheduledOccurrences(userId: string, now = Date.now()): Promise<boolean> {
     return this.withTx(async client => {
       let changed = false
       const res = await client.query<RawTaskRow>(
         `SELECT t.* FROM tasks t
          WHERE t.user_id = $1
-           AND t.status = 'open'
            AND t.recurrence <> 'none'
            AND t.recurrence_generated_at IS NULL
            AND t.due_at IS NOT NULL
@@ -868,15 +982,23 @@ export class PostgresTaskStore {
           if (rule.count !== undefined && (task.recurrenceIndex ?? 1) >= rule.count) break
 
           const delta = nextDue - task.dueAt
+          const subDay = isSubDayFrequency(rule.frequency)
           const earliestTrigger = Math.min(
-            startOfLocalDay(nextDue),
+            subDay ? nextDue : startOfLocalDay(nextDue),
             task.startAt != null ? task.startAt + delta : Infinity,
             ...(task.reminders ?? []).map(r => r.at + delta),
             ...(task.checklist ?? []).flatMap(c => (c.reminders ?? []).map(r => r.at + delta))
           )
           if (now < earliestTrigger) break
 
-          const spawned = await this.spawnNextOccurrence(client, userId, currentRow, task.dueAt, now)
+          // High-frequency (minutely/hourly) tasks fast-forward over missed slots instead of piling up dozens of overdue copies.
+          let baseTime = task.dueAt
+          if (subDay && nextDue < now) {
+            const stepMs = rule.interval * (rule.frequency === 'minutely' ? 60_000 : 3_600_000)
+            baseTime = Math.max(task.dueAt, now - stepMs)
+          }
+
+          const spawned = await this.spawnNextOccurrence(client, userId, currentRow, baseTime, now)
           if (!spawned) break
           changed = true
           const nextRes = await client.query<RawTaskRow>(
@@ -1064,6 +1186,15 @@ export class PostgresTaskStore {
         `INSERT INTO task_trash (user_id, id, kind, name, deleted_at, task_count, payload) VALUES ($1, $2, 'project', $3, $4, $5, $6)`,
         [userId, randomUUID(), proj.name, now, tasksRes.rows.length, JSON.stringify(payload)]
       )
+      const taskIds = tasksRes.rows.map(r => String(r.id))
+      if (taskIds.length) {
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+          [userId, taskIds, now]
+        )
+      }
       await client.query(`DELETE FROM tasks WHERE user_id = $1 AND project_id = $2`, [userId, id])
       await client.query(`DELETE FROM task_projects WHERE user_id = $1 AND id = $2`, [userId, id])
     })
@@ -1146,6 +1277,15 @@ export class PostgresTaskStore {
           [userId, randomUUID(), grp.name, now, tasksRes.rows.length, JSON.stringify(payload)]
         )
         if (projectIds.length) {
+          const taskIds = tasksRes.rows.map(r => String(r.id))
+          if (taskIds.length) {
+            await client.query(
+              `UPDATE persistent_reminders
+               SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+               WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+              [userId, taskIds, now]
+            )
+          }
           await client.query(`DELETE FROM tasks WHERE user_id = $1 AND project_id = ANY($2::text[])`, [userId, projectIds])
           await client.query(`DELETE FROM task_projects WHERE user_id = $1 AND id = ANY($2::text[])`, [userId, projectIds])
         }
@@ -1452,10 +1592,13 @@ export class PostgresTaskStore {
           : item)
         const nextRemindAt = t.status === 'open' ? nextUnfiredReminderAt(remindersArr, checklistArr) : null
 
+        // Our own exports carry recurrence_generated_at, so trust it: a done head that has not rolled forward yet must
+        // keep its series alive. Legacy/foreign backups without it fall back to "done means already handed over".
+        const ownExport = Object.prototype.hasOwnProperty.call(t, 'recurrence_generated_at')
         const alreadyGenerated = t.recurrence_generated_at != null || Number(t.recurrence_generated) === 1
         const effectiveGeneratedAt = alreadyGenerated
           ? Number(t.recurrence_generated_at ?? t.completed_at ?? t.updated_at ?? restoreNow)
-          : (t.status === 'done' && recurrence !== 'none' ? Number(t.completed_at ?? t.updated_at ?? restoreNow) : null)
+          : (!ownExport && t.status === 'done' && recurrence !== 'none' ? Number(t.completed_at ?? t.updated_at ?? restoreNow) : null)
 
         await client.query(
           `INSERT INTO tasks (

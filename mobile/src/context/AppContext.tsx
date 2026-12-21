@@ -130,7 +130,7 @@ interface AppContextValue {
   updateTask: (id: string, input: TaskUpdateInput) => Promise<TaskRecord>;
   completeTask: (id: string) => Promise<void>;
   reopenTask: (id: string) => Promise<void>;
-  deleteTask: (id: string) => Promise<void>;
+  deleteTask: (id: string, mode?: 'default' | 'single' | 'series') => Promise<void>;
   toggleChecklistItem: (taskId: string, itemId: string, done: boolean) => Promise<void>;
   completeOverdueSeries: (seriesId: string, ids: string[]) => Promise<void>;
   deleteOverdueSeries: (seriesId: string, ids: string[]) => Promise<void>;
@@ -877,12 +877,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [queueOfflineMutation, refreshAll]);
 
-  const deleteTask = useCallback(async (id: string) => {
+  const deleteTask = useCallback(async (id: string, mode?: 'default' | 'single' | 'series') => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setTasks(curr => curr.filter(t => t.id !== id));
     setDoneTasks(curr => curr.filter(t => t.id !== id));
     try {
-      await apiClient.deleteTask(id);
+      await apiClient.deleteTask(id, mode);
+      if (mode === 'single' || mode === 'series') {
+        void refreshAll(true);
+      }
     } catch (err) {
       if (isNetworkError(err)) {
         await queueOfflineMutation({

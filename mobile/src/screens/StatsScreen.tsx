@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  AccessibilityInfo,
+  Animated,
+  Easing,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -8,19 +11,73 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PRIORITY_LABELS, type DashboardRange, type TaskStatistics } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { apiClient } from '../services/api';
+import { StatsSkeleton } from '../components/ShimmerSkeleton';
+
+const WEEKDAY_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function formatDateDetail(isoDate: string): string {
+  const parts = isoDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return isoDate;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  return `${parts[1]}月${parts[2]}日 ${WEEKDAY_NAMES[d.getDay()] ?? ''}`;
+}
+
+function useAnimatedNumber(target: number, reduceMotion: boolean, duration = 420): number {
+  const [display, setDisplay] = useState(target);
+  const prevRef = useRef(target);
+
+  useEffect(() => {
+    const startVal = prevRef.current;
+    prevRef.current = target;
+    if (reduceMotion || startVal === target) {
+      setDisplay(target);
+      return;
+    }
+    let raf = 0;
+    const startAt = Date.now();
+    const tick = () => {
+      const t = Math.min(1, (Date.now() - startAt) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setDisplay(Math.round(startVal + (target - startVal) * eased));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, reduceMotion, duration]);
+
+  return display;
+}
 
 export default function StatsScreen() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const { tasks, projects } = useApp();
 
   const [range, setRange] = useState<DashboardRange>(7);
   const [stats, setStats] = useState<TaskStatistics | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [reduceMotion, setReduceMotion] = useState(false);
+
+  const barGrowth = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let mounted = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then(v => {
+        if (mounted) setReduceMotion(Boolean(v));
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const loadStats = useCallback(async (r: DashboardRange) => {
     setLoading(true);
@@ -33,8 +90,24 @@ export default function StatsScreen() {
   }, []);
 
   useEffect(() => {
+    setSelectedDate(null);
     void loadStats(range);
   }, [range, loadStats]);
+
+  useEffect(() => {
+    if (!stats) return;
+    if (reduceMotion) {
+      barGrowth.setValue(1);
+      return;
+    }
+    barGrowth.setValue(0);
+    Animated.timing(barGrowth, {
+      toValue: 1,
+      duration: 480,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [stats, range, reduceMotion, barGrowth]);
 
   const priorityCounts = useMemo(() => {
     const counts = { high: 0, medium: 0, low: 0 };
@@ -64,6 +137,29 @@ export default function StatsScreen() {
     return Math.max(1, ...stats.days.map(d => d.completed));
   }, [stats]);
 
+  const streakDays = useMemo(() => {
+    const days = stats?.days ?? [];
+    if (!days.length) return 0;
+    let streak = 0;
+    const startIdx = days[days.length - 1].completed > 0 ? days.length - 1 : days.length - 2;
+    for (let i = startIdx; i >= 0; i -= 1) {
+      if (days[i].completed > 0) streak += 1;
+      else break;
+    }
+    return streak;
+  }, [stats]);
+
+  const selectedDay = useMemo(
+    () => (selectedDate ? stats?.days.find(d => d.date === selectedDate) ?? null : null),
+    [selectedDate, stats]
+  );
+
+  const animOpen = useAnimatedNumber(stats?.open ?? tasks.length, reduceMotion);
+  const animCompleted = useAnimatedNumber(stats?.completed ?? 0, reduceMotion);
+  const animDone = useAnimatedNumber(stats?.done ?? 0, reduceMotion);
+
+  const bottomPad = Platform.OS === 'ios' ? insets.bottom + 92 : 40;
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bgPrimary }]} edges={['top']}>
       <View style={[styles.header, { borderBottomColor: colors.divider }]}>
@@ -75,7 +171,12 @@ export default function StatsScreen() {
               <Pressable
                 key={r}
                 style={[styles.rangeBtn, active && { backgroundColor: colors.bgCard }]}
-                onPress={() => setRange(r)}
+                onPress={() => {
+                  if (range !== r) {
+                    void Haptics.selectionAsync();
+                    setRange(r);
+                  }
+                }}
               >
                 <Text style={[styles.rangeText, { color: active ? colors.accent : colors.textSecondary }]}>
                   近 {r} 天
@@ -87,63 +188,120 @@ export default function StatsScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingBottom: bottomPad }]}
         refreshControl={
           <RefreshControl
-            refreshing={loading}
+            refreshing={loading && Boolean(stats)}
             onRefresh={() => void loadStats(range)}
             tintColor={colors.accent}
           />
         }
       >
         {loading && !stats ? (
-          <View style={styles.loader}>
-            <ActivityIndicator color={colors.accent} />
-          </View>
+          <StatsSkeleton />
         ) : (
           <>
             {/* KPI Cards */}
             <View style={styles.kpiRow}>
               <View style={[styles.kpiCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-                <Text style={[styles.kpiValue, { color: colors.accent }]}>{stats?.open ?? tasks.length}</Text>
+                <Text style={[styles.kpiValue, { color: colors.accent }]}>{animOpen}</Text>
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>进行中</Text>
               </View>
               <View style={[styles.kpiCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-                <Text style={[styles.kpiValue, { color: colors.success }]}>{stats?.completed ?? 0}</Text>
+                <Text style={[styles.kpiValue, { color: colors.success }]}>{animCompleted}</Text>
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>近 {range} 天完成</Text>
               </View>
               <View style={[styles.kpiCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-                <Text style={[styles.kpiValue, { color: colors.textPrimary }]}>{stats?.done ?? 0}</Text>
+                <Text style={[styles.kpiValue, { color: colors.textPrimary }]}>{animDone}</Text>
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>累计完成</Text>
               </View>
             </View>
 
             {/* Daily Completion Chart */}
             <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
-                近 {range} 天每日完成趋势
-              </Text>
+              <View style={styles.cardHeaderRow}>
+                <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                  近 {range} 天每日完成趋势
+                </Text>
+                {streakDays > 0 ? (
+                  <View style={[styles.streakPill, { backgroundColor: colors.accentSoft }]}>
+                    <Text style={[styles.streakText, { color: colors.accent }]}>
+                      连续 {streakDays} 天
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={[styles.inspectStrip, { backgroundColor: colors.bgSecondary }]}>
+                <Text style={[styles.inspectText, { color: selectedDay ? colors.textPrimary : colors.textMuted }]}>
+                  {selectedDay
+                    ? `${formatDateDetail(selectedDay.date)} · 完成 ${selectedDay.completed} 项`
+                    : `共完成 ${stats?.completed ?? 0} 项 · 点击柱子查看当日明细`}
+                </Text>
+              </View>
+
               <View style={styles.chartWrap}>
                 {(stats?.days ?? []).map((day, idx) => {
                   const pct = (day.completed / maxDayCount) * 100;
+                  const targetPct = Math.max(day.completed > 0 ? 10 : 3, pct);
                   const showLabel = range === 7 || idx % 5 === 0 || idx === (stats?.days.length ?? 0) - 1;
+                  const isSelected = selectedDate === day.date;
+                  const animatedHeight = barGrowth.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: ['2%', `${targetPct}%`],
+                  });
+
                   return (
-                    <View key={day.date} style={styles.barCol}>
+                    <Pressable
+                      key={day.date}
+                      style={[
+                        styles.barCol,
+                        isSelected && { backgroundColor: colors.accentSoft, borderRadius: 6 },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setSelectedDate(curr => (curr === day.date ? null : day.date));
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${formatDateDetail(day.date)}，完成 ${day.completed} 项`}
+                    >
                       <View style={styles.barTrack}>
-                        <View
+                        {range === 7 && day.completed > 0 ? (
+                          <Text
+                            style={[
+                              styles.barCountNum,
+                              { color: isSelected ? colors.accent : colors.textMuted },
+                            ]}
+                          >
+                            {day.completed}
+                          </Text>
+                        ) : null}
+                        <Animated.View
                           style={[
                             styles.barFill,
                             {
-                              height: `${Math.max(day.completed > 0 ? 8 : 2, pct)}%`,
-                              backgroundColor: day.completed > 0 ? colors.accent : colors.bgSecondary,
+                              height: animatedHeight,
+                              backgroundColor: isSelected
+                                ? colors.accent
+                                : day.completed > 0
+                                  ? selectedDate
+                                    ? colors.accentSoft
+                                    : colors.accent
+                                  : colors.bgSecondary,
                             },
                           ]}
                         />
                       </View>
-                      <Text style={[styles.barLabel, { color: colors.textMuted }]}>
+                      <Text
+                        style={[
+                          styles.barLabel,
+                          { color: isSelected ? colors.accent : colors.textMuted },
+                          isSelected && styles.barLabelActive,
+                        ]}
+                      >
                         {showLabel ? day.date.slice(5) : ''}
                       </Text>
-                    </View>
+                    </Pressable>
                   );
                 })}
               </View>
@@ -234,11 +392,6 @@ const styles = StyleSheet.create({
   content: {
     padding: 16,
     gap: 14,
-    paddingBottom: 40,
-  },
-  loader: {
-    paddingVertical: 64,
-    alignItems: 'center',
   },
   kpiRow: {
     flexDirection: 'row',
@@ -255,6 +408,7 @@ const styles = StyleSheet.create({
   kpiValue: {
     fontSize: 26,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   kpiLabel: {
     fontSize: 12,
@@ -266,29 +420,60 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
   },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   cardTitle: {
     fontSize: 15,
     fontWeight: '600',
   },
+  streakPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  streakText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  inspectStrip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  inspectText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
   chartWrap: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    height: 140,
+    height: 146,
     gap: 4,
-    paddingTop: 12,
+    paddingTop: 10,
   },
   barCol: {
     flex: 1,
     alignItems: 'center',
     height: '100%',
     justifyContent: 'flex-end',
-    gap: 6,
+    gap: 5,
+    paddingVertical: 3,
   },
   barTrack: {
     flex: 1,
     width: '100%',
     justifyContent: 'flex-end',
     alignItems: 'center',
+    gap: 3,
+  },
+  barCountNum: {
+    fontSize: 10,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   barFill: {
     width: '72%',
@@ -297,6 +482,9 @@ const styles = StyleSheet.create({
   barLabel: {
     fontSize: 9,
     height: 12,
+  },
+  barLabelActive: {
+    fontWeight: '700',
   },
   distRow: {
     flexDirection: 'row',
@@ -322,5 +510,6 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     fontSize: 13,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
 });

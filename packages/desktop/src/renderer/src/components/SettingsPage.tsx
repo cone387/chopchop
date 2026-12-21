@@ -9,6 +9,7 @@ import {
   playTaskCompleteSound,
   setCompletionSoundEnabled
 } from '../utils/sound'
+import { getEventTransitionOrigin, type TransitionOrigin } from '../utils/themeTransition'
 
 type SettingsTab = 'appearance' | 'reminders' | 'desktop' | 'data' | 'account' | 'about'
 
@@ -19,7 +20,7 @@ interface Props {
   wsConnected: boolean
   networkState: NetworkState
   updaterState: UpdaterState | null
-  onUpdateConfig(patch: Partial<DesktopConfig>): Promise<void>
+  onUpdateConfig(patch: Partial<DesktopConfig>, origin?: TransitionOrigin): Promise<void>
   onUpdateCloudSettings(patch: Partial<UserCloudSettings>): Promise<void>
   onSyncUiPrefsToCloud(): Promise<void>
   onReconnectWs(): void
@@ -258,7 +259,7 @@ export default function SettingsPage({
                         key={opt.id}
                         type="button"
                         className={`cc-theme-opt ${config.theme === opt.id ? 'active' : ''}`}
-                        onClick={() => void onUpdateConfig({ theme: opt.id })}
+                        onClick={e => void onUpdateConfig({ theme: opt.id }, getEventTransitionOrigin(e))}
                       >
                         {opt.label}
                       </button>
@@ -277,7 +278,7 @@ export default function SettingsPage({
                         key={p.id}
                         type="button"
                         className={`cc-palette-chip ${config.palette === p.id ? 'active' : ''}`}
-                        onClick={() => void onUpdateConfig({ palette: p.id })}
+                        onClick={e => void onUpdateConfig({ palette: p.id }, getEventTransitionOrigin(e))}
                       >
                         <span className="cc-palette-swatch" style={{ background: p.swatch }} />
                         <span>{p.label}</span>

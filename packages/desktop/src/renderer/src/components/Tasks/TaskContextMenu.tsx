@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { PRIORITY_LABELS, type TaskPriority, type TaskRecord } from '@chopchop/shared'
+import { PRIORITY_LABELS, type TaskDeleteMode, type TaskPriority, type TaskRecord } from '@chopchop/shared'
 
 interface TaskContextMenuProps {
   task: TaskRecord
@@ -12,7 +12,7 @@ interface TaskContextMenuProps {
   onPostpone(task: TaskRecord, target: 'tomorrow' | 'nextWeek'): void
   onPriority(task: TaskRecord, priority: TaskPriority): void
   onDuplicate(task: TaskRecord): void
-  onRemove(id: string): void
+  onRemove(id: string, mode?: TaskDeleteMode): void
 }
 
 export default function TaskContextMenu({
@@ -108,9 +108,20 @@ export default function TaskContextMenu({
         复制任务
       </button>
       <div className="tasks-context-sep" role="separator" />
-      <button type="button" role="menuitem" className="tasks-item-menu-danger" onClick={() => { onRemove(task.id); onClose() }}>
-        删除任务
-      </button>
+      {task.recurrence !== 'none' && !isDone ? (
+        <>
+          <button type="button" role="menuitem" className="tasks-item-menu-danger" onClick={() => { onRemove(task.id, 'single'); onClose() }}>
+            仅删除这一次
+          </button>
+          <button type="button" role="menuitem" className="tasks-item-menu-danger" onClick={() => { onRemove(task.id, 'series'); onClose() }}>
+            删除整个重复系列
+          </button>
+        </>
+      ) : (
+        <button type="button" role="menuitem" className="tasks-item-menu-danger" onClick={() => { onRemove(task.id); onClose() }}>
+          删除任务
+        </button>
+      )}
     </div>
   )
 }

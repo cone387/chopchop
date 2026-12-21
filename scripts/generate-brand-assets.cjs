@@ -5,7 +5,9 @@ const path = require('path')
 const root = path.resolve(__dirname, '..')
 const brandDir = path.join(root, 'assets', 'brand')
 const desktopResDir = path.join(root, 'packages', 'desktop', 'resources')
+const mobileAssetsDir = path.join(root, 'mobile', 'assets')
 fs.mkdirSync(desktopResDir, { recursive: true })
+fs.mkdirSync(mobileAssetsDir, { recursive: true })
 
 function buildIco(pngEntries) {
   // Standard ICO header with embedded PNG images (supported since Windows Vista)
@@ -70,18 +72,49 @@ app.whenReady().then(async () => {
   const mainSvg = fs.readFileSync(path.join(brandDir, 'chopchop-icon.svg'), 'utf8')
   const alertSvg = fs.readFileSync(path.join(brandDir, 'chopchop-tray-alert.svg'), 'utf8')
 
+  // Full-bleed opaque 1024x1024 icon for iOS (no rounded corners / transparent margin -> zero white border)
+  const mobileIconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" fill="none">
+    <defs>
+      <linearGradient id="cc-red" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#EA1C24"/>
+        <stop offset="100%" stop-color="#C20C0C"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="64" height="64" fill="url(#cc-red)"/>
+    <path d="M20.5 45L31 19" stroke="#FFFFFF" stroke-width="6.8" stroke-linecap="round"/>
+    <path d="M33 45L43.5 19" stroke="#FFFFFF" stroke-width="6.8" stroke-linecap="round"/>
+  </svg>`
+
+  // Transparent foreground mark sized inside Android adaptive icon 66% safe zone
+  const mobileAdaptiveSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" fill="none">
+    <path d="M23.5 42L31.2 22" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M32.8 42L40.5 22" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round"/>
+  </svg>`
+
+  // Clean white emblem for full-red native splash screen (no boxy icon container)
+  const mobileSplashSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" fill="none">
+    <path d="M21 44L31 20" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round"/>
+    <path d="M33 44L43 20" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round"/>
+  </svg>`
+
   const png1024 = await renderSvgToPng(mainSvg, 1024)
   const png256 = await renderSvgToPng(mainSvg, 256)
   const png48 = await renderSvgToPng(mainSvg, 48)
   const png32 = await renderSvgToPng(mainSvg, 32)
   const png16 = await renderSvgToPng(mainSvg, 16)
   const alertPng32 = await renderSvgToPng(alertSvg, 32)
+  const mobileIconPng = await renderSvgToPng(mobileIconSvg, 1024)
+  const mobileAdaptivePng = await renderSvgToPng(mobileAdaptiveSvg, 1024)
+  const mobileSplashPng = await renderSvgToPng(mobileSplashSvg, 1024)
 
   fs.writeFileSync(path.join(brandDir, 'chopchop-icon-1024.png'), png1024)
   fs.writeFileSync(path.join(brandDir, 'chopchop-icon-256.png'), png256)
   fs.writeFileSync(path.join(desktopResDir, 'icon.png'), png256)
   fs.writeFileSync(path.join(desktopResDir, 'tray-normal.png'), png32)
   fs.writeFileSync(path.join(desktopResDir, 'tray-alert.png'), alertPng32)
+  fs.writeFileSync(path.join(mobileAssetsDir, 'icon.png'), mobileIconPng)
+  fs.writeFileSync(path.join(mobileAssetsDir, 'adaptive-icon.png'), mobileAdaptivePng)
+  fs.writeFileSync(path.join(mobileAssetsDir, 'splash-icon.png'), mobileSplashPng)
   fs.writeFileSync(
     path.join(desktopResDir, 'icon.ico'),
     buildIco([

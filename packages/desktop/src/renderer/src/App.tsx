@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AuthUser, PersistentReminder, PersistentReminderAction, UserCloudSettings } from '@chopchop/shared'
 import type { DesktopConfig, PaletteMode, UpdaterState } from '../../preload/index.d'
 import { useConfirm } from './components/common/ConfirmProvider'
 import TasksView from './components/Tasks/TasksView'
 import ReminderDrawer from './components/ReminderDrawer'
-import SearchModal from './components/SearchModal'
+import SearchModal, { type CommandPaletteAction } from './components/SearchModal'
 import LoginScreen from './components/LoginScreen'
-import ChopChopLogo from './components/ChopChopLogo'
+import ChopChopLogo, { ChopChopIconSvg } from './components/ChopChopLogo'
 import SettingsPage from './components/SettingsPage'
 import SyncIssuesDialog from './components/SyncIssuesDialog'
 import WelcomeGuide, { hasSeenWelcome } from './components/WelcomeGuide'
 import { chopchopClient, installElectronTasksShim, isOfflineError, type NetworkState } from './api/client'
-import { playGentleReminderChime } from './utils/sound'
+import { isCompletionSoundEnabled, playGentleReminderChime, playTaskCompleteSound, setCompletionSoundEnabled } from './utils/sound'
+import { runThemeViewTransition, type TransitionOrigin } from './utils/themeTransition'
 import './App.css'
 
 installElectronTasksShim()
@@ -72,7 +73,9 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [taskOpenRequest, setTaskOpenRequest] = useState<{ id: number; taskId: string } | undefined>()
   const [projectSelectRequest, setProjectSelectRequest] = useState<{ id: number; projectId: string } | undefined>()
+  const [viewCommand, setViewCommand] = useState<{ id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'stats' | 'all' } | undefined>()
   const [createTaskNonce, setCreateTaskNonce] = useState(0)
+  const [completionSoundOn, setCompletionSoundOn] = useState(() => isCompletionSoundEnabled())
 
   const loadReminders = useCallback(async () => {
     try {
@@ -242,7 +245,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [activePage])
 
-  const handleUpdateConfig = useCallback(async (patch: Partial<DesktopConfig>): Promise<DesktopConfig | null> => {
+  const handleUpdateConfig = useCallback(async (patch: Partial<DesktopConfig>, origin?: TransitionOrigin): Promise<DesktopConfig | null> => {
+    const appearanceChanged =
+      (patch.theme !== undefined && patch.theme !== configRef.current.theme) ||
+      (patch.palette !== undefined && patch.palette !== configRef.current.palette)
     let next: DesktopConfig
     try {
       if (window.chopchopDesktop) {
@@ -261,7 +267,11 @@ export default function App() {
       return current
     }
     setConfig(next)
-    applyAppearance(next.theme, next.palette)
+    if (appearanceChanged) {
+      runThemeViewTransition(() => applyAppearance(next.theme, next.palette), origin)
+    } else {
+      applyAppearance(next.theme, next.palette)
+    }
     return next
   }, [])
 
@@ -403,6 +413,124 @@ export default function App() {
 
   const pendingReminderCount = reminders.filter(r => r.status === 'pending').length
 
+  const paletteCommands = useMemo<CommandPaletteAction[]>(() => {
+    const resolvedDark =
+      config.theme === 'dark' ||
+      (config.theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+    return [
+      {
+        id: 'new-task',
+        label: '新建任务',
+        description: '快速打开新建任务表单',
+        keywords: 'create add new xinjian',
+        shortcut: 'N',
+        icon: 'plus',
+        run: () => {
+          setActivePage('tasks')
+          setReminderDrawerOpen(false)
+          setCreateTaskNonce(n => n + 1)
+        }
+      },
+      {
+        id: 'toggle-theme',
+        label: resolvedDark ? '切换到浅色模式' : '切换到深色模式',
+        description: '圆形扩散切换界面深浅主题',
+        keywords: 'theme dark light 主题 深色 浅色 夜间 白天',
+        icon: 'theme',
+        run: () => {
+          void handleUpdateConfig({ theme: resolvedDark ? 'light' : 'dark' })
+        }
+      },
+      {
+        id: 'view-today',
+        label: '跳转到「今天」',
+        description: '查看今日待办与进度',
+        keywords: 'today jintian 今日',
+        icon: 'view',
+        run: () => {
+          setActivePage('tasks')
+          setViewCommand({ id: Date.now(), type: 'select-view', view: 'today' })
+        }
+      },
+      {
+        id: 'view-stats',
+        label: '打开「数据统计」',
+        description: '查看近 7/30 天完成趋势与优先级结构',
+        keywords: 'stats chart dashboard tongji 图表',
+        icon: 'stats',
+        run: () => {
+          setActivePage('tasks')
+          setViewCommand({ id: Date.now(), type: 'select-view', view: 'stats' })
+        }
+      },
+      {
+        id: 'toggle-mode',
+        label: '切换列表 / 看板视图',
+        description: '在列表视图与看板视图之间快速切换',
+        keywords: 'board list kanban 看板 列表',
+        shortcut: 'V',
+        icon: 'view',
+        run: () => {
+          setActivePage('tasks')
+          setViewCommand({ id: Date.now(), type: 'toggle-mode' })
+        }
+      },
+      {
+        id: 'toggle-sound',
+        label: completionSoundOn ? '关闭任务完成音效' : '开启任务完成音效',
+        description: '控制勾选完成与清零时的轻脆提示音',
+        keywords: 'sound audio mute 静音 音效 声音',
+        icon: 'sound',
+        run: () => {
+          const next = !isCompletionSoundEnabled()
+          setCompletionSoundEnabled(next)
+          setCompletionSoundOn(next)
+          if (next) playTaskCompleteSound(true)
+          setAppNotice({ text: next ? '已开启任务完成音效。' : '已关闭任务完成音效。' })
+        }
+      },
+      {
+        id: 'toggle-sidebar',
+        label: sidebarCollapsed ? '展开左侧边栏' : '收起左侧边栏',
+        description: '切换任务侧边栏专注模式',
+        keywords: 'sidebar focus 侧栏 专注',
+        icon: 'sidebar',
+        run: () => {
+          setActivePage('tasks')
+          setSidebarCollapsed(v => !v)
+        }
+      },
+      {
+        id: 'open-reminders',
+        label: '打开持续提醒中心',
+        description: pendingReminderCount > 0 ? `当前有 ${pendingReminderCount} 条待处理提醒` : '查看当前所有持续提醒',
+        keywords: 'reminder bell alarm 提醒 闹钟',
+        icon: 'bell',
+        run: () => setReminderDrawerOpen(true)
+      },
+      {
+        id: 'open-settings',
+        label: activePage === 'settings' ? '返回任务界面' : '打开系统设置',
+        description: '主题配色、快捷键、云端同步与数据备份',
+        keywords: 'settings config preferences 设置 配置',
+        icon: 'settings',
+        run: () => setActivePage(p => (p === 'settings' ? 'tasks' : 'settings'))
+      },
+      {
+        id: 'shortcuts-help',
+        label: '查看键盘快捷键速查',
+        description: '浏览列表单键效率流与多选组合键',
+        keywords: 'keyboard shortcuts help 快捷键 帮助',
+        shortcut: '?',
+        icon: 'keyboard',
+        run: () => {
+          setActivePage('tasks')
+          setViewCommand({ id: Date.now(), type: 'open-shortcuts' })
+        }
+      }
+    ]
+  }, [config.theme, completionSoundOn, sidebarCollapsed, pendingReminderCount, activePage, handleUpdateConfig])
+
   const titlebar = (
     <header className="cc-titlebar" onDoubleClick={() => void window.chopchopDesktop?.toggleMaximizeWindow()}>
       <div className="cc-titlebar-left">
@@ -425,7 +553,7 @@ export default function App() {
               <circle cx="11" cy="11" r="8" />
               <path d="m21 21-4.3-4.3" />
             </svg>
-            <span className="cc-search-trigger-placeholder">搜索任务、清单…</span>
+            <span className="cc-search-trigger-placeholder">搜索任务、清单或 &gt; 指令…</span>
             <kbd className="cc-search-trigger-kbd">Ctrl K</kbd>
           </button>
         </div>
@@ -543,11 +671,21 @@ export default function App() {
     return (
       <div className="cc-app-shell">
         {titlebar}
-        <div className="cc-login-wrap">
-          <div className="cc-login-card">
-            <div className="cc-login-logo-wrap"><ChopChopLogo size={52} /></div>
-            <p className="cc-login-sub">正在连接 ChopChop…</p>
+        <div className="cc-boot-screen" role="status" aria-live="polite">
+          <div className="cc-boot-glow" aria-hidden="true" />
+          <div className="cc-boot-lockup">
+            <div className="cc-boot-mark">
+              <ChopChopIconSvg size={56} />
+            </div>
+            <div className="cc-boot-wordmark">
+              <span className="cc-boot-title">ChopChop</span>
+              <span className="cc-boot-tagline">一个接一个，麻溜搞定</span>
+            </div>
           </div>
+          <div className="cc-boot-progress" aria-hidden="true">
+            <span className="cc-boot-progress-bar" />
+          </div>
+          <p className="cc-boot-status">正在连接 ChopChop…</p>
         </div>
       </div>
     )
@@ -687,7 +825,9 @@ export default function App() {
               createRequest={createTaskNonce}
               taskOpenRequest={taskOpenRequest}
               projectSelectRequest={projectSelectRequest}
-              onRequestConsumed={() => { setTaskOpenRequest(undefined); setProjectSelectRequest(undefined) }}
+              viewCommand={viewCommand}
+              onOpenSearch={() => setSearchOpen(true)}
+              onRequestConsumed={() => { setTaskOpenRequest(undefined); setProjectSelectRequest(undefined); setViewCommand(undefined) }}
             />
           </div>
 
@@ -699,7 +839,7 @@ export default function App() {
               wsConnected={wsConnected}
               networkState={networkState}
               updaterState={updaterState}
-              onUpdateConfig={async patch => { await handleUpdateConfig(patch) }}
+              onUpdateConfig={async (patch, origin) => { await handleUpdateConfig(patch, origin) }}
               onUpdateCloudSettings={handleUpdateCloudSettings}
               onSyncUiPrefsToCloud={handleSyncUiPrefsToCloud}
               onReconnectWs={() => {
@@ -714,6 +854,7 @@ export default function App() {
 
         <SearchModal
           open={searchOpen}
+          commands={paletteCommands}
           onClose={() => setSearchOpen(false)}
           onSelectTask={taskId => {
             setActivePage('tasks')

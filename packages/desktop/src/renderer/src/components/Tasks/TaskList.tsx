@@ -1,4 +1,4 @@
-import { useState, useEffect, type Dispatch, type SetStateAction, type MutableRefObject, type ReactNode } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction, type MutableRefObject, type ReactNode } from 'react'
 import type { TaskRecord, TaskProject, TaskSelectField, TaskSource } from '@chopchop/shared'
 import type { TaskSelection as Selection } from './taskData'
 import type useTaskLayoutOrder from './useTaskLayoutOrder'
@@ -25,6 +25,10 @@ interface TaskListModel {
   collapsedGroups: Record<string, boolean>
   setCollapsedGroups: Dispatch<SetStateAction<Record<string, boolean>>>
   focusTaskId?: string
+  highlightedTaskId?: string | null
+  selectedTaskIds?: Set<string>
+  onToggleSelect?(id: string): void
+  onRangeSelect?(id: string): void
   taskRefs: MutableRefObject<Record<string, HTMLLIElement | null>>
   actionPending: boolean
   complete(id: string): void
@@ -56,18 +60,60 @@ const dueLabel = (at: number): string =>
 
 /** List presentation and drag feedback; all mutations are single-task callbacks. */
 export default function TaskList({ model }: { model: TaskListModel }) {
-  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, taskRefs, actionPending, complete, reopen, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
+  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect, onRangeSelect, taskRefs, actionPending, complete, reopen, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
+  const listRootRef = useRef<HTMLDivElement>(null)
+  const positionsRef = useRef(new Map<string, number>())
+  const scopeKey = `${selection}:${listGrouped}:${boardGroupMode}:${groupFieldId ?? ''}`
+  const lastScopeRef = useRef(scopeKey)
   const [listDraggingTask, setListDraggingTask] = useState<string | null>(null)
   const [listCardTarget, setListCardTarget] = useState<{ id: string; after: boolean } | null>(null)
   const [listDropGroup, setListDropGroup] = useState<string | null>(null)
   const [contextMenu, setContextMenu] = useState<{ task: TaskRecord; x: number; y: number } | null>(null)
   const finishListDrag = () => { setListDraggingTask(null); setListCardTarget(null); setListDropGroup(null) }
   useEffect(finishListDrag, [selection, listGrouped, boardGroupMode, groupFieldId])
-  const canDrag = selection !== 'done'
+  const selectionMode = Boolean(selectedTaskIds && selectedTaskIds.size > 0)
+  const canDrag = selection !== 'done' && !selectionMode
+
+  // FLIP animation for smooth vertical repositioning when sorting, postponing, or completing tasks.
+  useLayoutEffect(() => {
+    const root = listRootRef.current
+    if (!root) return
+    if (lastScopeRef.current !== scopeKey) {
+      positionsRef.current.clear()
+      lastScopeRef.current = scopeKey
+    }
+    if (!root.getClientRects().length) {
+      positionsRef.current.clear()
+      return
+    }
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const next = new Map<string, number>()
+    const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-list-motion-key]'))
+    rows.forEach(row => {
+      if (row.dataset.completing || row.dataset.reopening) return
+      const key = row.dataset.listMotionKey!
+      const top = row.getBoundingClientRect().top
+      next.set(key, top)
+      const prevTop = positionsRef.current.get(key)
+      if (!reduced && prevTop !== undefined && !listDraggingTask) {
+        const dy = prevTop - top
+        if (Math.abs(dy) > 1 && Math.abs(dy) < 900) {
+          row.animate(
+            [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+            { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
+          )
+        }
+      }
+    })
+    positionsRef.current = next
+  }, [listTasks, listColumns, scopeKey, collapsedGroups, listDraggingTask])
+
   const renderTask = (task: TaskRecord) => {
     const isCompleting = task.id in completingTasks
     const isReopening = task.id in reopeningTasks
-    return <li key={task.id} data-task-id={task.id} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}`} data-priority={task.priority} data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-task-dragging={listDraggingTask === task.id || undefined}
+    const isSelected = Boolean(selectedTaskIds?.has(task.id))
+    const isHighlighted = highlightedTaskId === task.id
+    return <li key={task.id} data-task-id={task.id} data-list-motion-key={`list:${task.id}`} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} aria-selected={selectionMode ? isSelected : undefined} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}${isSelected ? ' tasks-item-selected' : ''}`} data-priority={task.priority} data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={isHighlighted || undefined} data-task-dragging={listDraggingTask === task.id || undefined}
           draggable={canDrag}
           data-card-insert={listCardTarget?.id === task.id ? (listCardTarget.after ? 'after' : 'before') : undefined}
           onDragStart={event => { if (!canDrag) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('application/x-chopchop-list-task', task.id); event.dataTransfer.effectAllowed = 'move'; setListDraggingTask(task.id) }}
@@ -96,6 +142,16 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           onClick={event => {
             if ((event.target as Element).closest('button, .tasks-item-menu, a, input, select, textarea, [role="button"]') || window.getSelection()?.toString()) return
             event.currentTarget.focus({ preventScroll: true })
+            if (event.shiftKey && onRangeSelect) {
+              event.preventDefault()
+              onRangeSelect(task.id)
+              return
+            }
+            if ((event.ctrlKey || event.metaKey || selectionMode) && onToggleSelect) {
+              event.preventDefault()
+              onToggleSelect(task.id)
+              return
+            }
             onEdit(task)
           }}
           onContextMenu={event => {
@@ -105,20 +161,47 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           }}
           onKeyDown={event => {
             if (event.target !== event.currentTarget) return
-            if (event.key === 'Enter') {
+            const lower = event.key.toLowerCase()
+            if (event.key === 'Enter' || lower === 'e') {
               event.preventDefault(); onEdit(task)
-            } else if (event.key === ' ') {
+            } else if (event.key === ' ' || lower === 'x') {
               event.preventDefault()
               if (task.status === 'done') reopen(task.id)
               else complete(task.id)
-            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            } else if (lower === 't' && task.status !== 'done') {
+              event.preventDefault()
+              onPostpone(task, 'tomorrow')
+            } else if (event.key === '1') {
+              event.preventDefault(); onPriority(task, 'high')
+            } else if (event.key === '2') {
+              event.preventDefault(); onPriority(task, 'medium')
+            } else if (event.key === '3') {
+              event.preventDefault(); onPriority(task, 'low')
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || lower === 'j' || lower === 'k') {
               event.preventDefault()
               const items = Array.from(document.querySelectorAll<HTMLLIElement>('.tasks-item[data-task-id]'))
               const idx = items.indexOf(event.currentTarget)
-              const next = items[idx + (event.key === 'ArrowDown' ? 1 : -1)]
+              const delta = event.key === 'ArrowDown' || lower === 'j' ? 1 : -1
+              const next = items[idx + delta]
               next?.focus()
             }
           }}>
+          {onToggleSelect && (
+            <button
+              type="button"
+              className={`tasks-item-select-btn${isSelected ? ' is-selected' : ''}${selectionMode ? ' is-visible' : ''}`}
+              aria-label={isSelected ? `取消选中 ${task.title}` : `多选 ${task.title}`}
+              aria-pressed={isSelected}
+              title={isSelected ? '取消选中' : '多选（支持 Shift 连选）'}
+              onClick={event => {
+                event.stopPropagation()
+                if (event.shiftKey && onRangeSelect) onRangeSelect(task.id)
+                else onToggleSelect(task.id)
+              }}
+            >
+              {isSelected ? '✓' : ''}
+            </button>
+          )}
           <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? reopen(task.id) : complete(task.id)} />
           <div className="tasks-item-body">
             <div className="tasks-item-head">
@@ -162,7 +245,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
   }
 
 
-  return <>{(listGrouped
+  return <div ref={listRootRef} className={`tasks-list-root${selectionMode ? ' is-selecting' : ''}`}>{(listGrouped
         ? <div className="tasks-grouped-list">{listColumns.map(column => <div className="tasks-content-group-shell" key={column.key || 'none'} data-drop-target={listDropGroup === column.key || undefined}
             onDragOver={event => { if (listDraggingTask && canMoveToColumn(listDraggingTask, column) && event.dataTransfer.types.includes('application/x-chopchop-list-task')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setListDropGroup(column.key) } }}
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setListDropGroup(null) }}
@@ -201,5 +284,5 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           onDuplicate={onDuplicate}
           onRemove={id => void remove(id)}
         />
-      )}</>
+      )}</div>
 }

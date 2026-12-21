@@ -344,9 +344,9 @@ export class ChopChopClient {
     const current = await this.request<TaskRecord | null>(path)
     if (!current) throw new ApiError('任务已在其他设备上被删除。', 404)
     if (item.kind === 'update') {
-      // Patches only carry the fields edited offline, so concurrent edits to other fields on other devices are preserved
-      // (field-level last-writer-wins).
-      await this.request(path, { method: 'PATCH', body: JSON.stringify(item.patch) })
+      // Patches only carry the fields edited offline; drop stale expectedUpdatedAt so consecutive offline edits don't self-conflict.
+      const { expectedUpdatedAt: _stale, ...replayPatch } = item.patch
+      await this.request(path, { method: 'PATCH', body: JSON.stringify(replayPatch) })
     } else if (item.kind === 'complete') {
       if (current.status !== 'done') await this.request(`${path}/complete`, { method: 'POST' })
     } else if (item.kind === 'reopen') {
@@ -914,10 +914,11 @@ export class ChopChopClient {
         const q = this.enqueue({ id: crypto.randomUUID(), kind: 'reopen', taskId: id, createdAt: now })
         return findCachedTask(this.scope, id, q) ?? { ...cached, status: 'open', completedAt: null, updatedAt: now }
       },
-      remove: async (id: string): Promise<void> => {
+      remove: async (id: string, options?: { mode?: import('@chopchop/shared').TaskDeleteMode }): Promise<void> => {
+        const mode = options?.mode && options.mode !== 'default' ? `?mode=${encodeURIComponent(options.mode)}` : ''
         if (!isTempTaskId(id)) {
           try {
-            await this.request(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+            await this.request(`/api/tasks/${encodeURIComponent(id)}${mode}`, { method: 'DELETE' })
             return
           } catch (err) {
             if (!isOfflineError(err)) throw err

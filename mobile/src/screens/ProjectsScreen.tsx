@@ -16,6 +16,8 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons';
 import {
   DUE_RANGE_LABELS,
+  isOverdue,
+  isUnplanned,
   PRIORITY_LABELS,
   type TaskDueRange,
   type TaskGroup,
@@ -162,8 +164,20 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
     onNavigateToTasks();
   };
 
-  const countProjectTasks = (projectId: string) =>
-    tasks.filter(t => t.projectId === projectId).length;
+  const getProjectStats = (proj: TaskProject) => {
+    const now = Date.now();
+    let open = 0;
+    let overdue = 0;
+    let unplanned = 0;
+    for (const t of tasks) {
+      const match = proj.isDefault ? (t.projectId === proj.id || t.projectId === null) : t.projectId === proj.id;
+      if (!match) continue;
+      open += 1;
+      if (isOverdue(t, now)) overdue += 1;
+      else if (!proj.excludeFromUnplanned && isUnplanned(t)) unplanned += 1;
+    }
+    return { open, overdue, unplanned };
+  };
 
   const activeProjects = projects.filter(p => !p.archivedAt);
   const archivedProjects = projects.filter(p => Boolean(p.archivedAt));
@@ -199,7 +213,10 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Platform.OS === 'ios' ? insets.bottom + 92 : 40 },
+        ]}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -286,9 +303,35 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                         </Text>
                       ) : null}
                     </View>
-                    <Text style={[styles.countText, { color: colors.textMuted }]}>
-                      {countProjectTasks(proj.id)}
-                    </Text>
+                    {(() => {
+                      const stats = getProjectStats(proj);
+                      if (stats.open === 0) return null;
+                      if (stats.overdue > 0) {
+                        return (
+                          <View style={[styles.countPill, { backgroundColor: '#e5484d' }]}>
+                            <Text style={[styles.countPillNum, { color: '#ffffff' }]}>
+                              {stats.overdue > 99 ? '99+' : stats.overdue}
+                            </Text>
+                            <Text style={[styles.countPillDen, { color: '#ffffff' }]}>/{stats.open}</Text>
+                          </View>
+                        );
+                      }
+                      if (stats.unplanned > 0) {
+                        return (
+                          <View style={[styles.countPill, { backgroundColor: '#f59e0b' }]}>
+                            <Text style={[styles.countPillNum, { color: '#ffffff' }]}>
+                              {stats.unplanned > 99 ? '99+' : stats.unplanned}
+                            </Text>
+                            <Text style={[styles.countPillDen, { color: '#ffffff' }]}>/{stats.open}</Text>
+                          </View>
+                        );
+                      }
+                      return (
+                        <Text style={[styles.countText, { color: colors.textMuted }]}>
+                          {stats.open}
+                        </Text>
+                      );
+                    })()}
                     <Pressable hitSlop={8} onPress={() => openProjectEditor(proj)}>
                       <Ionicons name="ellipsis-horizontal" size={18} color={colors.textMuted} />
                     </Pressable>
@@ -829,7 +872,12 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
               <Ionicons name="close" size={24} color={colors.textSecondary} />
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.content}>
+          <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Platform.OS === 'ios' ? insets.bottom + 92 : 40 },
+        ]}
+      >
             {trashLoading ? (
               <Text style={[styles.emptyInline, { color: colors.textMuted }]}>加载中…</Text>
             ) : trashItems.length === 0 ? (
@@ -960,6 +1008,24 @@ const styles = StyleSheet.create({
   countText: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  countPill: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  countPillNum: {
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  countPillDen: {
+    fontSize: 11,
+    fontWeight: '600',
+    opacity: 0.82,
+    fontVariant: ['tabular-nums'],
   },
   emptyInline: {
     fontSize: 13,

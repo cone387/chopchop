@@ -1,6 +1,7 @@
 import DateTimePicker from '../common/DateTimePicker'
 import { useState } from 'react'
 import {
+  formatLunarDay,
   lunarDateAt,
   nextTaskOccurrence,
   repeatDescription,
@@ -13,6 +14,8 @@ import type { TaskDraft } from './TaskEditorDialog'
 import { draftDueAt, draftReminderTimes } from './taskDraftScheduling'
 
 const SCHEDULED_UNITS: { id: RepeatFrequency; label: string }[] = [
+  { id: 'minutely', label: '分钟' },
+  { id: 'hourly', label: '小时' },
   { id: 'daily', label: '天' },
   { id: 'weekly', label: '周' },
   { id: 'monthly', label: '月' },
@@ -21,6 +24,8 @@ const SCHEDULED_UNITS: { id: RepeatFrequency; label: string }[] = [
   { id: 'lunarYearly', label: '农历年' }
 ]
 const COMPLETED_UNITS: { id: RepeatFrequency; label: string }[] = [
+  { id: 'minutely', label: '分钟' },
+  { id: 'hourly', label: '小时' },
   { id: 'daily', label: '天' },
   { id: 'weekly', label: '周' },
   { id: 'monthly', label: '月' }
@@ -268,11 +273,11 @@ export default function TaskScheduleSettings({
     }
     const freq = SCHEDULED_UNITS.some(u => u.id === resolvedRule.frequency) ? resolvedRule.frequency : 'daily'
     setCustomRule({
+      ...resolvedRule,
       frequency: freq,
       interval: resolvedRule.interval || 1,
       basis: 'scheduled',
-      ...(resolvedRule.until !== undefined ? { until: resolvedRule.until } : {}),
-      ...(resolvedRule.count !== undefined ? { count: resolvedRule.count } : {})
+      selectedDates: undefined
     })
   }
 
@@ -474,9 +479,12 @@ export default function TaskScheduleSettings({
                   type="number"
                   aria-label="重复间隔"
                   min={1}
-                  max={365}
+                  max={resolvedRule.frequency === 'minutely' ? 1440 : resolvedRule.frequency === 'hourly' ? 720 : 365}
                   value={resolvedRule.interval}
-                  onChange={e => changeRule({ interval: Math.max(1, Math.min(365, Number(e.target.value) || 1)) })}
+                  onChange={e => {
+                    const max = resolvedRule.frequency === 'minutely' ? 1440 : resolvedRule.frequency === 'hourly' ? 720 : 365
+                    changeRule({ interval: Math.max(1, Math.min(max, Number(e.target.value) || 1)) })
+                  }}
                 />
                 <select
                   aria-label="重复频率"
@@ -489,8 +497,8 @@ export default function TaskScheduleSettings({
                 </select>
               </div>
 
-              {/* Scheduled: Daily skip options */}
-              {activeRepeatTab === 'scheduled' && resolvedRule.frequency === 'daily' && (
+              {/* Scheduled: Sub-day & Daily skip options */}
+              {activeRepeatTab === 'scheduled' && (resolvedRule.frequency === 'daily' || resolvedRule.frequency === 'hourly' || resolvedRule.frequency === 'minutely') && (
                 <div className="tasks-repeat-checks">
                   <label><input type="checkbox" checked={Boolean(resolvedRule.skipHolidays)} onChange={e => changeRule({ skipHolidays: e.target.checked || undefined })} />跳过法定节假日</label>
                   <label><input type="checkbox" checked={Boolean(resolvedRule.skipWeekends)} onChange={e => changeRule({ skipWeekends: e.target.checked || undefined })} />跳过双休日</label>
@@ -678,10 +686,31 @@ export default function TaskScheduleSettings({
 
               {/* Scheduled: Lunar Monthly / Yearly */}
               {activeRepeatTab === 'scheduled' && resolvedRule.frequency === 'lunarMonthly' && (
-                <div className="tasks-repeat-interval">
-                  <span>农历</span>
-                  <input type="number" aria-label="重复农历日" min={1} max={30} value={resolvedRule.lunarDay ?? lunar.day} onChange={e => changeRule({ lunarDay: Math.max(1, Math.min(30, Number(e.target.value) || 1)) })} />
-                  <span>日</span>
+                <div className="tasks-month-days">
+                  <div className="tasks-repeat-weekdays" role="group" aria-label="每月农历重复日期">
+                    {Array.from({ length: 30 }, (_, i) => i + 1).map(day => {
+                      const days = resolvedRule.lunarDays?.length ? resolvedRule.lunarDays : [resolvedRule.lunarDay ?? lunar.day]
+                      const active = days.includes(day)
+                      return (
+                        <button
+                          type="button"
+                          data-menu-keep-open
+                          key={day}
+                          aria-label={`农历${formatLunarDay(day)}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            const next = active ? days.filter(d => d !== day) : [...days, day].sort((a, b) => a - b)
+                            if (next.length > 0) {
+                              changeRule(next.length === 1 ? { lunarDay: next[0], lunarDays: undefined } : { lunarDay: undefined, lunarDays: next })
+                            }
+                          }}
+                        >
+                          {formatLunarDay(day)}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <small>可多选（如初一、十五）；小月自动按廿九执行。</small>
                 </div>
               )}
               {activeRepeatTab === 'scheduled' && resolvedRule.frequency === 'lunarYearly' && (
@@ -690,6 +719,21 @@ export default function TaskScheduleSettings({
                   <label>农历日<input type="number" aria-label="重复农历日" min={1} max={30} value={resolvedRule.lunarDay ?? lunar.day} onChange={e => changeRule({ lunarMonth: resolvedRule.lunarMonth ?? lunar.month, lunarDay: Number(e.target.value) })} /></label>
                   <small>负数月份表示闰月</small>
                 </div>
+              )}
+
+              {/* Skip policy (skip vs postpone) when skipping weekends/holidays on scheduled basis */}
+              {activeRepeatTab === 'scheduled' && (resolvedRule.skipHolidays || resolvedRule.skipWeekends) && (
+                <label className="tasks-schedule-choice">
+                  <span>遇休息日</span>
+                  <select
+                    aria-label="遇休息日处理方式"
+                    value={resolvedRule.skipPolicy ?? 'skip'}
+                    onChange={e => changeRule({ skipPolicy: e.target.value === 'postpone' ? 'postpone' : undefined })}
+                  >
+                    <option value="skip">跳过该期</option>
+                    <option value="postpone">顺延到下一个工作日</option>
+                  </select>
+                </label>
               )}
 
               {/* Completed basis skip options */}

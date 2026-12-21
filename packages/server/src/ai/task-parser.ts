@@ -141,7 +141,11 @@ ${projectListText}
         ? (raw.recurrence as TaskRecurrence)
         : undefined
     let startAt = parseIsoTimestamp(raw.startAtIso)
-    const dueAt = parseIsoTimestamp(raw.dueAtIso)
+    let dueAt = parseIsoTimestamp(raw.dueAtIso)
+    if (recurrence && recurrence !== 'none' && dueAt == null) {
+      const localFallback = parseTaskLocally({ ...req, text, now, timezoneOffsetMinutes: offsetMinutes })
+      dueAt = localFallback.dueAt ?? now + 3_600_000
+    }
     if (startAt != null && dueAt != null && startAt > dueAt) {
       startAt = null
     }

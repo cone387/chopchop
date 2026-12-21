@@ -1,0 +1,920 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ChopChop 重复任务 · 场景支持清单</title>
+<style>
+  :root {
+    --bg: #f6f7fb;
+    --surface: #ffffff;
+    --surface-subtle: #f8fafc;
+    --border: #e5e7eb;
+    --border-strong: #d1d5db;
+    --text: #0f172a;
+    --text-2: #475569;
+    --text-3: #64748b;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --yes-fg: #047857;
+    --yes-bg: #ecfdf5;
+    --yes-bd: #a7f3d0;
+    --part-fg: #b45309;
+    --part-bg: #fffbeb;
+    --part-bd: #fde68a;
+    --no-fg: #b91c1c;
+    --no-bg: #fef2f2;
+    --no-bd: #fecaca;
+    --na-fg: #64748b;
+    --na-bg: #f1f5f9;
+    --na-bd: #e2e8f0;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+    --hero-grad: linear-gradient(135deg, #ffffff 0%, #f0f5ff 100%);
+  }
+
+  [data-theme="dark"] {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-subtle: #162032;
+    --border: #334155;
+    --border-strong: #475569;
+    --text: #f1f5f9;
+    --text-2: #cbd5e1;
+    --text-3: #94a3b8;
+    --accent: #60a5fa;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --accent-border: rgba(96, 165, 250, 0.35);
+    --yes-fg: #34d399;
+    --yes-bg: rgba(16, 185, 129, 0.14);
+    --yes-bd: rgba(52, 211, 153, 0.3);
+    --part-fg: #fbbf24;
+    --part-bg: rgba(245, 158, 11, 0.15);
+    --part-bd: rgba(251, 191, 36, 0.3);
+    --no-fg: #f87171;
+    --no-bg: rgba(239, 68, 68, 0.15);
+    --no-bd: rgba(248, 113, 113, 0.3);
+    --na-fg: #94a3b8;
+    --na-bg: rgba(148, 163, 184, 0.12);
+    --na-bd: rgba(148, 163, 184, 0.22);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
+    --hero-grad: linear-gradient(135deg, #1e293b 0%, #172554 100%);
+  }
+
+  * { box-sizing: border-box; }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .container {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 28px 20px 64px;
+  }
+
+  /* Hero */
+  .hero {
+    background: var(--hero-grad);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 26px 28px;
+    box-shadow: var(--shadow-sm);
+    margin-bottom: 20px;
+  }
+
+  .hero-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    padding: 3px 10px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+
+  h1 {
+    margin: 0 0 8px;
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+  }
+
+  .hero-desc {
+    margin: 0;
+    color: var(--text-2);
+    font-size: 14px;
+    max-width: 720px;
+  }
+
+  .hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .hero-meta span strong {
+    color: var(--text-2);
+    font-weight: 600;
+  }
+
+  .theme-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    padding: 7px 12px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.15s, background 0.15s, color 0.15s;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .theme-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  @media (max-width: 680px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  .kpi-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    box-shadow: var(--shadow-sm);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .kpi-card::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    background: var(--accent);
+  }
+  .kpi-card.k-yes::before { background: var(--yes-fg); }
+  .kpi-card.k-part::before { background: var(--part-fg); }
+  .kpi-card.k-no::before { background: var(--no-fg); }
+
+  .kpi-label {
+    font-size: 12px;
+    color: var(--text-3);
+    font-weight: 500;
+    margin-bottom: 4px;
+  }
+
+  .kpi-val-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .kpi-val {
+    font-size: 28px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+  }
+
+  .kpi-card.k-yes .kpi-val { color: var(--yes-fg); }
+  .kpi-card.k-part .kpi-val { color: var(--part-fg); }
+  .kpi-card.k-no .kpi-val { color: var(--no-fg); }
+
+  .kpi-pct {
+    font-size: 12px;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Coverage Bar */
+  .coverage-bar-wrap {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 18px;
+    margin-bottom: 20px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .coverage-bar {
+    height: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+    display: flex;
+    background: var(--na-bg);
+    gap: 2px;
+  }
+
+  .coverage-bar .seg-yes { background: #10b981; }
+  .coverage-bar .seg-part { background: #f59e0b; }
+  .coverage-bar .seg-no { background: #ef4444; }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 20px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .legend-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Sticky Toolbar */
+  .toolbar {
+    position: sticky;
+    top: 10px;
+    z-index: 20;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-md);
+    margin-bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chip {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-2);
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .chip:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  .chip[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+
+  .search-box {
+    margin-left: auto;
+    position: relative;
+    flex: 1 1 220px;
+    max-width: 300px;
+  }
+
+  .search-box input {
+    width: 100%;
+    padding: 6px 12px 6px 32px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+
+  .search-box input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    background: var(--surface);
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-3);
+    pointer-events: none;
+    font-size: 13px;
+  }
+
+  .cat-nav {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+
+  .cat-pill {
+    text-decoration: none;
+    font-size: 12px;
+    color: var(--text-3);
+    padding: 3px 10px;
+    border-radius: 6px;
+    background: transparent;
+    white-space: nowrap;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .cat-pill:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* Category Sections */
+  .section {
+    margin-bottom: 24px;
+    scroll-margin-top: 124px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    padding: 0 2px;
+  }
+
+  .section-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .section-count {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-3);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 1px 8px;
+    border-radius: 999px;
+  }
+
+  .card-list {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr) auto;
+    gap: 14px;
+    align-items: start;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    transition: background 0.12s;
+  }
+
+  .row:last-child { border-bottom: none; }
+  .row:hover { background: var(--surface-subtle); }
+
+  @media (max-width: 720px) {
+    .row {
+      grid-template-columns: 1fr;
+      gap: 8px;
+      padding: 14px;
+    }
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+
+  .b-yes  { color: var(--yes-fg);  background: var(--yes-bg);  border-color: var(--yes-bd); }
+  .b-part { color: var(--part-fg); background: var(--part-bg); border-color: var(--part-bd); }
+  .b-no   { color: var(--no-fg);   background: var(--no-bg);   border-color: var(--no-bd); }
+  .b-na   { color: var(--na-fg);   background: var(--na-bg);   border-color: var(--na-bd); }
+
+  .row-main {
+    min-width: 0;
+  }
+
+  .quote {
+    font-size: 14.5px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 4px;
+  }
+  .quote::before { content: "“"; color: var(--text-3); font-weight: 400; }
+  .quote::after  { content: "”"; color: var(--text-3); font-weight: 400; }
+
+  .how {
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+  .how-label {
+    color: var(--text-3);
+    font-weight: 500;
+  }
+
+  .note {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .channels {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding-top: 2px;
+  }
+
+  @media (max-width: 720px) {
+    .channels { justify-content: flex-start; }
+  }
+
+  .ch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+
+  /* NL Section */
+  .nl-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .nl-table-wrap {
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 600px;
+    font-size: 13px;
+  }
+
+  thead th {
+    text-align: left;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-3);
+    background: var(--surface-subtle);
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  tbody td {
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--surface-subtle); }
+
+  .td-input {
+    font-weight: 500;
+    color: var(--text);
+  }
+  .td-input::before { content: "“"; color: var(--text-3); }
+  .td-input::after  { content: "”"; color: var(--text-3); }
+
+  .td-note {
+    font-size: 12px;
+    color: var(--text-3);
+    margin-top: 2px;
+  }
+
+  .empty {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--text-3);
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: 12px;
+  }
+
+  footer {
+    margin-top: 28px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-3);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    background: var(--na-bg);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: var(--text-2);
+  }
+
+  @media print {
+    body { background: #fff; }
+    .toolbar, .theme-btn { display: none !important; }
+    .hero, .kpi-card, .coverage-bar-wrap, .card-list, .nl-card { box-shadow: none; }
+    .section { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <header class="hero">
+    <div class="hero-top">
+      <div>
+        <div class="eyebrow">ChopChop 产品能力文档</div>
+        <h1>重复任务 · 场景支持清单</h1>
+        <p class="hero-desc">
+          以用户日常表达为维度，梳理当前系统对各类重复任务场景的支持程度、具体设置路径，以及桌面端、手机端、一句话快速添加三个入口的可用状态。
+        </p>
+      </div>
+      <button id="themeToggle" class="theme-btn" type="button" aria-label="切换浅色或深色主题">
+        <span id="themeIcon">🌙</span>
+        <span id="themeText">深色模式</span>
+      </button>
+    </div>
+    <div class="hero-meta">
+      <span>更新日期：<strong>2026-12-21</strong></span>
+      <span>验证依据：<strong>321 项自动化测试（含 13 项移动端）+ 一句话实测</strong></span>
+      <span>范围：<strong>shared / server / desktop / mobile</strong></span>
+    </div>
+  </header>
+
+  <section class="kpi-grid" id="summary"></section>
+
+  <section class="coverage-bar-wrap">
+    <div class="coverage-bar" id="coverageBar"></div>
+    <div class="legend">
+      <div class="legend-group">
+        <span class="legend-item"><span class="badge b-yes">✓ 支持</span> 完整满足</span>
+        <span class="legend-item"><span class="badge b-part">◐ 部分</span> 可用但有限制或变通</span>
+        <span class="legend-item"><span class="badge b-no">✗ 不支持</span> 暂未实现</span>
+      </div>
+      <div class="legend-group">
+        <span><strong>桌面</strong>：桌面/网页编辑器</span>
+        <span><strong>手机</strong>：移动端编辑器（支持预设与自定义）</span>
+        <span><strong>一句话</strong>：快速添加输入框</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="toolbar" aria-label="筛选与搜索">
+    <div class="toolbar-row">
+      <div class="chips" id="chips"></div>
+      <div class="search-box">
+        <span class="search-icon">⌕</span>
+        <input id="q" type="search" placeholder="搜索场景，如 农历 / 工作日 / 提醒 / 撤销..." />
+      </div>
+    </div>
+    <nav class="cat-nav" id="catNav" aria-label="分类快速跳转"></nav>
+  </section>
+
+  <main id="list"></main>
+
+  <section class="section" id="sec-nl">
+    <div class="section-head">
+      <h2 class="section-title">一句话快速添加 · 实测结果 <span class="section-count" id="nlCount"></span></h2>
+    </div>
+    <p style="margin:0 0 10px; font-size:12.5px; color:var(--text-3);">
+      测试基准时间：2026-12-21（周一）11:14，使用本地规则解析 <code>parseTaskLocally</code>。服务端配置大模型时会优先走 AI 解析，效果可能优于下表（本次未测）。
+    </p>
+    <div class="nl-card">
+      <div class="nl-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:34%">用户输入</th>
+              <th>实际识别结果</th>
+              <th style="width:96px">结论</th>
+            </tr>
+          </thead>
+          <tbody id="nl"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div>
+      对应测试：<code>packages/shared/src/taskScheduling.scenarios.test.ts</code> ·
+      <code>packages/server/src/db/task-store.recurrence.test.ts</code> ·
+      <code>packages/shared/src/naturalLanguage.recurrence.test.ts</code>
+    </div>
+    <div>所有 10 项原“已知缺陷”用例均已修复并通过，0 项 <code>it.fails</code></div>
+  </footer>
+
+</div>
+
+<script>
+const Y = 'yes', P = 'part', N = 'no', NA = 'na'
+// [分类, 用户怎么说, 状态, 怎么设置, 说明, 桌面, 手机, 一句话]
+const data = [
+  ['每天', '每天早上 9 点提醒我吃饭', Y, '重复：每天 · 截止 09:00 · 提醒：截止时', '一句话完整识别；若当天 9 点后输入，首期自动顺延到明天 09:00 避免误报', Y, Y, Y],
+  ['每天', '每天晚上 10 点提醒我吃药，没处理就一直催', Y, '每天 22:00 + 提醒', '持续提醒默认每 5 分钟催一次，可“稍后提醒”、改间隔或直接标记完成', Y, Y, Y],
+  ['每天', '每天下午 3 点喝水，提前 10 分钟提醒', Y, '每天 15:00 · 提醒：提前 10 分钟', '桌面与手机均支持提前 10 分钟预设', Y, Y, Y],
+  ['每天', '每天 9 点和 15 点各提醒我一次', Y, '一条任务截止 15:00，添加 09:00 与 15:00 两个提醒', '桌面端与手机端均支持单条任务最多 5 个提醒', Y, Y, N],
+  ['每天', '每隔 3 天给花浇水', Y, '自定义 → 每 3 天', '桌面、手机与一句话输入均支持', Y, Y, Y],
+  ['每天', '工作日每天 9 点打卡，周末不打', Y, '预设：工作日（周一至周五）', '一句话输入“工作日每天9点打卡”或“每个工作日9点打卡”均可识别', Y, Y, Y],
+  ['每天', '上班打卡：法定节假日不打，调休的周末要打', Y, '预设：法定工作日', '自动识别国家法定假日与调休上班日，支持一句话输入“法定工作日”', Y, Y, Y],
+  ['每天', '连续 21 天每天背单词', Y, '自定义每天 · 结束：共 21 次', '桌面与手机均支持按次数结束', Y, Y, N],
+  ['每天', '每天吃药，一直到 12 月 31 日', Y, '自定义每天 · 结束：截止日期（含当天）', '桌面端支持按截止日期结束', Y, P, N],
+  ['每天', '每小时喝一次水 / 每 30 分钟起来活动', Y, '自定义 → 每 1 小时 / 每 30 分钟（支持严格与完成后模式）', '离线后自动快进到当前时段，不堆积刷屏；支持一句话输入', Y, Y, Y],
+
+  ['每周', '每周一上午 10 点开周会', Y, '预设：每周（按截止日的星期）', '一句话完整识别星期、时间与标题，不再残留“一”', Y, Y, Y],
+  ['每周', '每周一、三、五晚上跑步', Y, '自定义每周 · 勾选 一 三 五', '桌面与手机均支持多选星期', Y, Y, N],
+  ['每周', '每两周周五开一次双周会', Y, '自定义每 2 周 · 周五', '桌面、手机与一句话（“每两周”）均支持', Y, Y, Y],
+  ['每周', '每周日晚上 8 点提醒我倒垃圾', Y, '预设：每周', '一句话完整识别周日与时间', Y, Y, Y],
+  ['每周', '每个周末大扫除一次', P, '预设“周末”会在周六、周日各生成一期', '只想做一次请设“每周”并把截止日设在周六', Y, Y, Y],
+  ['每周', '每个工作日下班前写日报', Y, '预设：工作日', '一句话完整识别', Y, Y, Y],
+
+  ['每月', '每月 15 号提醒我交房租', Y, '预设：每月（按截止日的日期）', '一句话完整识别“每月15号”并自动落到下一个 15 号', Y, Y, Y],
+  ['每月', '每月最后一天对账', Y, '自定义每月 → 月末', '桌面、手机与一句话（“每月最后一天/每月末”）均支持', Y, Y, Y],
+  ['每月', '每月 1 号和 15 号各提醒一次', Y, '自定义每月 · 多选日期', '桌面端支持多选 1–31 日及月末', Y, N, N],
+  ['每月', '每月 31 号（遇到小月怎么办）', Y, '每月 · 截止日设 31 号', '小月自动取月末，下个月回到 31 号', Y, Y, Y],
+  ['每月', '每月第一个周一开部门例会', Y, '自定义每月 → 第 1 个周一', '没有第 N 个周几的月份（如第 5 个周五）会自动跳过', Y, N, N],
+  ['每月', '每月最后一个周五团建', Y, '自定义每月 → 最后一个周五', '', Y, N, N],
+  ['每月', '每月最后一个工作日交报销', Y, '自定义每月 → 最后一个工作日', '考虑法定假日和调休，桌面与手机均支持', Y, Y, N],
+  ['每月', '每季度（每 3 个月）交一次报告', Y, '自定义每 3 个月', '桌面、手机与一句话（“每3个月”）均支持', Y, Y, Y],
+  ['每月', '每月 15 号还信用卡，遇到周末顺延到周一', Y, '自定义每月 15 号 · 跳过双休日 + 遇休顺延', '支持选择“跳过该期”或“顺延到下一个工作日”，下月仍回到 15 号', Y, Y, N],
+
+  ['每年', '每年 3 月 12 日提醒我植树', Y, '预设：每年', '一句话可识别', Y, Y, Y],
+  ['每年', '每年给老婆过生日（公历）', Y, '预设：每年', '', Y, Y, Y],
+  ['每年', '2 月 29 日出生，平年也要提醒', Y, '预设：每年', '平年落在 2/28，闰年回到 2/29', Y, Y, N],
+  ['每年', '每年 11 月第 4 个周四（感恩节）', Y, '自定义每年 → 11 月第 4 个周四', '', Y, N, N],
+  ['每年', '每两年体检一次', Y, '自定义每 2 年', '桌面、手机与一句话（“每两年”）均支持', Y, Y, Y],
+
+  ['农历', '每年农历八月十五提醒我买月饼', Y, '农历每年（自定义可直接指定农历月日）', '支持一句话输入“每年农历八月十五买月饼”', Y, Y, Y],
+  ['农历', '爸妈的农历生日', Y, '预设：农历每年', '', Y, Y, Y],
+  ['农历', '闰月出生的农历生日', Y, '农历每年 · 闰月', '没有该闰月的年份落在同名的正月份', Y, Y, Y],
+  ['农历', '每年除夕', Y, '农历每年 · 腊月三十', '腊月只有 29 天的年份自动落在廿九', Y, Y, Y],
+  ['农历', '每月初一上香', Y, '预设：农历每月', '已修复 4 年上限与中文日期文案，长期稳定运行；支持一句话“农历每月初一上香”', Y, Y, Y],
+  ['农历', '每月初一和十五都上香', Y, '自定义农历每月 · 多选初一、十五', '单条规则直接支持多选农历日期（lunarDays），桌面与手机均支持', Y, Y, N],
+
+  ['节假日与学习', '法定节假日提醒我出去玩 / 值班', Y, '预设：法定节假日', '支持一句话输入“法定节假日”', Y, Y, Y],
+  ['节假日与学习', '按艾宾浩斯曲线复习单词', Y, '预设：艾宾浩斯', '首次后第 1、2、4、7、15、30 天各复习一次，共 7 次', Y, Y, N],
+  ['节假日与学习', '考试前在几个指定的日子提醒我', Y, '自定义 → 自选日期', '最多 366 个日期，用完即结束', Y, N, N],
+
+  ['完成后再算', '剪头发：上次剪完 30 天后再提醒我', Y, '自定义 → 完成后 · 每 30 天', '从完成那天往后算，时间保留原来的时刻；桌面与手机均支持', Y, Y, N],
+  ['完成后再算', '换牙刷：每次换完 3 个月后', Y, '自定义 → 完成后 · 每 3 个月', '', Y, Y, N],
+  ['完成后再算', '提前完成了，下一次从完成那天开始算', Y, '完成后（相对模式）', '与“按计划”（严格模式）二选一；分钟/小时模式精确按完成时刻加减', Y, Y, N],
+
+  ['完成与错过', '今天提前做完了，明天照常出现', Y, '按计划（严格模式，默认）', '已修复：完成最新一期后序列继续按日程滚动', Y, Y, NA],
+  ['完成与错过', '出差几天没打开，错过的每天都要留记录', Y, '自动：错过的每期各生成一条', '折叠显示为 ×n，可一键全部完成或全部删除，之后照常继续', Y, Y, NA],
+  ['完成与错过', '误点了完成，马上撤销', Y, '撤销完成', '按计划与“完成后再算”均支持无损撤销，不产生重复期次', Y, Y, NA],
+  ['完成与错过', '清单暂时归档，恢复后接着来', Y, '归档 / 取消归档清单', '归档期间暂停，恢复后补齐错过的期次', Y, Y, NA],
+
+  ['修改与删除', '从这一期开始改成每周', Y, '编辑最新一期的重复规则', '之后按新规则生成；已生成的期次不变', Y, Y, NA],
+  ['修改与删除', '只改这一次的时间，以后不变', Y, '编辑时间时勾选“仅修改本次时间”', '保留序列原锚点（preserveAnchor），下一期仍按原计划生成', Y, Y, NA],
+  ['修改与删除', '只删除这一次，后面照常', Y, '删除时选“仅删除这一次”', '先自动交棒给下一期再移入回收站，恢复也不会重复', Y, Y, NA],
+  ['修改与删除', '一键删除整个重复系列', Y, '右键菜单 / 删除弹窗 → 删除整个系列', '将整个系列的未完成期次一并移入回收站，并清除对应持续提醒', Y, Y, NA],
+  ['修改与删除', '改了截止时间，提醒跟着一起挪', Y, '编辑器 / 列表内联改日期 / 推迟均可', '提醒整体平移，同时旧的持续提醒自动失效；清除截止时间会自动取消重复', Y, Y, NA]
+]
+
+const nl = [
+  ['每天早上9点提醒我吃饭', '每天 · 明天 09:00 · 截止时提醒', Y, '11:14 输入，已过今日 09:00 自动顺延到明天'],
+  ['每天晚上10点提醒我吃药', '每天 · 今天 22:00 · 截止时提醒', Y, ''],
+  ['每天下午3点喝水 提前10分钟提醒', '每天 · 今天 15:00 · 14:50 提醒', Y, ''],
+  ['每个工作日18点写日报', '工作日 · 今天 18:00', Y, ''],
+  ['工作日每天9点打卡', '工作日 · 明天 09:00', Y, '已过今日 09:00 自动顺延'],
+  ['每年3月12日植树', '每年 · 2027-03-12 09:00', Y, ''],
+  ['每周五下午3点周报', '每周 · 2026-12-25 15:00 · 标题“周报”', Y, ''],
+  ['每周日晚上8点倒垃圾', '每周 · 2026-12-27 20:00 · 标题“倒垃圾”', Y, ''],
+  ['每月15号交房租', '每月 · 2027-01-15 09:00 · 标题“交房租”', Y, ''],
+  ['每天背单词', '每天 · 明天 09:00 · 标题“背单词”', Y, '自动补默认截止时间'],
+  ['每隔3天浇水', '每3天 · 明天 09:00 · 标题“浇水”', Y, ''],
+  ['每两周开双周会', '每2周 · 明天 09:00 · 标题“开双周会”', Y, ''],
+  ['每年农历八月十五买月饼', '每农历年（8月15日）· 2027-09-15 09:00', Y, ''],
+  ['每小时喝水 / 每30分钟起来活动', '每小时 / 每30分钟 · 自动从当前时刻起算', Y, '']
+]
+
+const LABEL = { yes: '✓ 支持', part: '◐ 部分', no: '✗ 不支持', na: '—' }
+const SHORT = { yes: '✓', part: '◐', no: '✗', na: '—' }
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+let filter = 'all', query = ''
+
+function renderSummary() {
+  const c = { yes: 0, part: 0, no: 0 }
+  data.forEach(d => c[d[2]]++)
+  const total = data.length
+  const pct = n => `${Math.round((n / total) * 100)}%`
+
+  const card = (cls, label, value, sub) => `
+    <div class="kpi-card ${cls}">
+      <div class="kpi-label">${label}</div>
+      <div class="kpi-val-row">
+        <div class="kpi-val">${value}</div>
+        <div class="kpi-pct">${sub}</div>
+      </div>
+    </div>`
+
+  document.getElementById('summary').innerHTML =
+    card('', '场景总数', total, '9 大分类') +
+    card('k-yes', '✓ 完整支持', c.yes, pct(c.yes)) +
+    card('k-part', '◐ 部分支持', c.part, pct(c.part)) +
+    card('k-no', '✗ 暂不支持', c.no, pct(c.no))
+
+  document.getElementById('coverageBar').innerHTML = `
+    <div class="seg-yes" style="width:${(c.yes / total) * 100}%" title="支持 ${c.yes} 项"></div>
+    <div class="seg-part" style="width:${(c.part / total) * 100}%" title="部分支持 ${c.part} 项"></div>
+    <div class="seg-no" style="width:${(c.no / total) * 100}%" title="不支持 ${c.no} 项"></div>`
+}
+
+function renderChips() {
+  const counts = { all: data.length, yes: 0, part: 0, no: 0 }
+  data.forEach(d => counts[d[2]]++)
+  const opts = [
+    ['all', `全部 ${counts.all}`],
+    ['yes', `✓ 支持 ${counts.yes}`],
+    ['part', `◐ 部分 ${counts.part}`],
+    ['no', `✗ 不支持 ${counts.no}`]
+  ]
+  document.getElementById('chips').innerHTML = opts.map(([k, l]) =>
+    `<button class="chip" type="button" data-k="${k}" aria-pressed="${filter === k}">${l}</button>`
+  ).join('')
+  document.querySelectorAll('.chip').forEach(b => {
+    b.onclick = () => { filter = b.dataset.k; renderChips(); renderList() }
+  })
+}
+
+function channel(name, v) {
+  return `<span class="ch-pill b-${v}" title="${name}：${LABEL[v]}">${name} ${SHORT[v]}</span>`
+}
+
+function renderList() {
+  const q = query.trim().toLowerCase()
+  const rows = data.filter(d => (filter === 'all' || d[2] === filter) && (!q || d.join(' ').toLowerCase().includes(q)))
+  const cats = [...new Set(rows.map(d => d[0]))]
+
+  document.getElementById('catNav').innerHTML = cats.map((cat, idx) =>
+    `<a class="cat-pill" href="#cat-${idx}">${esc(cat)} (${rows.filter(d => d[0] === cat).length})</a>`
+  ).join('') + `<a class="cat-pill" href="#sec-nl">一句话实测 (${nl.length})</a>`
+
+  document.getElementById('list').innerHTML = cats.length ? cats.map((cat, idx) => {
+    const items = rows.filter(d => d[0] === cat)
+    return `
+      <section class="section" id="cat-${idx}">
+        <div class="section-head">
+          <h2 class="section-title">${esc(cat)} <span class="section-count">${items.length} 项</span></h2>
+        </div>
+        <div class="card-list">
+          ${items.map(d => `
+            <div class="row">
+              <div><span class="badge b-${d[2]}">${LABEL[d[2]]}</span></div>
+              <div class="row-main">
+                <div class="quote">${esc(d[1])}</div>
+                <div class="how"><span class="how-label">怎么设：</span>${esc(d[3])}</div>
+                ${d[4] ? `<div class="note">${esc(d[4])}</div>` : ''}
+              </div>
+              <div class="channels">
+                ${channel('桌面', d[5])}
+                ${channel('手机', d[6])}
+                ${d[7] === NA ? '' : channel('一句话', d[7])}
+              </div>
+            </div>`).join('')}
+        </div>
+      </section>`
+  }).join('') : '<div class="empty">没有匹配的场景，试试清空关键词或切换筛选状态。</div>'
+}
+
+function renderNl() {
+  document.getElementById('nlCount').textContent = `${nl.length} 条`
+  document.getElementById('nl').innerHTML = nl.map(([input, result, s, note]) => `
+    <tr>
+      <td class="td-input">${esc(input)}</td>
+      <td>${esc(result)}${note ? `<div class="td-note">${esc(note)}</div>` : ''}</td>
+      <td><span class="badge b-${s}">${LABEL[s]}</span></td>
+    </tr>`).join('')
+}
+
+// Theme toggle (light by default)
+const toggleBtn = document.getElementById('themeToggle')
+const themeIcon = document.getElementById('themeIcon')
+const themeText = document.getElementById('themeText')
+function applyTheme(theme) {
+  if (theme === 'dark') {
+    document.documentElement.setAttribute('data-theme', 'dark')
+    themeIcon.textContent = '☀️'
+    themeText.textContent = '浅色模式'
+  } else {
+    document.documentElement.removeAttribute('data-theme')
+    themeIcon.textContent = '🌙'
+    themeText.textContent = '深色模式'
+  }
+}
+toggleBtn.addEventListener('click', () => {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
+  applyTheme(isDark ? 'light' : 'dark')
+})
+
+document.getElementById('q').addEventListener('input', e => { query = e.target.value; renderList() })
+renderSummary()
+renderChips()
+renderList()
+renderNl()
+</script>
+</body>
+</html>

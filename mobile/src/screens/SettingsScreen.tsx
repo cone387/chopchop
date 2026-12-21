@@ -192,7 +192,10 @@ export default function SettingsScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom + 24, 36) }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Platform.OS === 'ios' ? insets.bottom + 92 : Math.max(insets.bottom + 24, 36) },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {/* Account Overview Card */}
