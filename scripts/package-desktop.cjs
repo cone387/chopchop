@@ -15,7 +15,14 @@ if (!['win', 'mac'].includes(platform) || !['direct', 'store'].includes(mode)) {
 const desktopDir = resolve(__dirname, '../packages/desktop')
 const env = {
   ...process.env,
-  CHOPCHOP_DISTRIBUTION: mode
+  CHOPCHOP_DISTRIBUTION: mode,
+  ...(mode === 'store'
+    ? {
+        MS_STORE_IDENTITY_NAME: process.env.MS_STORE_IDENTITY_NAME || '414B0932.ChopChopTodo',
+        MS_STORE_PUBLISHER: process.env.MS_STORE_PUBLISHER || 'CN=41D54E7E-EE24-437E-9C63-4449A52FC082',
+        MS_STORE_PUBLISHER_DISPLAY_NAME: process.env.MS_STORE_PUBLISHER_DISPLAY_NAME || 'ChopChop'
+      }
+    : {})
 }
 
 const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx'

@@ -23,9 +23,9 @@ win:
 appx:
   applicationId: ChopChop
   displayName: ChopChop Todo
-  identityName: ${env.MS_STORE_IDENTITY_NAME:-414B0932.ChopChopTodo}
-  publisher: ${env.MS_STORE_PUBLISHER:-CN=REPLACE_WITH_MICROSOFT_PARTNER_CENTER_PUBLISHER}
-  publisherDisplayName: ${env.MS_STORE_PUBLISHER_DISPLAY_NAME:-ChopChop}
+  identityName: ${env.MS_STORE_IDENTITY_NAME}
+  publisher: ${env.MS_STORE_PUBLISHER}
+  publisherDisplayName: ${env.MS_STORE_PUBLISHER_DISPLAY_NAME}
   backgroundColor: "#D6282F"
   languages:
     - zh-CN
@@ -42,5 +42,5 @@ mas:
   hardenedRuntime: false
   entitlements: packaging/entitlements.mas.plist
   entitlementsInherit: packaging/entitlements.mas.inherit.plist
-  provisioningProfile: ${env.MAS_PROVISIONING_PROFILE:-packaging/embedded.provisionprofile}
+  provisioningProfile: packaging/embedded.provisionprofile
 publish: null
