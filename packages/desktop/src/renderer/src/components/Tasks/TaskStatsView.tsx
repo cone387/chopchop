@@ -216,7 +216,7 @@ export default function TaskStatsView({
         <div
           key={`chart-${range}`}
           className="tasks-stats-chart"
-          role="img"
+          role="group"
           aria-label={`近 ${range} 天完成柱状图`}
           onMouseLeave={() => setHoveredIdx(null)}
         >
@@ -225,6 +225,9 @@ export default function TaskStatsView({
             const showLabel = range === 7 || idx % 5 === 0 || idx === resolved.days.length - 1
             const active = hoveredIdx === idx
             const delayMs = Math.min(idx * (range === 7 ? 38 : 14), 380)
+            const edgeSpan = range === 30 ? 3 : 1
+            const tooltipAlign =
+              idx < edgeSpan ? 'left' : idx >= resolved.days.length - edgeSpan ? 'right' : 'center'
             return (
               <div
                 key={day.date}
@@ -236,7 +239,7 @@ export default function TaskStatsView({
                 onBlur={() => setHoveredIdx(current => (current === idx ? null : current))}
               >
                 {active && (
-                  <div className="tasks-stats-tooltip" role="tooltip">
+                  <div className="tasks-stats-tooltip" role="tooltip" data-align={tooltipAlign}>
                     <span className="tasks-stats-tooltip-date">{formatDateWithWeekday(day.date)}</span>
                     <strong>{day.completed} 项</strong>
                   </div>

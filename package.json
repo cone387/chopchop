@@ -1,7 +1,7 @@
 {
   "name": "chopchop",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "ChopChop - Multi-platform personal todo & persistent reminder app",
   "workspaces": [
     "packages/*"

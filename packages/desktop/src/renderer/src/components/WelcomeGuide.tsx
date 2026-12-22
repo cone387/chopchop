@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { IS_MAC, formatShortcut } from '../utils/platform'
 
 const WELCOME_SEEN_KEY = 'chopchop:welcome-seen:v1'
 
@@ -29,7 +30,7 @@ function buildSteps(isDesktop: boolean, newTaskShortcut: string): Step[] {
     {
       title: '一句话添加任务',
       body: '在任务列表上方的快速添加框输入「明天下午3点开周会 高优」，回车后时间和优先级会被自动识别。',
-      hint: isDesktop && newTaskShortcut ? `在任何地方按 ${newTaskShortcut} 都能快速新建任务。` : '按 Alt+N 快速新建任务。'
+      hint: isDesktop && newTaskShortcut ? `在任何地方按 ${newTaskShortcut} 都能快速新建任务。` : `按 ${IS_MAC ? '⌥N' : 'Alt+N'} 快速新建任务。`
     },
     {
       title: '持续提醒，不怕忘',
@@ -39,7 +40,7 @@ function buildSteps(isDesktop: boolean, newTaskShortcut: string): Step[] {
     {
       title: '离线也能用，多端自动同步',
       body: '断网时可以继续查看、新建、勾选和编辑任务，联网后会自动同步到你的其他设备。',
-      hint: '按 Ctrl+K 随时搜索任务和清单。'
+      hint: `按 ${formatShortcut('K')} 随时搜索任务和清单。`
     }
   ]
 }

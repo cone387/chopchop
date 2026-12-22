@@ -27,6 +27,15 @@ export interface UpdaterState {
   availableVersion?: string
   percent?: number
   error?: string
+  storeManaged?: boolean
+}
+
+export interface DesktopAppInfo {
+  version: string
+  platform: string
+  arch: string
+  storeManaged: boolean
+  distribution: 'store' | 'direct'
 }
 
 export interface DesktopConfig {
@@ -72,6 +81,9 @@ export interface ChopChopDesktopBridge {
     install(): Promise<void>
     onState(callback: (state: UpdaterState) => void): () => void
   }
+  getAppInfo?(): Promise<DesktopAppInfo>
+  openExternal?(url: string): Promise<{ ok: boolean }>
+  exportDiagnostics?(extra?: Record<string, unknown>): Promise<string | null>
 }
 
 declare global {

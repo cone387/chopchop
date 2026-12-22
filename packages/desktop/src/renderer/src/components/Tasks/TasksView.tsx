@@ -7,7 +7,7 @@ import { useTaskData } from './useTaskData'
 import { ChecklistDisplayContext } from './TaskCardChecklist'
 import TaskFieldEditor, { type EditableTaskField } from './TaskFieldEditor'
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import type { DashboardRange, TaskDueRange, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
 import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, sortTasks, taskScheduleBounds } from '@chopchop/shared'
 import TasksBoard, { groupTasks, type BoardGroupMode } from './TasksBoard'
@@ -39,6 +39,7 @@ import { defaultTaskNavConfig, normalizeTaskNavConfig, parseTaskNavConfig, TASK_
 import { GROUP_LABELS, taskGroupMove, type BoardColumn } from './taskGrouping'
 import { useConfirm } from '../common/ConfirmProvider'
 import { playTodayClearedSound } from '../../utils/sound'
+import { formatShortcut } from '../../utils/platform'
 import { chopchopClient } from '../../api/client'
 import './Tasks.css'
 
@@ -1319,7 +1320,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     : 'task'
 
   return <ChecklistDisplayContext.Provider value={{ scope: selection, expanded: preferences.value.expandChecklist }}><div className="tasks-view" ref={menusRef}>
-    <aside id="tasks-sidebar" className="tasks-sidebar" aria-label="任务视图筛选" hidden={sidebarCollapsed} ref={sidebarRef} style={{ width: sidebarWidth }}>
+    <aside id="tasks-sidebar" className="tasks-sidebar" aria-label="任务视图筛选" hidden={sidebarCollapsed} ref={sidebarRef} style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
       {!hideSidebarHeader && <header className="tasks-sidebar-title">{sidebarTitle ?? <span>任务</span>}<button ref={sidebarCollapsed ? undefined : sidebarToggleRef} type="button" className="tasks-sidebar-toggle" aria-label="收起任务侧栏" title="收起任务侧栏" aria-expanded="true" aria-controls="tasks-sidebar" onClick={toggleSidebar}><TaskIcon name="sidebar" /></button></header>}
       <div ref={viewNavRef} className="tasks-sidebar-view-nav" role="region" aria-label="视图选择" style={sidebarSplit.height === null ? undefined : { maxHeight: sidebarSplit.height }}>
         <ul role="list" className="tasks-smart-views">
@@ -1343,7 +1344,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         <details className="tasks-tool-menu tasks-more-views">
           <summary aria-label="更多" title={hiddenViewSelected ? `${selectionTitle} · 更多` : '更多'} data-active={hiddenViewSelected || undefined}><TaskIcon name="more" /><span className="tasks-nav-label">{hiddenViewSelected ? selectionTitle : '更多'}</span><TaskIcon name="chevron" /></summary>
           <div className="tasks-item-menu-popover tasks-more-views-popover" role="group" aria-label="更多视图选择">
-            <button type="button" className="tasks-more-view-create" onClick={() => setManageViewsOpen(true)}><TaskIcon name="fields" />管理视图</button>
+            <button type="button" className="tasks-more-view-manage" onClick={() => setManageViewsOpen(true)}><TaskIcon name="fields" />管理视图</button>
             {[...hiddenNavEntries, ...overflowNavEntries].map(entry => entry.custom
               ? <div className="tasks-more-view-row" key={entry.key}>
                 <button type="button" data-view-selection={entry.key} aria-current={selection === entry.key || undefined} onClick={() => setSelection(entry.key)} title={entry.label}><TaskIcon name={entry.icon} /><span className="tasks-nav-label">{entry.label}</span><span className="tasks-count">{countFor(entry.key)}</span></button>
@@ -1397,6 +1398,27 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             </details>
           </li>)}</ul>
         </details>}
+        {orderedGroups.length > 0 && (
+          <div className="tasks-sidebar-create-bar">
+            <button
+              type="button"
+              className="tasks-sidebar-create-btn"
+              onClick={() => startGroupProject(orderedGroups.find(g => g.isDefault) ?? orderedGroups[0])}
+            >
+              <TaskIcon name="plus" />
+              <span>新建清单</span>
+            </button>
+            <button
+              type="button"
+              className="tasks-sidebar-create-group-btn"
+              aria-label="新建清单分组"
+              title="新建清单分组"
+              onClick={startNewGroup}
+            >
+              <TaskIcon name="folder" />
+            </button>
+          </div>
+        )}
       </div>
       {sidebarFooter}
     </aside>
@@ -1670,7 +1692,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         <div className="tasks-today-cleared-banner" role="status">
           <span className="tasks-today-cleared-badge" aria-hidden="true">
             <svg className="tasks-chopchop-mark" viewBox="0 0 64 64" fill="none">
-              <rect x="2" y="2" width="60" height="60" rx="15" fill="#E5484D" />
+              <defs>
+                <linearGradient id="cc-celebrate-banner-g" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#EA1C24" />
+                  <stop offset="100%" stopColor="#C20C0C" />
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#cc-celebrate-banner-g)" />
               <path className="tasks-chopchop-slash s-left" d="M21 44L31 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
               <path className="tasks-chopchop-slash s-right" d="M33 44L43 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
             </svg>
@@ -1696,7 +1724,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         ? <div className="tasks-empty tasks-empty-celebrate" role="status">
             <span className="tasks-empty-icon-celebrate" aria-hidden="true">
               <svg className="tasks-chopchop-mark tasks-chopchop-mark-lg" viewBox="0 0 64 64" fill="none">
-                <rect x="2" y="2" width="60" height="60" rx="15" fill="#E5484D" />
+                <defs>
+                  <linearGradient id="cc-celebrate-empty-g" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#EA1C24" />
+                    <stop offset="100%" stopColor="#C20C0C" />
+                  </linearGradient>
+                </defs>
+                <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#cc-celebrate-empty-g)" />
                 <path className="tasks-chopchop-slash s-left" d="M21 44L31 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
                 <path className="tasks-chopchop-slash s-right" d="M33 44L43 20" stroke="#FFFFFF" strokeWidth="6.5" strokeLinecap="round" />
               </svg>
@@ -1836,7 +1870,20 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       {!isStatsMode && (mode === 'board' || listGrouped) && boardGroupMode === 'week' && <p className="tasks-view-description">跨天任务单独展示；单日任务可拖到其他日期改期，跨天任务请编辑起止时间。</p>}
       {!isStatsMode && (mode === 'board' || listGrouped) && (boardGroupMode === 'overdue' || boardGroupMode === 'completed') && <p className="tasks-view-description">分组由实际日期自动计算，可在组内拖动排序。</p>}
       {displayGroupDraft && <TaskDisplayGroupDialog key={displayGroupDraft.id} initialName={displayGroupDraft.name} editing={Boolean(displayGroupDraft.id)} onSave={saveDisplayGroup} onCancel={() => setDisplayGroupDraft(null)} />}
-      {!hasLoaded ? <p className="tasks-initial-loading" role="status">正在加载任务…</p> : isStatsMode
+      {!hasLoaded ? (
+        <div className="tasks-skeleton-list" role="status" aria-busy="true" aria-label="正在加载任务">
+          <span className="sr-only">正在加载任务…</span>
+          {[72, 56, 84, 64, 48].map((widthPct, idx) => (
+            <div key={idx} className="tasks-skeleton-card" aria-hidden="true">
+              <span className="tasks-skeleton-circle" />
+              <div className="tasks-skeleton-lines">
+                <span className="tasks-skeleton-line is-title" style={{ width: `${widthPct}%` }} />
+                <span className="tasks-skeleton-line is-meta" style={{ width: `${Math.max(28, widthPct - 24)}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : isStatsMode
         ? <TaskStatsView tasks={tasks} doneTasks={doneTasks} totalDone={totalDone} projects={projects} range={statsRange} onSelectProject={openProject} onSelectView={setSelection} />
         : isBoardMode
         ? <TasksBoard renderOverdueCount={renderOverdueCount} active={active} weekPeriod={weekPeriod} orderScope={selection} tasks={listTasks} projects={groupingProjects} fields={displayFields} sortMode={sortMode} doneCounts={doneCounts} groupingFields={fields} customGroups={customGroups} renderGroupActions={renderDisplayGroupActions} onRenameGroup={renameDisplayGroup} onNewGroup={startDisplayGroup} savedOrder={layoutOrder.orders[columnOrderScope] ?? []} onOrder={keys => layoutOrder.save(columnOrderScope, keys)} hideNote={hiddenFields.includes('note')} hideEmptyGroups={hideEmptyGroups} groupMode={boardGroupMode} groupFieldId={groupFieldId}
@@ -1923,7 +1970,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     >
       {toast.undoTaskId && <span className="tasks-toast-check" aria-hidden="true">✓</span>}
       <span className="tasks-toast-text">{toast.text}</span>
-      {toast.undoTaskId && <button type="button" className="tasks-toast-undo" title="撤销 (Ctrl+Z)" onClick={() => { const id = toast.undoTaskId!; setToast(null); reopen(id) }}>撤销</button>}
+      {toast.undoTaskId && <button type="button" className="tasks-toast-undo" title={`撤销 (${formatShortcut('Z')})`} onClick={() => { const id = toast.undoTaskId!; setToast(null); reopen(id) }}>撤销</button>}
       <button type="button" className="tasks-toast-close" aria-label="关闭提示" onClick={() => setToast(null)}>×</button>
       <span
         className="tasks-toast-progress"

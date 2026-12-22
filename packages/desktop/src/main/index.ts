@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { TrayFlasher } from './tray-flasher'
 import { DesktopUpdater } from './updater'
+import { DiagnosticsLog } from './diagnostics'
 import { NotificationBatcher, type ReminderNotificationPayload } from './notification-batcher'
 import {
   parseStoredConfig,
@@ -21,8 +22,23 @@ export interface DesktopShortcutStatus {
   newTask: boolean
 }
 
+const APP_USER_MODEL_ID = 'top.cone387.chopchop'
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000
 const SAFETY_BACKUPS_TO_KEEP = 10
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_USER_MODEL_ID)
+}
+
+const diagnostics = new DiagnosticsLog()
+diagnostics.info(`Starting ChopChop desktop v${app.getVersion()} (${process.platform}/${process.arch})`)
+
+process.on('uncaughtException', err => {
+  diagnostics.error(`Uncaught exception: ${err.stack || err.message}`)
+})
+process.on('unhandledRejection', reason => {
+  diagnostics.error(`Unhandled rejection: ${reason instanceof Error ? reason.stack || reason.message : String(reason)}`)
+})
 
 let lastShortcutStatus: DesktopShortcutStatus = {
   toggleWindow: true,
@@ -32,7 +48,7 @@ let lastShortcutStatus: DesktopShortcutStatus = {
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let flasher: TrayFlasher | null = null
-const updater = new DesktopUpdater(() => mainWindow)
+const updater = new DesktopUpdater(() => mainWindow, (level, msg) => diagnostics.record(level, msg))
 let isQuitting = false
 let pendingAuthCode: string | null = null
 let loopbackAuthServer: Server | null = null
@@ -151,9 +167,14 @@ function applyConfigPatch(patch: Partial<DesktopConfig>, strict = false): Deskto
   } catch (err) {
     // Disk full / permission problem: keep the in-memory config so the session continues working.
     persistError = err
+    diagnostics.error(`Failed to persist desktop config: ${err instanceof Error ? err.message : String(err)}`)
   }
   if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) {
-    try { app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin }) } catch { /* ignore */ }
+    try {
+      app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin })
+    } catch (err) {
+      diagnostics.warn(`setLoginItemSettings failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
   if (patch.trayFlashEnabled === false) {
     flasher?.stop()
@@ -352,9 +373,75 @@ function hardenWebContents(win: BrowserWindow) {
   contents.on('will-attach-webview', event => event.preventDefault())
 }
 
+function isSafeExternalUrl(value: string): boolean {
+  try {
+    const u = new URL(value)
+    return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:'
+  } catch {
+    return false
+  }
+}
+
+function setupApplicationMenu() {
+  if (process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null)
+    return
+  }
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about', label: '关于 ChopChop' },
+        { type: 'separator' },
+        { role: 'services', label: '服务' },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏 ChopChop' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '显示全部' },
+        { type: 'separator' },
+        {
+          label: '退出 ChopChop',
+          accelerator: 'Command+Q',
+          click: () => {
+            isQuitting = true
+            flasher?.dispose()
+            app.quit()
+          }
+        }
+      ]
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '拷贝' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'pasteAndMatchStyle', label: '粘贴并匹配样式' },
+        { role: 'delete', label: '删除' },
+        { role: 'selectAll', label: '全选' }
+      ]
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { role: 'close', label: '关闭窗口' },
+        { type: 'separator' },
+        { role: 'front', label: '前置全部窗口' }
+      ]
+    }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
 function createWindow() {
-  Menu.setApplicationMenu(null)
+  setupApplicationMenu()
   const initial = resolveInitialBounds(loadDesktopConfig().windowBounds)
+  const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: initial.width,
     height: initial.height,
@@ -363,8 +450,9 @@ function createWindow() {
     minHeight: 560,
     title: 'ChopChop',
     icon: resolveResource(process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
-    frame: false,
-    autoHideMenuBar: true,
+    ...(isMac
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 12 } }
+      : { frame: false, autoHideMenuBar: true }),
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -418,6 +506,7 @@ function createWindow() {
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit') return
+    diagnostics.error(`Renderer process gone: reason=${details.reason} exitCode=${details.exitCode}`)
     // Renderer crashed: reload instead of leaving the user with a blank window.
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
@@ -552,6 +641,10 @@ if (!gotLock) {
     handleDeepLink(url)
   })
 
+  app.on('activate', () => {
+    showMainWindow()
+  })
+
   // Defense in depth for any webContents that might ever be created.
   app.on('web-contents-created', (_event, contents) => {
     contents.on('will-attach-webview', event => event.preventDefault())
@@ -655,8 +748,56 @@ if (!gotLock) {
     ipcMain.handle('updater:check', () => updater.checkForUpdates(false))
     ipcMain.handle('updater:download', () => updater.downloadUpdate())
     ipcMain.handle('updater:install', () => {
+      if (updater.isStoreManaged()) return
       isQuitting = true
       updater.quitAndInstall()
+    })
+
+    ipcMain.handle('app:getInfo', () => ({
+      version: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      storeManaged: updater.isStoreManaged(),
+      distribution: updater.isStoreManaged() ? 'store' : 'direct'
+    }))
+
+    ipcMain.handle('app:openExternal', async (_event, url: unknown) => {
+      if (typeof url !== 'string' || !isSafeExternalUrl(url)) {
+        throw new Error('不支持打开该链接地址。')
+      }
+      await shell.openExternal(url)
+      return { ok: true }
+    })
+
+    ipcMain.handle('diagnostics:export', async (_event, extra: unknown) => {
+      const cfg = loadDesktopConfig()
+      const meta = {
+        appVersion: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+        platform: process.platform,
+        arch: process.arch,
+        packaged: app.isPackaged,
+        distribution: updater.isStoreManaged() ? 'store' : 'direct',
+        serverUrl: cfg.serverUrl,
+        hasDeviceToken: Boolean(cfg.deviceToken),
+        notificationsSupported: Notification.isSupported(),
+        shortcutStatus: lastShortcutStatus,
+        activeReminderCount
+      }
+      const extraRecord = extra && typeof extra === 'object' && !Array.isArray(extra)
+        ? (extra as Record<string, unknown>)
+        : undefined
+      const content = diagnostics.formatReport(meta, extraRecord)
+      const result = await dialog.showSaveDialog({
+        title: '导出 ChopChop 诊断日志',
+        defaultPath: `chopchop-diagnostics-${new Date().toISOString().slice(0, 10)}.log`,
+        filters: [{ name: '诊断日志', extensions: ['log', 'txt'] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      writeFileSync(result.filePath, content, 'utf8')
+      return result.filePath
     })
 
     // After sleep / screen unlock the WebSocket is usually dead: tell the renderer to reconnect immediately

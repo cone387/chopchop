@@ -10,13 +10,32 @@ interface Props {
   onSaveServerUrl(url: string): Promise<void>
   onOpenOidcLogin(): Promise<void>
   onExchangeCode(code: string): Promise<void>
+  onStartGuestMode(): void
 }
 
-const HIGHLIGHTS = [
-  { icon: '⚡', title: '一句话记任务', desc: '「明天下午3点开周会 高优」自动识别时间和优先级' },
-  { icon: '🔔', title: '持续提醒', desc: '到点持续提醒，直到你真正处理' },
-  { icon: '☁️', title: '离线可用，多端同步', desc: '断网照常使用，联网自动同步' }
+type HighlightIcon = 'zap' | 'bell' | 'cloud'
+
+const HIGHLIGHTS: { icon: HighlightIcon; title: string; desc: string }[] = [
+  { icon: 'zap', title: '一句话记任务', desc: '「明天下午3点开周会 高优」自动识别时间和优先级' },
+  { icon: 'bell', title: '持续提醒', desc: '到点持续提醒，直到你真正处理' },
+  { icon: 'cloud', title: '离线可用，多端同步', desc: '断网照常使用，联网自动同步' }
 ]
+
+function renderHighlightGlyph(icon: HighlightIcon) {
+  switch (icon) {
+    case 'zap':
+      return <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
+    case 'bell':
+      return (
+        <>
+          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+          <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+        </>
+      )
+    case 'cloud':
+      return <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
+  }
+}
 
 function normalizeUrl(value: string): string {
   return value.trim().replace(/\/+$/, '')
@@ -28,7 +47,8 @@ export default function LoginScreen({
   loading,
   onSaveServerUrl,
   onOpenOidcLogin,
-  onExchangeCode
+  onExchangeCode,
+  onStartGuestMode
 }: Props) {
   const isCustomInitial = normalizeUrl(serverUrl) !== OFFICIAL_SERVER_URL
   const [urlInput, setUrlInput] = useState(serverUrl)
@@ -73,6 +93,16 @@ export default function LoginScreen({
   }
 
   const shownError = localError || error
+  const activeServerUrl = (useCustomServer ? normalizeUrl(urlInput) : OFFICIAL_SERVER_URL) || OFFICIAL_SERVER_URL
+
+  const openLegalDoc = (path: '/legal/terms' | '/legal/privacy') => {
+    const target = `${activeServerUrl}${path}`
+    if (window.chopchopDesktop?.openExternal) {
+      void window.chopchopDesktop.openExternal(target)
+    } else {
+      window.open(target, '_blank', 'noopener,noreferrer')
+    }
+  }
 
   return (
     <div className="cc-login-wrap">
@@ -85,7 +115,11 @@ export default function LoginScreen({
           <ul className="cc-login-highlights">
             {HIGHLIGHTS.map(item => (
               <li key={item.title}>
-                <span className="cc-login-highlight-icon" aria-hidden="true">{item.icon}</span>
+                <span className="cc-login-highlight-icon" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    {renderHighlightGlyph(item.icon)}
+                  </svg>
+                </span>
                 <span>
                   <strong>{item.title}</strong>
                   <span className="cc-login-highlight-desc">{item.desc}</span>
@@ -116,8 +150,16 @@ export default function LoginScreen({
             >
               {loading ? '正在登录…' : '登录 / 注册'}
             </button>
+            <button
+              type="button"
+              className="cc-login-btn"
+              disabled={loading}
+              onClick={onStartGuestMode}
+            >
+              先本地试用（免登录）
+            </button>
             <p className="cc-login-hint">
-              {isDesktop ? '将在浏览器中打开安全登录页面，新用户可直接注册。' : '新用户可在登录页面直接注册。'}
+              {isDesktop ? '登录将开启多端云同步；本地试用数据仅保存在本机，随时可登录迁移。' : '新用户可在登录页面直接注册，或先本地试用。'}
             </p>
           </>
         )}
@@ -178,6 +220,17 @@ export default function LoginScreen({
         )}
 
         {shownError && <div className="cc-login-error" role="alert">{shownError}</div>}
+
+        <div className="cc-login-legal">
+          <span>继续使用即表示同意</span>
+          <button type="button" className="cc-inline-link" onClick={() => openLegalDoc('/legal/terms')}>
+            服务条款
+          </button>
+          <span>与</span>
+          <button type="button" className="cc-inline-link" onClick={() => openLegalDoc('/legal/privacy')}>
+            隐私政策
+          </button>
+        </div>
       </div>
     </div>
   )

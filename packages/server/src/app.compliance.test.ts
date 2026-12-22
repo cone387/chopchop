@@ -1,0 +1,163 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createStores, fakePush, newUserId, at } from './test/pgHarness.js'
+import { createChopChopApp, type ChopChopAppContext } from './app.js'
+import { loadConfig } from './config.js'
+
+let ctx: ChopChopAppContext
+let closeDb: () => Promise<void>
+
+beforeAll(async () => {
+  const stores = await createStores(5)
+  closeDb = stores.close
+  const config = loadConfig({
+    APP_ORIGIN: 'https://chop.example.com',
+    SUPPORT_EMAIL: 'help@example.com',
+    RATE_LIMIT_PER_MINUTE: '50',
+    AI_API_KEY: 'test-key-not-called',
+    AI_PARSE_PER_MINUTE: '0',
+    AI_PARSE_PER_DAY: '1',
+    AI_BASE_URL: 'http://127.0.0.1:1',
+    AI_TIMEOUT_MS: '2000',
+    DEV_AUTH_BYPASS: 'false'
+  })
+  ctx = await createChopChopApp({
+    config,
+    pool: stores.pool,
+    push: fakePush().push,
+    enableScheduler: false
+  })
+  await ctx.app.ready()
+})
+
+afterAll(async () => {
+  await ctx.app.close()
+  await closeDb()
+})
+
+describe('ToC compliance & security hardening', () => {
+  it('serves privacy policy and terms of service pages with support email', async () => {
+    const privacy = await ctx.app.inject({ method: 'GET', url: '/legal/privacy' })
+    expect(privacy.statusCode).toBe(200)
+    expect(privacy.headers['content-type']).toContain('text/html')
+    expect(privacy.body).toContain('ChopChop 隐私政策')
+    expect(privacy.body).toContain('help@example.com')
+
+    const terms = await ctx.app.inject({ method: 'GET', url: '/legal/terms' })
+    expect(terms.statusCode).toBe(200)
+    expect(terms.body).toContain('ChopChop 服务条款')
+  })
+
+  it('enforces strict CORS allowlist', async () => {
+    const allowed = await ctx.app.inject({
+      method: 'GET',
+      url: '/healthz',
+      headers: { origin: 'https://chop.example.com' }
+    })
+    expect(allowed.headers['access-control-allow-origin']).toBe('https://chop.example.com')
+
+    const blocked = await ctx.app.inject({
+      method: 'GET',
+      url: '/healthz',
+      headers: { origin: 'https://evil-attacker.example' }
+    })
+    expect(blocked.headers['access-control-allow-origin']).toBeUndefined()
+  })
+
+  it('deletes all cloud data, revokes tokens, and disconnects websockets on DELETE /api/account', async () => {
+    const targetUser = newUserId()
+    const otherUser = newUserId()
+
+    const token = await ctx.auth.issueDeviceToken({ id: targetUser, name: 'Alice' }, 'Desktop')
+    const otherToken = await ctx.auth.issueDeviceToken({ id: otherUser, name: 'Bob' }, 'Desktop')
+
+    const task = await ctx.taskStore.create(targetUser, { title: 'Mine', dueAt: at(2026, 12, 22, 10), reminderTimes: [at(2026, 12, 22, 10)] })
+    await ctx.reminderStore.createFromClaimed(targetUser, [{ task, reminderAt: at(2026, 12, 22, 10) }])
+    await ctx.reminderStore.registerDevice(targetUser, { token: 'expo-tok-1', platform: 'ios' })
+    await ctx.reminderStore.updateUserSettings(targetUser, { defaultReminderIntervalMinutes: 10 })
+    await ctx.taskStore.create(otherUser, { title: 'Bob task' })
+
+    let wsClosed = false
+    ctx.hub.add(targetUser, {
+      OPEN: 1,
+      readyState: 1,
+      send: () => {},
+      close: () => { wsClosed = true }
+    })
+
+    // Missing confirmation is rejected
+    const badReq = await ctx.app.inject({
+      method: 'DELETE',
+      url: '/api/account',
+      headers: { authorization: `Bearer ${token}` },
+      payload: {}
+    })
+    expect(badReq.statusCode).toBe(400)
+
+    // Confirmed deletion wipes everything for targetUser
+    const okReq = await ctx.app.inject({
+      method: 'DELETE',
+      url: '/api/account',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { confirm: 'DELETE' }
+    })
+    expect(okReq.statusCode).toBe(200)
+    expect(wsClosed).toBe(true)
+
+    // Old device token is immediately invalid
+    const meAfter = await ctx.app.inject({
+      method: 'GET',
+      url: '/auth/me',
+      headers: { authorization: `Bearer ${token}` }
+    })
+    expect(meAfter.json().authenticated).toBe(false)
+
+    // Target user's tasks, reminders, push devices are gone
+    expect((await ctx.taskStore.list(targetUser, { includeDone: true })).open).toHaveLength(0)
+    expect(await ctx.reminderStore.listActive(targetUser)).toHaveLength(0)
+    expect(await ctx.reminderStore.listPushDevices(targetUser)).toHaveLength(0)
+
+    // Other user is completely untouched
+    const otherMe = await ctx.app.inject({
+      method: 'GET',
+      url: '/auth/me',
+      headers: { authorization: `Bearer ${otherToken}` }
+    })
+    expect(otherMe.json().authenticated).toBe(true)
+    expect((await ctx.taskStore.list(otherUser)).open).toHaveLength(1)
+  })
+
+  it('falls back to local parser when daily AI quota is exceeded', async () => {
+    const u = newUserId()
+    const token = await ctx.auth.issueDeviceToken({ id: u }, 'Desktop')
+    // First call consumes the daily quota of 1 (and falls back locally because AI_BASE_URL is unreachable)
+    const first = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/tasks/parse',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { text: '明天下午3点开会 高优' }
+    })
+    expect(first.statusCode).toBe(200)
+    // Second call hits daily quota -> immediately falls back locally with quota header
+    const second = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/tasks/parse',
+      headers: { authorization: `Bearer ${token}` },
+      payload: { text: '后天交报告' }
+    })
+    expect(second.statusCode).toBe(200)
+    expect(second.headers['x-chopchop-ai-quota']).toBe('exceeded')
+    expect(second.json().source).toBe('local')
+  })
+
+  it('targeted due-work scheduler query skips idle users without due reminders or recurrence', async () => {
+    const idleUser = newUserId()
+    const dueUser = newUserId()
+    const now = at(2026, 12, 22, 12, 0)
+    await ctx.taskStore.create(idleUser, { title: 'Plain open task without reminder' })
+    await ctx.taskStore.create(dueUser, { title: 'Due reminder task', dueAt: now - 1000, reminderTimes: [now - 1000] })
+
+    const dueUsers = await ctx.taskStore.listUsersWithDueWork(now)
+    expect(dueUsers).toContain(dueUser)
+    expect(dueUsers).not.toContain(idleUser)
+  })
+})

@@ -1,5 +1,6 @@
-appId: com.chewy.chopchop
+appId: top.cone387.chopchop
 productName: ChopChop
+copyright: Copyright © 2026 ChopChop
 electronVersion: "35.7.5"
 directories:
   buildResources: resources
@@ -16,15 +17,28 @@ protocols:
 win:
   icon: resources/icon.ico
   target:
-    - nsis
+    - target: nsis
+      arch:
+        - x64
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
 mac:
   icon: resources/icon.png
-  target:
-    - dmg
   category: public.app-category.productivity
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: packaging/entitlements.mac.plist
+  entitlementsInherit: packaging/entitlements.mac.plist
+  target:
+    - target: dmg
+      arch:
+        - universal
+    - target: zip
+      arch:
+        - universal
 publish:
   provider: github
   owner: cone387

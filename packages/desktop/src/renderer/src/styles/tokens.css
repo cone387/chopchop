@@ -35,7 +35,7 @@
   --radius-pill: 999px;
   --radius-round: 50%;
 
-  /* Typography */
+  /* Typography — keep --font-sans untouched (do not add explicit CJK fallbacks like PingFang/Microsoft YaHei). */
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
 

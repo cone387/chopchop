@@ -1,8 +1,10 @@
 node_modules/
 dist/
+dist-store/
 dist-web/
 out/
 build/
+*.provisionprofile
 coverage/
 .env
 .env.local

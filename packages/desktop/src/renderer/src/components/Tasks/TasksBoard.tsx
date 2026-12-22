@@ -122,6 +122,23 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
     positions.current = next
   }, [active, tasks, savedOrder, scope, previewOrder])
 
+  // Measure actual rendered card height before CSS exit collapse starts so easing has no dead-zone stall.
+  useLayoutEffect(() => {
+    const board = boardRef.current
+    if (!board) return
+    const cards = board.querySelectorAll<HTMLElement>('.tasks-board-card[data-task-id]')
+    cards.forEach(card => {
+      if (card.dataset.completing === 'exit' || card.dataset.reopening === 'exit') {
+        if (!card.style.getPropertyValue('--exit-height')) {
+          const h = Math.ceil(Math.max(card.offsetHeight, card.scrollHeight + 2))
+          if (h > 0) card.style.setProperty('--exit-height', `${h}px`)
+        }
+      } else if (card.style.getPropertyValue('--exit-height')) {
+        card.style.removeProperty('--exit-height')
+      }
+    })
+  }, [completingTasks, reopeningTasks])
+
   const stopScroll = () => {
     if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
     scrollFrame.current = null
@@ -288,6 +305,8 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
                 <summary aria-label={`更多操作 ${task.title}`} title="更多操作"><TaskIcon name="more" /></summary>
                 <div className="tasks-item-menu-popover">
                   <button type="button" onClick={() => onEdit(task)}>编辑任务</button>
+                  {task.status !== 'done' && <button type="button" onClick={() => onPostpone(task, 'tomorrow')}>推迟到明天</button>}
+                  <button type="button" onClick={() => onDuplicate(task)}>复制任务</button>
                   <button type="button" className="tasks-item-menu-danger" onClick={() => onRemove(task.id)}>删除任务</button>
                 </div>
               </details>

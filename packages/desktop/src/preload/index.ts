@@ -53,7 +53,10 @@ const desktopApi = {
     download: () => ipcRenderer.invoke('updater:download'),
     install: () => ipcRenderer.invoke('updater:install'),
     onState: (callback: (state: unknown) => void) => subscribe<[unknown]>('updater:state', callback)
-  }
+  },
+  getAppInfo: () => ipcRenderer.invoke('app:getInfo'),
+  openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
+  exportDiagnostics: (extra?: Record<string, unknown>) => ipcRenderer.invoke('diagnostics:export', extra)
 }
 
 contextBridge.exposeInMainWorld('chopchopDesktop', desktopApi)

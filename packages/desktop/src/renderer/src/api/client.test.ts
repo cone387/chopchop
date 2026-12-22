@@ -300,3 +300,73 @@ describe('backup restore', () => {
     delete (window as unknown as Record<string, unknown>).chopchopDesktop
   })
 })
+
+describe('guest mode, offline reminder fallback, and account deletion', () => {
+  it('supports guest mode CRUD and non-destructive migration to cloud', async () => {
+    const client = new ChopChopClient()
+    client.configure({ serverUrl: SERVER, token: null })
+    const guestUser = client.enterGuestMode()
+    expect(guestUser.id).toBe('local-guest')
+    expect(client.isGuestMode()).toBe(true)
+
+    const api = client.createTasksAPI()
+    const proj = await api.createProject('本地项目')
+    await api.create({ title: '本地试用任务', projectId: proj.id })
+    expect(client.hasGuestDataToMigrate()).toBe(true)
+
+    client.exitGuestMode(false)
+    const { calls } = installFetch({
+      'POST /api/projects': () => json({ id: 'cloud-p1', name: '本地项目', createdAt: 1 }),
+      'GET /api/projects': () => json([{ id: 'cloud-default', name: '默认清单', isDefault: true, createdAt: 1 }]),
+      'POST /api/tasks': () => json(task('cloud-t1', { title: '本地试用任务' }))
+    })
+    const migrated = await client.migrateGuestDataToCloud()
+    expect(migrated).toEqual({ importedTasks: 1, importedProjects: 1 })
+    expect(calls).toEqual(['POST /api/projects', 'GET /api/projects', 'POST /api/tasks'])
+    expect(client.hasGuestDataToMigrate()).toBe(false)
+  })
+
+  it('triggers local offline reminder notifications when offline', async () => {
+    const client = await signedInClient()
+    const notified: unknown[] = []
+    ;(window as unknown as Record<string, unknown>).chopchopDesktop = {
+      setActiveReminderCount: vi.fn(),
+      notifyReminder: (payload: unknown) => notified.push(payload)
+    }
+    const due = 1_700_000_000_000
+    updateSnapshot(scope, {
+      list: {
+        open: [task('t-rem', { title: '离线交房租', dueAt: due, reminders: [{ at: due, firedAt: null }] })],
+        done: []
+      } as unknown as TaskListResult
+    })
+    // Flip client offline via failed request
+    installFetch({ 'GET /api/reminders': () => 'offline' })
+    await expect(client.listPersistentReminders()).rejects.toBeInstanceOf(OfflineError)
+    client.connectWs()
+    client.tickLocalReminderFallback(due + 1000)
+    expect(notified).toHaveLength(1)
+    expect(notified[0]).toMatchObject({ body: '离线交房租', taskId: 't-rem' })
+
+    // Once offline reminders exist, listPersistentReminders returns them instead of throwing
+    const active = await client.listPersistentReminders()
+    expect(active.reminders).toHaveLength(1)
+    client.disconnectWs()
+    delete (window as unknown as Record<string, unknown>).chopchopDesktop
+  })
+
+  it('calls DELETE /api/account with confirm and clears local cache', async () => {
+    const client = await signedInClient()
+    updateSnapshot(scope, { list: { open: [task('t1')], done: [] } as unknown as TaskListResult })
+    const { calls } = installFetch({
+      'DELETE /api/account': init => {
+        expect(JSON.parse(String(init.body))).toEqual({ confirm: 'DELETE' })
+        return json({ ok: true })
+      }
+    })
+    await client.deleteAccount()
+    expect(calls).toEqual(['DELETE /api/account'])
+    expect(client.hasToken()).toBe(false)
+    expect(readSnapshot(scope)).toBeNull()
+  })
+})

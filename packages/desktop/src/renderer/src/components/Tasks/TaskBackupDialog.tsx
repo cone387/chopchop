@@ -1,28 +1,8 @@
 import { useState } from 'react'
-import type { TaskBackupPreview, TaskUISettings } from '@chopchop/shared'
+import type { TaskBackupPreview } from '@chopchop/shared'
 import { useConfirm } from '../common/ConfirmProvider'
 import TaskUtilityDialog from './TaskUtilityDialog'
-import { TASK_PREFERENCES_KEY } from './taskViewPreferences'
-import { TASK_VIEW_CONFIG_KEY } from './taskViewConfig'
-import { SIDEBAR_SPLIT_KEY } from './useSidebarSplit'
-
-const SIDEBAR_COLLAPSED_GROUPS_KEY = 'chopchop:task-sidebar-collapsed-groups:v1'
-const settingsKeys = {
-  preferences: TASK_PREFERENCES_KEY,
-  layoutOrder: 'chopchop:task-board-columns',
-  selection: 'chopchop:task-selection',
-  viewConfig: TASK_VIEW_CONFIG_KEY,
-  sidebarCollapsedGroups: SIDEBAR_COLLAPSED_GROUPS_KEY,
-  sidebarSplit: SIDEBAR_SPLIT_KEY
-} as const
-const currentSettings = (): TaskUISettings => ({
-  preferences: localStorage.getItem(settingsKeys.preferences) ?? '{}',
-  layoutOrder: localStorage.getItem(settingsKeys.layoutOrder) ?? '{}',
-  selection: localStorage.getItem(settingsKeys.selection) ?? 'today',
-  ...(localStorage.getItem(settingsKeys.viewConfig) !== null ? { viewConfig: localStorage.getItem(settingsKeys.viewConfig)! } : {}),
-  ...(localStorage.getItem(settingsKeys.sidebarCollapsedGroups) !== null ? { sidebarCollapsedGroups: localStorage.getItem(settingsKeys.sidebarCollapsedGroups)! } : {}),
-  sidebarSplit: localStorage.getItem(settingsKeys.sidebarSplit) ?? ''
-})
+import { applyTaskUiSettings, readTaskUiSettings } from './taskUiStorage'
 
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason))
 
@@ -44,15 +24,10 @@ export default function TaskBackupDialog({ onClose }: { onClose: () => void }) {
     const safetyWhere = isDesktop ? '本机的 ChopChop 数据目录' : '浏览器的下载目录'
     if (!await confirm({ title: '恢复任务备份', message: `将用备份中的 ${preview.taskCount} 项任务、${preview.projectCount} 个清单及视图配置替换当前全部任务数据。\n\n恢复前会先把当前数据自动备份到${safetyWhere}；如果这一步失败，恢复会被取消。是否继续？`, confirmLabel: '恢复备份', tone: 'primary' })) return
     await run(async () => {
-      const result = await window.electronAPI.tasks.restoreBackup(preview.token, currentSettings())
+      const result = await window.electronAPI.tasks.restoreBackup(preview.token, readTaskUiSettings())
       setPreview(null)
       try {
-        for (const key of Object.keys(settingsKeys) as (keyof TaskUISettings)[]) {
-          const value = result.settings[key]
-          if (value === undefined) continue
-          if (key === 'sidebarSplit' && value === '') localStorage.removeItem(settingsKeys[key])
-          else localStorage.setItem(settingsKeys[key], value)
-        }
+        applyTaskUiSettings(result.settings)
       } catch {
         setError(`任务数据已恢复，但界面配置保存失败。恢复前的数据备份位于：${result.safetyBackupPath}`)
         return
@@ -80,7 +55,7 @@ export default function TaskBackupDialog({ onClose }: { onClose: () => void }) {
     {notice && <p role="status">{notice}</p>}
     {busy && <p role="status">正在处理，请稍候…</p>}
     <div className="tasks-form-actions tasks-backup-actions">
-      <button type="button" disabled={busy} onClick={() => void run(async () => { setNotice(await window.electronAPI.tasks.exportBackup(currentSettings()) ? '任务备份已保存。' : '已取消备份。') })}>导出完整备份</button>
+      <button type="button" disabled={busy} onClick={() => void run(async () => { setNotice(await window.electronAPI.tasks.exportBackup(readTaskUiSettings()) ? '任务备份已保存。' : '已取消备份。') })}>导出完整备份</button>
       <button type="button" disabled={busy} onClick={() => void run(async () => { setPreview(await window.electronAPI.tasks.selectBackup()) })}>选择备份文件</button>
     </div>
     {preview && <div className="tasks-backup-preview"><p>备份时间：{new Date(preview.createdAt).toLocaleString()}</p><p>{preview.taskCount} 项任务 · {preview.projectCount} 个清单 · {preview.trashCount} 条回收记录</p><p>文件已校验。恢复会替换当前任务数据（恢复前自动备份当前数据），并重新载入应用。</p><div className="tasks-form-actions"><button type="button" className="tasks-primary-action" disabled={busy} onClick={() => void restore()}>恢复这份备份</button></div></div>}

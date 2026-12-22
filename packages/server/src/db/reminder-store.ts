@@ -189,6 +189,14 @@ export class PostgresReminderStore {
     return res.rows.map(r => r.user_id)
   }
 
+  async listUsersWithDueNotifications(now = Date.now()): Promise<string[]> {
+    const res = await this.pool.query<{ user_id: string }>(
+      `SELECT DISTINCT user_id FROM persistent_reminders WHERE status IN ('pending', 'snoozed') AND next_notify_at <= $1`,
+      [now]
+    )
+    return res.rows.map(r => r.user_id)
+  }
+
   async claimDueNotifications(userId: string, now = Date.now()): Promise<PersistentReminder[]> {
     const res = await this.pool.query<RawReminderRow>(
       `UPDATE persistent_reminders

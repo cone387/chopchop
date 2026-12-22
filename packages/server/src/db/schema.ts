@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_user_status ON tasks(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_user_next_remind ON tasks(user_id, status, next_remind_at) WHERE next_remind_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_tasks_due_reminders ON tasks(next_remind_at) WHERE status = 'open' AND next_remind_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_user_series ON tasks(user_id, recurrence_series_id) WHERE recurrence_series_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_user_completed ON tasks(user_id, completed_at DESC) WHERE status = 'done';
 CREATE INDEX IF NOT EXISTS idx_tasks_recurrence_heads ON tasks(user_id) WHERE recurrence <> 'none' AND recurrence_generated_at IS NULL;
@@ -126,6 +127,7 @@ CREATE TABLE IF NOT EXISTS persistent_reminders (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pr_user_status_next ON persistent_reminders(user_id, status, next_notify_at);
+CREATE INDEX IF NOT EXISTS idx_pr_due_notify ON persistent_reminders(next_notify_at) WHERE status IN ('pending', 'snoozed');
 CREATE INDEX IF NOT EXISTS idx_pr_user_task ON persistent_reminders(user_id, task_id);
 
 CREATE TABLE IF NOT EXISTS push_devices (

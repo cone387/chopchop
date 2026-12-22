@@ -7,19 +7,20 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Pool } from 'pg'
 import type Redis from 'ioredis'
-import type {
-  AuthUser,
-  DashboardRange,
-  PersistentReminderActionInput,
-  PushDeviceRegistration,
-  TaskCreateInput,
-  TaskListOptions,
-  TaskParseRequest,
-  TaskSelectFieldInput,
-  TaskSelectFieldUpdateInput,
-  TaskUISettings,
-  TaskUpdateInput,
-  TaskViewInput
+import {
+  parseTaskLocally,
+  type AuthUser,
+  type DashboardRange,
+  type PersistentReminderActionInput,
+  type PushDeviceRegistration,
+  type TaskCreateInput,
+  type TaskListOptions,
+  type TaskParseRequest,
+  type TaskSelectFieldInput,
+  type TaskSelectFieldUpdateInput,
+  type TaskUISettings,
+  type TaskUpdateInput,
+  type TaskViewInput
 } from '@chopchop/shared'
 import type { ServerConfig } from './config.js'
 import { PostgresTaskStore } from './db/task-store.js'
@@ -29,6 +30,8 @@ import { RealtimeHub } from './realtime/hub.js'
 import { ExpoPushDispatcher, type PushDispatcher } from './push/expo.js'
 import { startServerScheduler, type SchedulerHandle } from './scheduler.js'
 import { parseTaskWithAi } from './ai/task-parser.js'
+import { RateLimiter } from './security/rate-limit.js'
+import { renderPrivacyPolicyHtml, renderTermsOfServiceHtml } from './legal.js'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -56,11 +59,47 @@ export async function createChopChopApp(options: {
   const app = Fastify({ logger: true, bodyLimit: 12 * 1024 * 1024 })
 
   await app.register(cookie)
+  const allowedOrigins = new Set(config.corsOrigins)
   await app.register(cors, {
-    origin: true,
+    origin: (origin, cb) => {
+      // Allow non-browser / native mobile / packaged Electron file:// renderer requests (no Origin or 'null')
+      if (!origin || origin === 'null' || origin.startsWith('file://')) {
+        cb(null, true)
+        return
+      }
+      const normalized = origin.replace(/\/+$/, '')
+      if (allowedOrigins.has(normalized)) {
+        cb(null, true)
+        return
+      }
+      if (config.devAuthBypass && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
+        cb(null, true)
+        return
+      }
+      cb(null, false)
+    },
     credentials: true
   })
   await app.register(websocket)
+
+  const rateLimiter = new RateLimiter(options.redis, `${config.redisPrefix}rl:`)
+  if (config.rateLimitPerMinute > 0) {
+    app.addHook('onRequest', async (req, reply) => {
+      const path = req.url.split('?')[0]
+      const isAuth = path.startsWith('/auth/')
+      const isApi = path.startsWith('/api/')
+      if (!isAuth && !isApi) return
+      const ip = req.ip || 'unknown'
+      const limit = isAuth ? Math.min(config.rateLimitPerMinute, 30) : config.rateLimitPerMinute
+      const res = await rateLimiter.check(`${isAuth ? 'auth' : 'api'}:${ip}`, limit, 60_000)
+      if (!res.allowed) {
+        reply
+          .code(429)
+          .header('Retry-After', String(res.retryAfterSeconds))
+          .send({ error: '请求过于频繁，请稍后再试。' })
+      }
+    })
+  }
 
   const taskStore = new PostgresTaskStore(pool)
   const reminderStore = new PostgresReminderStore(pool, config.defaultReminderIntervalMinutes)
@@ -95,8 +134,14 @@ export async function createChopChopApp(options: {
     reply.code(status >= 400 && status < 600 ? status : 400).send({ error: message })
   })
 
-  // ---- Health ----
+  // ---- Health & Legal ----
   app.get('/healthz', async () => ({ ok: true, service: 'chopchop-server' }))
+  app.get('/legal/privacy', async (_req, reply) => {
+    return reply.type('text/html; charset=utf-8').send(renderPrivacyPolicyHtml(config.supportEmail))
+  })
+  app.get('/legal/terms', async (_req, reply) => {
+    return reply.type('text/html; charset=utf-8').send(renderTermsOfServiceHtml(config.supportEmail))
+  })
 
   // ---- Auth (Authentik OIDC + Device Token Exchange) ----
   app.get('/auth/me', async req => {
@@ -174,6 +219,20 @@ export async function createChopChopApp(options: {
     return { ok: true }
   })
 
+  // ---- Account Deletion (Store Compliance) ----
+  app.delete('/api/account', { preHandler: requireAuth }, async (req, reply) => {
+    const body = (req.body as { confirm?: string } | undefined) ?? {}
+    if (body.confirm !== 'DELETE') {
+      reply.code(400).send({ error: '请确认永久删除账号操作。' })
+      return
+    }
+    const userId = req.authUser!.id
+    await taskStore.deleteAllUserData(userId)
+    hub.disconnectUser(userId, 4401, 'Account deleted')
+    reply.clearCookie(auth.cookieName, { path: '/' })
+    return { ok: true }
+  })
+
   // ---- WebSocket ----
   app.post('/api/ws-ticket', { preHandler: requireAuth }, async req => {
     return { ticket: auth.issueWsTicket(req.authUser!), expiresInMs: 60_000 }
@@ -198,21 +257,35 @@ export async function createChopChopApp(options: {
     return taskStore.list(req.authUser!.id, (req.body as TaskListOptions) ?? {})
   })
 
-  app.post('/api/tasks/parse', { preHandler: requireAuth }, async req => {
+  app.post('/api/tasks/parse', { preHandler: requireAuth }, async (req, reply) => {
     const body = (req.body as Partial<TaskParseRequest>) ?? {}
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     if (!text) return { title: '', source: 'local' as const }
-    const allProjects = await taskStore.projects(req.authUser!.id)
+    const userId = req.authUser!.id
+    const allProjects = await taskStore.projects(userId)
     const activeProjects = allProjects
       .filter(p => !p.archivedAt)
       .map(p => ({ id: p.id, name: p.name }))
-    return parseTaskWithAi(config, {
+    const parseInput = {
       text,
       now: body.now,
       timezoneOffsetMinutes: body.timezoneOffsetMinutes,
       defaultProjectId: body.defaultProjectId,
       projects: activeProjects
-    })
+    }
+    if (config.aiApiKey) {
+      const minuteQuota = config.aiParsePerMinute > 0
+        ? await rateLimiter.check(`ai:min:${userId}`, config.aiParsePerMinute, 60_000)
+        : { allowed: true, remaining: 0, retryAfterSeconds: 0 }
+      const dayQuota = config.aiParsePerDay > 0
+        ? await rateLimiter.check(`ai:day:${userId}`, config.aiParsePerDay, 24 * 60 * 60_000)
+        : { allowed: true, remaining: 0, retryAfterSeconds: 0 }
+      if (!minuteQuota.allowed || !dayQuota.allowed) {
+        reply.header('X-ChopChop-AI-Quota', 'exceeded')
+        return parseTaskLocally(parseInput)
+      }
+    }
+    return parseTaskWithAi(config, parseInput)
   })
 
   app.get('/api/tasks/today-count', { preHandler: requireAuth }, async req => {
@@ -507,7 +580,7 @@ export async function createChopChopApp(options: {
       prefix: '/'
     })
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.url.startsWith('/auth/') || req.url.startsWith('/ws') || req.url === '/healthz') {
+      if (req.url.startsWith('/api/') || req.url.startsWith('/auth/') || req.url.startsWith('/legal/') || req.url.startsWith('/ws') || req.url === '/healthz') {
         reply.code(404).send({ error: 'Not Found' })
         return
       }

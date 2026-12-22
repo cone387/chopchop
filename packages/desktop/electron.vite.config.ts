@@ -4,9 +4,13 @@ import react from '@vitejs/plugin-react'
 import { cspPlugin } from './csp'
 
 const proxyTarget = process.env.CHOPCHOP_PROXY_TARGET || 'https://chop.cone387.top'
+const storeBuildFlag = process.env.CHOPCHOP_DISTRIBUTION === 'store' ? '1' : '0'
 
 export default defineConfig({
   main: {
+    define: {
+      __CHOPCHOP_STORE_BUILD__: JSON.stringify(storeBuildFlag)
+    },
     plugins: [externalizeDepsPlugin({ exclude: ['@chopchop/shared'] })]
   },
   preload: {

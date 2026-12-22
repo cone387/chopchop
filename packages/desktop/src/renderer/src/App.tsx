@@ -7,12 +7,14 @@ import ReminderDrawer from './components/ReminderDrawer'
 import SearchModal, { type CommandPaletteAction } from './components/SearchModal'
 import LoginScreen from './components/LoginScreen'
 import ChopChopLogo, { ChopChopIconSvg } from './components/ChopChopLogo'
-import SettingsPage from './components/SettingsPage'
+import SettingsPage, { type SettingsTab } from './components/SettingsPage'
 import SyncIssuesDialog from './components/SyncIssuesDialog'
 import WelcomeGuide, { hasSeenWelcome } from './components/WelcomeGuide'
+import { TASK_UI_STORAGE_KEYS } from './components/Tasks/taskUiStorage'
 import { chopchopClient, installElectronTasksShim, isOfflineError, type NetworkState } from './api/client'
 import { isCompletionSoundEnabled, playGentleReminderChime, playTaskCompleteSound, setCompletionSoundEnabled } from './utils/sound'
 import { runThemeViewTransition, type TransitionOrigin } from './utils/themeTransition'
+import { IS_MAC, MOD_KEY_LABEL } from './utils/platform'
 import './App.css'
 
 installElectronTasksShim()
@@ -57,6 +59,7 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null)
   const userRef = useRef<AuthUser | null>(null)
   userRef.current = user
+  const [isGuestMode, setIsGuestMode] = useState(false)
   const [authError, setAuthError] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
   const [appNotice, setAppNotice] = useState<{ text: string; action?: 'sync-issues' } | null>(null)
@@ -70,6 +73,7 @@ export default function App() {
   const [reminderDrawerOpen, setReminderDrawerOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [activePage, setActivePage] = useState<'tasks' | 'settings'>('tasks')
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance')
   const [searchOpen, setSearchOpen] = useState(false)
   const [taskOpenRequest, setTaskOpenRequest] = useState<{ id: number; taskId: string } | undefined>()
   const [projectSelectRequest, setProjectSelectRequest] = useState<{ id: number; projectId: string } | undefined>()
@@ -91,38 +95,70 @@ export default function App() {
     try {
       const s = await chopchopClient.getCloudSettings()
       setCloudSettings(s)
-      if (s.uiPreferences && !localStorage.getItem('chopchop:task-view-preferences:v1')) {
-        localStorage.setItem('chopchop:task-view-preferences:v1', s.uiPreferences)
+      if (s.uiPreferences && !localStorage.getItem(TASK_UI_STORAGE_KEYS.preferences)) {
+        localStorage.setItem(TASK_UI_STORAGE_KEYS.preferences, s.uiPreferences)
       }
-      if (s.uiLayoutOrder && !localStorage.getItem('chopchop:task-layout-order:v1')) {
-        localStorage.setItem('chopchop:task-layout-order:v1', s.uiLayoutOrder)
+      if (s.uiLayoutOrder && !localStorage.getItem(TASK_UI_STORAGE_KEYS.layoutOrder)) {
+        localStorage.setItem(TASK_UI_STORAGE_KEYS.layoutOrder, s.uiLayoutOrder)
       }
-      if (s.uiViewConfig && !localStorage.getItem('chopchop:task-view-config:v1')) {
-        localStorage.setItem('chopchop:task-view-config:v1', s.uiViewConfig)
+      if (s.uiViewConfig && !localStorage.getItem(TASK_UI_STORAGE_KEYS.viewConfig)) {
+        localStorage.setItem(TASK_UI_STORAGE_KEYS.viewConfig, s.uiViewConfig)
       }
     } catch {
       // ignore transient errors
     }
   }, [])
 
+  const offerGuestMigration = useCallback(async () => {
+    if (!chopchopClient.hasGuestDataToMigrate()) return
+    const ok = await confirm({
+      title: '导入本地试用数据？',
+      message: '检测到你在本地试用期间创建了任务或清单，是否将它们合并导入到当前云端账号？（不会覆盖你云端已有的数据）',
+      confirmLabel: '导入到云端',
+      tone: 'primary'
+    })
+    if (!ok) return
+    try {
+      const { importedTasks, importedProjects } = await chopchopClient.migrateGuestDataToCloud()
+      setAppNotice({ text: `已将本地试用的 ${importedTasks} 条任务、${importedProjects} 个清单导入云端。` })
+    } catch (err) {
+      setAppNotice({ text: `导入本地数据失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+  }, [confirm])
+
   const bootstrapSession = useCallback(async (url: string, token: string | null) => {
     chopchopClient.configure({ serverUrl: url, token })
     setBootError(null)
+    if (!token && chopchopClient.hasPersistedGuestMode()) {
+      const guestUser = chopchopClient.enterGuestMode()
+      setIsGuestMode(true)
+      setUser(guestUser)
+      setAuthError('')
+      if (!hasSeenWelcome()) setWelcomeOpen(true)
+      await loadReminders()
+      setBooting(false)
+      return
+    }
     try {
       const me = await chopchopClient.getMe()
       if (me.authenticated && me.user) {
+        chopchopClient.exitGuestMode(false)
+        setIsGuestMode(false)
         setUser(me.user)
         setAuthError('')
         chopchopClient.connectWs()
         if (!hasSeenWelcome()) setWelcomeOpen(true)
         await Promise.all([loadReminders(), loadCloudSettings()])
+        void offerGuestMigration()
       } else {
         setUser(null)
+        setIsGuestMode(false)
         chopchopClient.disconnectWs()
         if (token) setAuthError('登录已过期，请重新登录。')
       }
     } catch (err) {
       setUser(null)
+      setIsGuestMode(false)
       const message = err instanceof Error ? err.message : '无法连接 ChopChop 服务端。'
       if (token && (isOfflineError(err) || (err instanceof Error && /\(5\d\d\)/.test(err.message)))) {
         // Signed in, but the server is unreachable and nothing is cached yet: don't pretend the user is logged out.
@@ -133,7 +169,7 @@ export default function App() {
     } finally {
       setBooting(false)
     }
-  }, [loadReminders, loadCloudSettings])
+  }, [loadReminders, loadCloudSettings, offerGuestMigration])
 
   const retryBoot = useCallback(() => {
     setBooting(true)
@@ -280,19 +316,56 @@ export default function App() {
     setAuthError('')
     try {
       // exchangeCode stores the token on the client for the server it's currently configured for.
+      chopchopClient.exitGuestMode(false)
       const res = await chopchopClient.exchangeCode(code, 'ChopChop Desktop')
       await handleUpdateConfig({ deviceToken: res.token })
       setBootError(null)
+      setIsGuestMode(false)
       setUser(res.user)
       chopchopClient.connectWs()
       if (!hasSeenWelcome()) setWelcomeOpen(true)
       await Promise.all([loadReminders(), loadCloudSettings()])
+      void offerGuestMigration()
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : '登录交换失败，请重试。')
     } finally {
       setAuthLoading(false)
     }
-  }, [handleUpdateConfig, loadReminders, loadCloudSettings])
+  }, [handleUpdateConfig, loadReminders, loadCloudSettings, offerGuestMigration])
+
+  const handleStartGuestMode = useCallback(() => {
+    setAuthError('')
+    setBootError(null)
+    const guestUser = chopchopClient.enterGuestMode()
+    setIsGuestMode(true)
+    setUser(guestUser)
+    setActivePage('tasks')
+    if (!hasSeenWelcome()) setWelcomeOpen(true)
+    void loadReminders()
+  }, [loadReminders])
+
+  const handleSwitchToCloudLogin = useCallback(() => {
+    chopchopClient.exitGuestMode(false)
+    setIsGuestMode(false)
+    setActivePage('tasks')
+    setSearchOpen(false)
+    setReminderDrawerOpen(false)
+    setReminders([])
+    setUser(null)
+  }, [])
+
+  const handleDeleteAccount = useCallback(async () => {
+    await chopchopClient.deleteAccount()
+    await handleUpdateConfig({ deviceToken: null })
+    window.chopchopDesktop?.setActiveReminderCount(0)
+    setActivePage('tasks')
+    setSearchOpen(false)
+    setReminderDrawerOpen(false)
+    setReminders([])
+    setIsGuestMode(false)
+    setUser(null)
+    setAppNotice({ text: '账号及云端全部数据已永久删除。' })
+  }, [handleUpdateConfig])
 
   useEffect(() => {
     const unsubCode = window.chopchopDesktop?.onAuthCode(code => {
@@ -371,9 +444,9 @@ export default function App() {
 
   const handleSyncUiPrefsToCloud = useCallback(async () => {
     await handleUpdateCloudSettings({
-      uiPreferences: localStorage.getItem('chopchop:task-view-preferences:v1') || '{}',
-      uiLayoutOrder: localStorage.getItem('chopchop:task-layout-order:v1') || '{}',
-      uiViewConfig: localStorage.getItem('chopchop:task-view-config:v1') || '{}'
+      uiPreferences: localStorage.getItem(TASK_UI_STORAGE_KEYS.preferences) || '{}',
+      uiLayoutOrder: localStorage.getItem(TASK_UI_STORAGE_KEYS.layoutOrder) || '{}',
+      uiViewConfig: localStorage.getItem(TASK_UI_STORAGE_KEYS.viewConfig) || '{}'
     })
   }, [handleUpdateCloudSettings])
 
@@ -531,11 +604,45 @@ export default function App() {
     ]
   }, [config.theme, completionSoundOn, sidebarCollapsed, pendingReminderCount, activePage, handleUpdateConfig])
 
+  const openSettings = useCallback((tab: SettingsTab = 'appearance') => {
+    setSettingsTab(tab)
+    setActivePage('settings')
+  }, [])
+
+  const showCustomWinControls = Boolean(window.chopchopDesktop) && !IS_MAC
+
   const titlebar = (
-    <header className="cc-titlebar" onDoubleClick={() => void window.chopchopDesktop?.toggleMaximizeWindow()}>
+    <header
+      className={`cc-titlebar${Boolean(window.chopchopDesktop) && IS_MAC ? ' is-mac' : ''}`}
+      onDoubleClick={() => void window.chopchopDesktop?.toggleMaximizeWindow()}
+    >
       <div className="cc-titlebar-left">
-        <ChopChopLogo size={20} />
+        <ChopChopLogo
+          size={20}
+          onClick={user ? () => {
+            setActivePage('tasks')
+            setViewCommand({ id: Date.now(), type: 'select-view', view: 'today' })
+          } : undefined}
+        />
         <span className="cc-titlebar-name">ChopChop</span>
+        {user && activePage === 'tasks' && (
+          <button
+            type="button"
+            className="cc-bell-btn cc-titlebar-sidebar-btn"
+            aria-label={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
+            title={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
+            aria-expanded={!sidebarCollapsed}
+            onClick={e => {
+              e.currentTarget.blur()
+              setSidebarCollapsed(v => !v)
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
+        )}
       </div>
 
       {user ? (
@@ -543,18 +650,18 @@ export default function App() {
           <button
             type="button"
             className="cc-titlebar-search-trigger"
-            aria-label="搜索任务或清单 (Ctrl+K)"
+            aria-label={`搜索任务或清单 (${IS_MAC ? '⌘K' : 'Ctrl+K'})`}
             onClick={e => {
               e.currentTarget.blur()
               setSearchOpen(true)
             }}
           >
-            <svg className="cc-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg className="cc-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8" />
               <path d="m21 21-4.3-4.3" />
             </svg>
             <span className="cc-search-trigger-placeholder">搜索任务、清单或 &gt; 指令…</span>
-            <kbd className="cc-search-trigger-kbd">Ctrl K</kbd>
+            <kbd className="cc-search-trigger-kbd">{IS_MAC ? '⌘K' : `${MOD_KEY_LABEL} K`}</kbd>
           </button>
         </div>
       ) : (
@@ -562,7 +669,7 @@ export default function App() {
       )}
 
       <div className="cc-titlebar-right">
-        {user && (updaterState?.status === 'available' || updaterState?.status === 'downloaded') && (
+        {user && !updaterState?.storeManaged && (updaterState?.status === 'available' || updaterState?.status === 'downloaded') && (
           <button
             type="button"
             className="cc-update-pill"
@@ -571,7 +678,7 @@ export default function App() {
               if (updaterState.status === 'downloaded') {
                 void window.chopchopDesktop?.updater?.install()
               } else {
-                setActivePage('settings')
+                openSettings('about')
               }
             }}
           >
@@ -579,47 +686,27 @@ export default function App() {
           </button>
         )}
         {user && (
-          <>
-            <button
-              type="button"
-              className={`cc-bell-btn ${pendingReminderCount > 0 ? 'has-pending' : ''}`}
-              aria-label={pendingReminderCount > 0 ? `提醒中心（${pendingReminderCount} 条待处理）` : '提醒中心'}
-              title={pendingReminderCount > 0 ? `${pendingReminderCount} 条持续提醒待处理` : '提醒中心'}
-              onClick={e => {
-                e.currentTarget.blur()
-                setReminderDrawerOpen(v => !v)
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-                <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-              </svg>
-              {pendingReminderCount > 0 && (
-                <span className="cc-bell-badge">{pendingReminderCount > 99 ? '99+' : pendingReminderCount}</span>
-              )}
-            </button>
-            {activePage === 'tasks' && (
-              <button
-                type="button"
-                className="cc-bell-btn"
-                aria-label={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
-                title={sidebarCollapsed ? '展开左侧栏' : '收起左侧栏'}
-                aria-expanded={!sidebarCollapsed}
-                onClick={e => {
-                  e.currentTarget.blur()
-                  setSidebarCollapsed(v => !v)
-                }}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="3" y="4" width="18" height="16" rx="2" />
-                  <path d="M9 4v16" />
-                </svg>
-              </button>
+          <button
+            type="button"
+            className={`cc-bell-btn ${pendingReminderCount > 0 ? 'has-pending' : ''}`}
+            aria-label={pendingReminderCount > 0 ? `提醒中心（${pendingReminderCount} 条待处理）` : '提醒中心'}
+            title={pendingReminderCount > 0 ? `${pendingReminderCount} 条持续提醒待处理` : '提醒中心'}
+            onClick={e => {
+              e.currentTarget.blur()
+              setReminderDrawerOpen(v => !v)
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+              <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+            </svg>
+            {pendingReminderCount > 0 && (
+              <span className="cc-bell-badge">{pendingReminderCount > 99 ? '99+' : pendingReminderCount}</span>
             )}
-          </>
+          </button>
         )}
 
-        {window.chopchopDesktop && (
+        {showCustomWinControls && (
           <div className="cc-win-controls">
           <button
             type="button"
@@ -733,6 +820,7 @@ export default function App() {
           onSaveServerUrl={handleSaveServerUrl}
           onOpenOidcLogin={handleOpenOidcLogin}
           onExchangeCode={handleExchangeCode}
+          onStartGuestMode={handleStartGuestMode}
         />
       </div>
     )
@@ -743,12 +831,20 @@ export default function App() {
 
   const sidebarFooter = (
     <div className="cc-sidebar-footer">
-      <div className="cc-sidebar-user" title={`${displayName} · ${networkState.offline ? '当前离线，浏览本地缓存' : wsConnected ? '云端实时同步已连接' : '正在重连云端同步…'}`}>
+      <button
+        type="button"
+        className="cc-sidebar-user"
+        title={`${displayName} · ${networkState.offline ? '当前离线，浏览本地缓存' : wsConnected ? '云端实时同步已连接' : '正在重连云端同步…'}（点击查看账号与同步）`}
+        aria-label={`账号 ${displayName}，打开账号与同步设置`}
+        onClick={() => openSettings('account')}
+      >
         <span className="cc-user-avatar">{avatarLetter}</span>
         <div className="cc-sidebar-user-meta">
           <span className="cc-sidebar-username">{displayName}</span>
-          <span className={`cc-sidebar-sync-text ${networkState.offline ? 'offline' : wsConnected ? 'online' : 'offline'}`}>
-            {networkState.offline
+          <span className={`cc-sidebar-sync-text ${isGuestMode ? 'offline' : networkState.offline ? 'offline' : wsConnected ? 'online' : 'offline'}`}>
+            {isGuestMode
+              ? '本地试用 · 登录同步'
+              : networkState.offline
               ? networkState.pendingCount > 0 ? `离线 · ${networkState.pendingCount} 项待同步` : '离线模式'
               : networkState.syncing
               ? '同步中…'
@@ -757,15 +853,15 @@ export default function App() {
               : '重连中…'}
           </span>
         </div>
-      </div>
+      </button>
       <button
         type="button"
         className="cc-sidebar-settings-btn"
         aria-label="设置"
         title="设置"
-        onClick={() => setActivePage('settings')}
+        onClick={() => openSettings('appearance')}
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3" />
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
@@ -790,7 +886,15 @@ export default function App() {
         {titlebar}
 
         <main className="cc-main">
-          {showBanner && (
+          {isGuestMode && activePage === 'tasks' && (
+            <div className="cc-offline-banner cc-guest-banner" role="status">
+              <span className="cc-offline-text">当前处于本地试用模式，任务与提醒仅保存在本机。</span>
+              <button type="button" className="cc-offline-retry" onClick={handleSwitchToCloudLogin}>
+                登录开启多端云同步
+              </button>
+            </div>
+          )}
+          {!isGuestMode && showBanner && (
             <div className={`cc-offline-banner${networkState.offline ? ' is-offline' : ''}`} role="status">
               <span className="cc-offline-dot" aria-hidden="true" />
               <span className="cc-offline-text">{bannerText}</span>
@@ -833,9 +937,11 @@ export default function App() {
 
           {activePage === 'settings' && (
             <SettingsPage
+              initialTab={settingsTab}
               config={config}
               cloudSettings={cloudSettings}
               user={user}
+              isGuestMode={isGuestMode}
               wsConnected={wsConnected}
               networkState={networkState}
               updaterState={updaterState}
@@ -847,6 +953,8 @@ export default function App() {
                 void chopchopClient.flushOfflineQueue()
               }}
               onLogout={handleLogout}
+              onDeleteAccount={isGuestMode ? undefined : handleDeleteAccount}
+              onSwitchToCloudLogin={handleSwitchToCloudLogin}
               onBack={() => setActivePage('tasks')}
             />
           )}

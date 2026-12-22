@@ -57,7 +57,7 @@ export interface ClaimedReminder {
 }
 
 export interface TaskBackup {
-  format: 'chouyu-tasks'
+  format: 'chouyu-tasks' | 'chopchop-tasks'
   version: 1
   schemaVersion: number
   createdAt: number
@@ -366,8 +366,8 @@ export class PostgresTaskStore {
           createdAt: now + 2
         },
         {
-          title: '按 Ctrl+K 全局秒搜，勾选完成体验今日清零',
-          note: '按 Ctrl+K 可随时搜索任意待办、清单或已完成记录；按 Alt+N 全局随时新建任务。把这 3 条引导任务都勾选完成，看看今日清零效果吧！',
+          title: '按 Ctrl/⌘+K 全局秒搜，勾选完成体验今日清零',
+          note: '按 Ctrl+K（macOS 为 ⌘K）可随时搜索任意待办、清单或已完成记录；支持在设置中自定义全局快速新建任务快捷键。把这 3 条引导任务都勾选完成，看看今日清零效果吧！',
           priority: 'low',
           dueAt: todayAt(21),
           checklist: [],
@@ -420,6 +420,39 @@ export class PostgresTaskStore {
           OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)`
     )
     return res.rows.map(r => r.user_id)
+  }
+
+  /**
+   * Targeted scheduler query: only returns users with due unfired reminders OR an active recurring head,
+   * avoiding full-table scans over idle users who have open tasks without reminders or recurrence.
+   */
+  async listUsersWithDueWork(now = Date.now()): Promise<string[]> {
+    const res = await this.pool.query<{ user_id: string }>(
+      `SELECT DISTINCT user_id FROM tasks
+       WHERE (status = 'open' AND next_remind_at IS NOT NULL AND next_remind_at <= $1)
+          OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)`,
+      [now]
+    )
+    return res.rows.map(r => r.user_id)
+  }
+
+  /** Permanently deletes every piece of data belonging to a user across all tables in a single transaction. */
+  async deleteAllUserData(userId: string): Promise<void> {
+    await this.withTx(async client => {
+      await client.query(`DELETE FROM persistent_reminders WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM push_devices WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM device_tokens WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM auth_exchange_codes WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM user_ui_settings WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM user_onboarding WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_trash WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM tasks WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_views WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_fields WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_projects WHERE user_id = $1`, [userId])
+      await client.query(`DELETE FROM task_groups WHERE user_id = $1`, [userId])
+    })
+    this.onboardedUsers.delete(userId)
   }
 
   async list(userId: string, options: TaskListOptions = {}, now = Date.now()): Promise<TaskListResult> {
@@ -1521,8 +1554,9 @@ export class PostgresTaskStore {
 
   async restoreBackup(userId: string, input: unknown): Promise<TaskUISettings> {
     const backup = input as TaskBackup
-    if (!backup || backup.format !== 'chouyu-tasks' || backup.version !== 1 || !backup.tables) {
-      throw new Error('备份格式无效，仅支持 ChouYu / ChopChop 任务备份 JSON。')
+    const validFormat = backup?.format === 'chouyu-tasks' || backup?.format === 'chopchop-tasks'
+    if (!backup || !validFormat || backup.version !== 1 || !backup.tables) {
+      throw new Error('备份格式无效，仅支持 ChopChop 任务备份 JSON。')
     }
     if (backup.schemaVersion < 9 || backup.schemaVersion > SCHEMA_VERSION) {
       throw new Error(`备份版本 (${backup.schemaVersion}) 不受支持。`)

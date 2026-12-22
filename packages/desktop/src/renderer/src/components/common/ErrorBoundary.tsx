@@ -37,6 +37,13 @@ export default class ErrorBoundary extends Component<Props, State> {
     window.location.reload()
   }
 
+  private handleExportDiagnostics = () => {
+    void window.chopchopDesktop?.exportDiagnostics?.({
+      renderError: this.state.error?.message || 'Unknown error',
+      stack: this.state.error?.stack?.slice(0, 800)
+    })
+  }
+
   render() {
     if (!this.state.error) return this.props.children
 
@@ -47,7 +54,7 @@ export default class ErrorBoundary extends Component<Props, State> {
             <ChopChopLogo size={48} />
           </div>
           <h2>页面遇到了一点意外</h2>
-          <p>别担心，你的云端任务数据是安全的。请尝试重新加载页面。</p>
+          <p>别担心，你的任务数据是安全的。请尝试重新加载页面。</p>
           <div className="cc-error-boundary-actions">
             <button type="button" className="cc-login-btn primary" onClick={this.handleReload}>
               重新加载
@@ -55,6 +62,11 @@ export default class ErrorBoundary extends Component<Props, State> {
             <button type="button" className="cc-login-btn" onClick={this.handleResetCache}>
               清理本地缓存并重试
             </button>
+            {window.chopchopDesktop?.exportDiagnostics && (
+              <button type="button" className="cc-login-btn" onClick={this.handleExportDiagnostics}>
+                导出诊断日志
+              </button>
+            )}
           </div>
           {this.state.error.message && (
             <details className="cc-error-boundary-details">

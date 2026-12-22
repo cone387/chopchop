@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 
 import { applyTaskOrder, moveTaskInOrder } from './taskViewPreferences'
 
 const MIME = 'application/x-chopchop-layout-order'
-const STORAGE_KEY = 'chopchop:task-board-columns'
+export const TASK_LAYOUT_ORDER_KEY = 'chopchop:task-board-columns'
 
 export default function useTaskLayoutOrder() {
   const [orders, setOrders] = useState<Record<string, string[]>>(() => {
     try {
-      const data = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+      const data = JSON.parse(localStorage.getItem(TASK_LAYOUT_ORDER_KEY) ?? '{}')
       if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
       return Object.fromEntries(Object.entries(data).flatMap(([key, value]) => Array.isArray(value) && value.every(id => typeof id === 'string') ? [[key, value as string[]]] : []))
     } catch { return {} }
@@ -16,7 +16,7 @@ export default function useTaskLayoutOrder() {
   const source = useRef<{ scope: string; id: string } | null>(null)
   const [target, setTarget] = useState<{ scope: string; id: string; after: boolean } | null>(null)
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(orders)); setStorageError('') }
+    try { localStorage.setItem(TASK_LAYOUT_ORDER_KEY, JSON.stringify(orders)); setStorageError('') }
     catch { setStorageError('排序暂时无法保存，重启后可能恢复默认。') }
   }, [orders])
   const save = (scope: string, ids: string[]) => setOrders(current => ({ ...current, [scope]: ids }))

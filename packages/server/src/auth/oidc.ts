@@ -122,7 +122,7 @@ export class AuthService {
       expectedState: state
     })
     const claims = tokens.claims()
-    if (!claims?.sub) throw new Error('未能从 Authentik 获取用户标识。')
+    if (!claims?.sub) throw new Error('未能从登录服务获取用户标识。')
 
     const user: AuthUser = {
       id: String(claims.sub),

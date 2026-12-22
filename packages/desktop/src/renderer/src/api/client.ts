@@ -54,8 +54,24 @@ import {
   type OfflineSnapshot
 } from './offlineCache'
 
+import {
+  ackAllLocalReminders,
+  actOnLocalReminder,
+  clearLocalReminders,
+  isLocalReminderId,
+  listLocalActiveReminders,
+  listLocalReminderHistory,
+  tickLocalReminders
+} from './localReminders'
+import {
+  GUEST_USER_ID,
+  LocalGuestTaskStore,
+  isGuestModePersisted,
+  setGuestModePersisted
+} from './localGuestStore'
+
 export type { FailedMutation, NetworkState }
-export { ApiError, OfflineError, isOfflineError }
+export { ApiError, OfflineError, isOfflineError, GUEST_USER_ID }
 
 export interface ChopChopClientState {
   serverUrl: string
@@ -74,6 +90,9 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const WS_RECONNECT_BASE_MS = 2_000
 const WS_RECONNECT_MAX_MS = 30_000
 const SYNC_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 180_000, 300_000]
+const LOCAL_REMINDER_TICK_MS = 20_000
+const OFFLINE_REMINDER_GRACE_MS = 45_000
+const GUEST_REMINDER_SCOPE = 'local:guest'
 
 interface RequestOptions extends RequestInit {
   /** Abort and treat as offline after this many ms. */
@@ -90,13 +109,20 @@ export class ChopChopClient {
   private serverUrl = 'https://chop.cone387.top'
   /** Storage scope for offline data: `${serverUrl}#${userId}` once the user is known, so accounts never mix. */
   private scope = this.serverUrl
+  private currentUserId: string | null = null
   private token: string | null = null
+  private guestMode = false
+  private readonly guestStore = new LocalGuestTaskStore()
   private ws: WebSocket | null = null
+  private wsOpen = false
+  private wsDisconnectedAt = 0
   private wsGeneration = 0
   private wsAttempts = 0
   private hasConnectedOnce = false
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private syncRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private localReminderTimer: ReturnType<typeof setInterval> | null = null
+  private defaultReminderIntervalMinutes = 5
   private syncRetryAttempt = 0
   private disposed = true
   private flushing = false
@@ -199,6 +225,7 @@ export class ChopChopClient {
 
   /** Bind offline storage to the signed-in user so another account on the same machine never sees / syncs it. */
   private setUserScope(userId: string) {
+    this.currentUserId = userId
     const scope = `${this.serverUrl}#${userId}`
     if (scope === this.scope) return
     // One-time migration of data cached before offline storage was per-user.
@@ -231,6 +258,205 @@ export class ChopChopClient {
     return this.aiConfigured
   }
 
+  isGuestMode(): boolean {
+    return this.guestMode
+  }
+
+  hasPersistedGuestMode(): boolean {
+    return isGuestModePersisted()
+  }
+
+  hasGuestDataToMigrate(): boolean {
+    return this.guestStore.hasUserCreatedData()
+  }
+
+  setDefaultReminderIntervalMinutes(minutes: number): void {
+    if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 1440) {
+      this.defaultReminderIntervalMinutes = Math.round(minutes)
+    }
+  }
+
+  enterGuestMode(): AuthUser {
+    this.guestMode = true
+    setGuestModePersisted(true)
+    this.disconnectWs()
+    this.setNetworkState({ offline: false, pendingCount: 0, failedCount: 0, syncing: false, lastSyncedAt: null })
+    this.startLocalReminderMonitor()
+    this.tickLocalReminderFallback()
+    this.emitChanged()
+    return { id: GUEST_USER_ID, name: '本地试用', preferredUsername: 'local' }
+  }
+
+  exitGuestMode(clearData = false): void {
+    this.guestMode = false
+    setGuestModePersisted(false)
+    this.stopLocalReminderMonitor()
+    if (clearData) {
+      this.guestStore.clear()
+      clearLocalReminders(GUEST_REMINDER_SCOPE)
+    }
+    window.chopchopDesktop?.setActiveReminderCount(0)
+  }
+
+  /** Non-destructively imports tasks/projects/groups created during local trial into the active cloud account. */
+  async migrateGuestDataToCloud(): Promise<{ importedTasks: number; importedProjects: number }> {
+    const snap = this.guestStore.getMigrationSnapshot()
+    const groupIdMap = new Map<string, string>()
+    const projectIdMap = new Map<string, string>()
+    let importedProjects = 0
+    let importedTasks = 0
+
+    for (const g of snap.groups) {
+      const created = await this.request<TaskGroup>('/api/groups', {
+        method: 'POST',
+        body: JSON.stringify({ name: g.name })
+      })
+      groupIdMap.set(g.id, created.id)
+      if (g.icon || g.color) {
+        await this.request(`/api/groups/${encodeURIComponent(created.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ icon: g.icon ?? null, color: g.color ?? null })
+        }).catch(() => {})
+      }
+    }
+
+    for (const p of snap.projects) {
+      const mappedGroupId = p.groupId ? (groupIdMap.get(p.groupId) ?? null) : null
+      const created = await this.request<TaskProject>('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({ name: p.name, groupId: mappedGroupId })
+      })
+      projectIdMap.set(p.id, created.id)
+      importedProjects++
+      if (p.icon || p.color || p.isFavorite || p.excludeFromUnplanned || p.archivedAt) {
+        await this.request(`/api/projects/${encodeURIComponent(created.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(p.icon || p.color ? { icon: p.icon ?? null, color: p.color ?? null } : {}),
+            ...(p.isFavorite ? { isFavorite: true } : {}),
+            ...(p.excludeFromUnplanned ? { excludeFromUnplanned: true } : {}),
+            ...(p.archivedAt ? { archived: true } : {})
+          })
+        }).catch(() => {})
+      }
+    }
+
+    const cloudProjects = await this.request<TaskProject[]>('/api/projects')
+    const defaultCloudProjectId = cloudProjects.find(p => p.isDefault && !p.archivedAt)?.id ?? cloudProjects[0]?.id ?? null
+
+    for (const t of snap.tasks) {
+      const targetProjectId = t.projectId ? (projectIdMap.get(t.projectId) ?? defaultCloudProjectId) : defaultCloudProjectId
+      const created = await this.request<TaskRecord>('/api/tasks', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: t.title,
+          note: t.note,
+          projectId: targetProjectId,
+          priority: t.priority,
+          startAt: t.startAt ?? null,
+          dueAt: t.dueAt,
+          reminderTimes: (t.reminders ?? []).filter(r => r.firedAt == null && r.at > Date.now()).map(r => r.at),
+          recurrence: t.recurrence,
+          repeatRule: t.repeatRule ?? null,
+          checklist: (t.checklist ?? []).map(c => ({ ...c, id: crypto.randomUUID() }))
+        })
+      })
+      if (t.status === 'done') {
+        await this.request(`/api/tasks/${encodeURIComponent(created.id)}/complete`, { method: 'POST' }).catch(() => {})
+      }
+      importedTasks++
+    }
+
+    this.guestStore.clear()
+    clearLocalReminders(GUEST_REMINDER_SCOPE)
+    this.emitChanged()
+    return { importedTasks, importedProjects }
+  }
+
+  private startLocalReminderMonitor(): void {
+    if (this.localReminderTimer) return
+    this.localReminderTimer = setInterval(() => {
+      this.tickLocalReminderFallback()
+    }, LOCAL_REMINDER_TICK_MS)
+  }
+
+  private stopLocalReminderMonitor(): void {
+    if (this.localReminderTimer) {
+      clearInterval(this.localReminderTimer)
+      this.localReminderTimer = null
+    }
+  }
+
+  private dispatchLocalAlerts(alerts: PersistentReminder[], activeCount: number): void {
+    if (!alerts.length) return
+    if (alerts.length > 3) {
+      const latest = alerts[alerts.length - 1]
+      const summaryReminder: PersistentReminder = {
+        ...latest,
+        title: `你有 ${activeCount} 条待处理持续提醒`,
+        subtitle: `包含「${latest.title}」等`
+      }
+      window.chopchopDesktop?.notifyReminder({
+        title: 'ChopChop 持续提醒',
+        body: `${summaryReminder.title} · ${summaryReminder.subtitle}`,
+        taskId: summaryReminder.taskId
+      })
+      for (const fn of this.alertListeners) fn(summaryReminder)
+      return
+    }
+    for (const r of alerts) {
+      const body = r.subtitle ? `${r.title} · ${r.subtitle}` : r.title
+      window.chopchopDesktop?.notifyReminder({
+        title: r.notifyCount > 1 ? `ChopChop 持续提醒（第 ${r.notifyCount} 次）` : 'ChopChop 任务提醒',
+        body,
+        taskId: r.taskId
+      })
+      for (const fn of this.alertListeners) fn(r)
+      for (const fn of this.reminderListeners) {
+        fn({ task: { id: r.taskId, title: r.title, dueAt: r.dueAt, priority: r.priority } })
+      }
+    }
+  }
+
+  /** Evaluates due reminders locally when in guest mode or when offline / disconnected from cloud WS. */
+  tickLocalReminderFallback(now = Date.now()): void {
+    if (this.guestMode) {
+      const res = tickLocalReminders(
+        GUEST_REMINDER_SCOPE,
+        GUEST_USER_ID,
+        this.guestStore.getOpenTasks(),
+        now,
+        this.defaultReminderIntervalMinutes
+      )
+      if (res.changed || res.alerts.length > 0) {
+        window.chopchopDesktop?.setActiveReminderCount(res.activeCount)
+        for (const fn of this.persistentReminderListeners) fn(res.reminders, res.activeCount)
+        this.dispatchLocalAlerts(res.alerts, res.activeCount)
+      }
+      return
+    }
+
+    if (this.disposed || this.wsOpen) return
+    const disconnectedLongEnough = this.wsDisconnectedAt > 0 && now - this.wsDisconnectedAt >= OFFLINE_REMINDER_GRACE_MS
+    if (!this.networkState.offline && !disconnectedLongEnough) return
+
+    const snap = readSnapshot(this.scope)
+    if (!snap?.list) return
+    const merged = applyQueueToListResult(snap.list, readOfflineQueue(this.scope))
+    const res = tickLocalReminders(
+      this.scope,
+      this.currentUserId ?? snap.user?.id ?? 'offline',
+      merged.open,
+      now,
+      this.defaultReminderIntervalMinutes
+    )
+    if (res.changed || res.alerts.length > 0) {
+      window.chopchopDesktop?.setActiveReminderCount(res.activeCount)
+      for (const fn of this.persistentReminderListeners) fn(res.reminders, res.activeCount)
+      this.dispatchLocalAlerts(res.alerts, res.activeCount)
+    }
+  }
+
   async parseTaskNaturalLanguage(input: {
     text: string
     defaultProjectId?: string | null
@@ -238,7 +464,7 @@ export class ChopChopClient {
   }): Promise<TaskParseResult> {
     const now = Date.now()
     const timezoneOffsetMinutes = -new Date(now).getTimezoneOffset()
-    if (this.networkState.offline) {
+    if (this.guestMode || this.networkState.offline) {
       return parseTaskLocally({ ...input, now, timezoneOffsetMinutes })
     }
     try {
@@ -527,18 +753,41 @@ export class ChopChopClient {
 
   /** Signs out and wipes this account's local cache (callers should warn first if there are unsynced edits). */
   async logout(): Promise<void> {
+    if (this.guestMode) {
+      this.exitGuestMode(false)
+      return
+    }
     try {
       await this.request('/auth/logout', { method: 'POST', skipAuthHandling: true, timeoutMs: 5_000 })
     } catch {
       // Server unreachable: the token is still forgotten locally below.
     } finally {
       clearSnapshot(this.scope)
+      clearLocalReminders(this.scope)
       try { localStorage.removeItem(lastUserKey(this.serverUrl)) } catch { /* ignore */ }
       this.scope = this.serverUrl
+      this.currentUserId = null
       this.disconnectWs()
       this.token = null
       this.setNetworkState({ pendingCount: 0, failedCount: 0, syncing: false, lastSyncedAt: null })
     }
+  }
+
+  /** Permanently deletes the signed-in user's cloud account data and clears all local state. */
+  async deleteAccount(): Promise<void> {
+    await this.request<{ ok: boolean }>('/api/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm: 'DELETE' }),
+      timeoutMs: 30_000
+    })
+    clearSnapshot(this.scope)
+    clearLocalReminders(this.scope)
+    try { localStorage.removeItem(lastUserKey(this.serverUrl)) } catch { /* ignore */ }
+    this.scope = this.serverUrl
+    this.currentUserId = null
+    this.disconnectWs()
+    this.token = null
+    this.setNetworkState({ pendingCount: 0, failedCount: 0, syncing: false, lastSyncedAt: null })
   }
 
   /** Session expired: forget the token but KEEP the offline queue so edits sync after signing in again. */
@@ -550,14 +799,58 @@ export class ChopChopClient {
   // ---- Persistent Reminders ----
 
   async listPersistentReminders(): Promise<{ reminders: PersistentReminder[]; activeCount: number }> {
-    return this.request('/api/reminders')
+    if (this.guestMode) {
+      return listLocalActiveReminders(GUEST_REMINDER_SCOPE)
+    }
+    try {
+      return await this.request('/api/reminders')
+    } catch (err) {
+      if (isOfflineError(err)) {
+        const local = listLocalActiveReminders(this.scope)
+        if (local.reminders.length > 0) return local
+      }
+      throw err
+    }
   }
 
   async listReminderHistory(limit = 60): Promise<{ reminders: PersistentReminder[] }> {
-    return this.request(`/api/reminders/history?limit=${encodeURIComponent(String(limit))}`)
+    if (this.guestMode) {
+      return { reminders: listLocalReminderHistory(GUEST_REMINDER_SCOPE, limit) }
+    }
+    try {
+      return await this.request(`/api/reminders/history?limit=${encodeURIComponent(String(limit))}`)
+    } catch (err) {
+      if (isOfflineError(err)) {
+        return { reminders: listLocalReminderHistory(this.scope, limit) }
+      }
+      throw err
+    }
   }
 
   async actOnReminder(id: string, input: PersistentReminderActionInput): Promise<PersistentReminder> {
+    if (this.guestMode || isLocalReminderId(id)) {
+      const targetScope = this.guestMode ? GUEST_REMINDER_SCOPE : this.scope
+      const updated = actOnLocalReminder(targetScope, id, input)
+      if (input.action === 'done') {
+        try {
+          if (this.guestMode) {
+            if (updated.checklistItemId) this.guestStore.setChecklistItemDone(updated.taskId, updated.checklistItemId, true)
+            else this.guestStore.complete(updated.taskId)
+          } else {
+            const api = this.createTasksAPI()
+            if (updated.checklistItemId) await api.setChecklistItemDone(updated.taskId, updated.checklistItemId, true)
+            else await api.complete(updated.taskId)
+          }
+          this.emitChanged()
+        } catch {
+          // Task may already be completed or deleted
+        }
+      }
+      const active = listLocalActiveReminders(targetScope)
+      window.chopchopDesktop?.setActiveReminderCount(active.activeCount)
+      for (const fn of this.persistentReminderListeners) fn(active.reminders, active.activeCount)
+      return updated
+    }
     return this.request(`/api/reminders/${encodeURIComponent(id)}/act`, {
       method: 'POST',
       body: JSON.stringify(input)
@@ -565,14 +858,37 @@ export class ChopChopClient {
   }
 
   async ackAllReminders(): Promise<{ count: number }> {
-    return this.request('/api/reminders/ack-all', { method: 'POST' })
+    if (this.guestMode) {
+      const count = ackAllLocalReminders(GUEST_REMINDER_SCOPE)
+      window.chopchopDesktop?.setActiveReminderCount(0)
+      for (const fn of this.persistentReminderListeners) fn([], 0)
+      return { count }
+    }
+    try {
+      return await this.request('/api/reminders/ack-all', { method: 'POST' })
+    } catch (err) {
+      if (isOfflineError(err)) {
+        const count = ackAllLocalReminders(this.scope)
+        window.chopchopDesktop?.setActiveReminderCount(0)
+        for (const fn of this.persistentReminderListeners) fn([], 0)
+        return { count }
+      }
+      throw err
+    }
   }
 
   async getCloudSettings(): Promise<UserCloudSettings> {
-    return this.request('/api/settings')
+    if (this.guestMode) return { defaultReminderIntervalMinutes: this.defaultReminderIntervalMinutes }
+    const s = await this.request<UserCloudSettings>('/api/settings')
+    this.setDefaultReminderIntervalMinutes(s.defaultReminderIntervalMinutes)
+    return s
   }
 
   async updateCloudSettings(patch: Partial<UserCloudSettings>): Promise<UserCloudSettings> {
+    if (patch.defaultReminderIntervalMinutes !== undefined) {
+      this.setDefaultReminderIntervalMinutes(patch.defaultReminderIntervalMinutes)
+    }
+    if (this.guestMode) return { defaultReminderIntervalMinutes: this.defaultReminderIntervalMinutes }
     return this.request('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(patch)
@@ -606,20 +922,25 @@ export class ChopChopClient {
   // ---- WebSocket ----
 
   connectWs() {
+    if (this.guestMode) return
     this.disposed = false
     this.wsAttempts = 0
+    this.wsDisconnectedAt = Date.now()
+    this.startLocalReminderMonitor()
     void this.openWs()
   }
 
   /** Force an immediate reconnect + sync (network came back, machine resumed from sleep, user pressed retry). */
   reconnectNow() {
-    if (this.disposed) return
+    if (this.disposed || this.guestMode) return
     this.wsAttempts = 0
     void this.openWs()
   }
 
   private stopWs() {
     this.wsGeneration++
+    this.wsOpen = false
+    this.wsDisconnectedAt = Date.now()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -639,6 +960,7 @@ export class ChopChopClient {
   disconnectWs() {
     this.disposed = true
     this.stopWs()
+    if (!this.guestMode) this.stopLocalReminderMonitor()
   }
 
   private scheduleReconnect() {
@@ -699,7 +1021,11 @@ export class ChopChopClient {
       if (!isCurrent()) return
       const isReconnect = this.hasConnectedOnce
       this.hasConnectedOnce = true
+      this.wsOpen = true
+      this.wsDisconnectedAt = 0
       this.wsAttempts = 0
+      // Cloud connection is live: clear synthetic offline fallback reminders so cloud reminders take over cleanly.
+      clearLocalReminders(this.scope)
       for (const fn of this.wsStatusListeners) fn(true)
       this.setNetworkState({ offline: false })
       void this.flushOfflineQueue().finally(() => {
@@ -755,6 +1081,8 @@ export class ChopChopClient {
     ws.onclose = event => {
       if (!isCurrent()) return
       this.ws = null
+      this.wsOpen = false
+      this.wsDisconnectedAt = Date.now()
       for (const fn of this.wsStatusListeners) fn(false)
       if (event.code === 4401) {
         this.emitUnauthorized()
@@ -794,7 +1122,7 @@ export class ChopChopClient {
     return `浏览器下载目录 / ${filename}`
   }
 
-  // ---- TasksAPI adapter for migrated ChouYu Tasks UI ----
+  // ---- TasksAPI adapter ----
 
   createTasksAPI(): TasksAPI {
     const offlineCached = <T>(key: keyof Omit<OfflineSnapshot, 'updatedAt' | 'user' | 'list'>, path: string) => async (): Promise<T> => {
@@ -819,6 +1147,7 @@ export class ChopChopClient {
 
     return {
       list: async (options?: TaskListOptions): Promise<TaskListResult> => {
+        if (this.guestMode) return this.guestStore.list(options)
         try {
           const res = await this.request<TaskListResult>('/api/tasks/list', { method: 'POST', body: JSON.stringify(options ?? {}) })
           const isUnfiltered = !options?.doneQuery && !options?.donePriorities?.length && !options?.doneProjectIds?.length
@@ -838,9 +1167,16 @@ export class ChopChopClient {
           throw err
         }
       },
-      todayCount: async () => (await this.request<{ count: number }>('/api/tasks/today-count')).count,
-      statistics: (range: DashboardRange) => this.request(`/api/tasks/statistics?range=${range}`),
+      todayCount: async () => {
+        if (this.guestMode) return this.guestStore.todayCount()
+        return (await this.request<{ count: number }>('/api/tasks/today-count')).count
+      },
+      statistics: async (range: DashboardRange) => {
+        if (this.guestMode) return this.guestStore.statistics(range)
+        return this.request(`/api/tasks/statistics?range=${range}`)
+      },
       get: async (id: string) => {
+        if (this.guestMode) return this.guestStore.get(id)
         if (isTempTaskId(id)) return findCachedTask(this.scope, id)
         try {
           return await this.request<TaskRecord | null>(`/api/tasks/${encodeURIComponent(id)}`)
@@ -854,6 +1190,11 @@ export class ChopChopClient {
         return () => this.changedListeners.delete(callback)
       },
       create: async (input: TaskCreateInput): Promise<TaskRecord> => {
+        if (this.guestMode) {
+          const created = this.guestStore.create(input)
+          this.tickLocalReminderFallback()
+          return created
+        }
         try {
           return await this.request<TaskRecord>('/api/tasks', { method: 'POST', body: JSON.stringify(input) })
         } catch (err) {
@@ -865,6 +1206,11 @@ export class ChopChopClient {
         }
       },
       update: async (id: string, patch: TaskUpdateInput): Promise<TaskRecord> => {
+        if (this.guestMode) {
+          const updated = this.guestStore.update(id, patch)
+          this.tickLocalReminderFallback()
+          return updated
+        }
         if (!isTempTaskId(id)) {
           try {
             return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
@@ -877,6 +1223,11 @@ export class ChopChopClient {
         return findCachedTask(this.scope, id, q) ?? cached
       },
       setChecklistItemDone: async (id: string, itemId: string, done: boolean): Promise<TaskRecord> => {
+        if (this.guestMode) {
+          const updated = this.guestStore.setChecklistItemDone(id, itemId, done)
+          this.tickLocalReminderFallback()
+          return updated
+        }
         if (!isTempTaskId(id)) {
           try {
             return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/checklist/${encodeURIComponent(itemId)}`, { method: 'POST', body: JSON.stringify({ done }) })
@@ -889,6 +1240,11 @@ export class ChopChopClient {
         return findCachedTask(this.scope, id, q) ?? cached
       },
       complete: async (id: string): Promise<TaskRecord> => {
+        if (this.guestMode) {
+          const completed = this.guestStore.complete(id)
+          this.tickLocalReminderFallback()
+          return completed
+        }
         if (!isTempTaskId(id)) {
           try {
             return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
@@ -902,6 +1258,11 @@ export class ChopChopClient {
         return findCachedTask(this.scope, id, q) ?? { ...cached, status: 'done', completedAt: now, updatedAt: now }
       },
       reopen: async (id: string): Promise<TaskRecord> => {
+        if (this.guestMode) {
+          const reopened = this.guestStore.reopen(id)
+          this.tickLocalReminderFallback()
+          return reopened
+        }
         if (!isTempTaskId(id)) {
           try {
             return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST' })
@@ -915,6 +1276,11 @@ export class ChopChopClient {
         return findCachedTask(this.scope, id, q) ?? { ...cached, status: 'open', completedAt: null, updatedAt: now }
       },
       remove: async (id: string, options?: { mode?: import('@chopchop/shared').TaskDeleteMode }): Promise<void> => {
+        if (this.guestMode) {
+          this.guestStore.remove(id, options)
+          this.tickLocalReminderFallback()
+          return
+        }
         const mode = options?.mode && options.mode !== 'default' ? `?mode=${encodeURIComponent(options.mode)}` : ''
         if (!isTempTaskId(id)) {
           try {
@@ -927,72 +1293,114 @@ export class ChopChopClient {
         this.enqueue({ id: crypto.randomUUID(), kind: 'remove', taskId: id, createdAt: Date.now() })
       },
       completeOverdue: async (seriesId: string, ids: string[]) => {
+        if (this.guestMode) {
+          this.guestStore.completeOverdue(ids)
+          this.tickLocalReminderFallback()
+          return
+        }
         await this.request('/api/tasks/overdue/complete', { method: 'POST', body: JSON.stringify({ seriesId, ids }) })
       },
       deleteOverdue: async (seriesId: string, ids: string[]) => {
+        if (this.guestMode) {
+          this.guestStore.deleteOverdue(ids)
+          this.tickLocalReminderFallback()
+          return
+        }
         await this.request('/api/tasks/overdue/delete', { method: 'POST', body: JSON.stringify({ seriesId, ids }) })
       },
 
-      projects: offlineCached<TaskProject[]>('projects', '/api/projects'),
-      createProject: (name: string, groupId?: string | null) =>
-        this.request('/api/projects', { method: 'POST', body: JSON.stringify({ name, groupId }) }),
-      renameProject: (id: string, name: string) =>
-        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
-      moveProject: (id: string, groupId: string | null) =>
-        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ groupId }) }),
-      favoriteProject: (id: string, favorite: boolean) =>
-        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isFavorite: favorite }) }),
-      setProjectExcludeFromUnplanned: (id: string, exclude: boolean) =>
-        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ excludeFromUnplanned: exclude }) }),
-      setProjectAppearance: (id: string, appearance: { icon?: string | null; color?: string | null }) =>
-        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
-      archiveProject: (id: string, archived: boolean) =>
-        this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) }),
+      projects: async () => (this.guestMode ? this.guestStore.projects() : offlineCached<TaskProject[]>('projects', '/api/projects')()),
+      createProject: async (name: string, groupId?: string | null) =>
+        this.guestMode ? this.guestStore.createProject(name, groupId) : this.request('/api/projects', { method: 'POST', body: JSON.stringify({ name, groupId }) }),
+      renameProject: async (id: string, name: string) =>
+        this.guestMode ? this.guestStore.patchProject(id, { name }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+      moveProject: async (id: string, groupId: string | null) =>
+        this.guestMode ? this.guestStore.patchProject(id, { groupId }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ groupId }) }),
+      favoriteProject: async (id: string, favorite: boolean) =>
+        this.guestMode ? this.guestStore.patchProject(id, { isFavorite: favorite }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isFavorite: favorite }) }),
+      setProjectExcludeFromUnplanned: async (id: string, exclude: boolean) =>
+        this.guestMode ? this.guestStore.patchProject(id, { excludeFromUnplanned: exclude }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ excludeFromUnplanned: exclude }) }),
+      setProjectAppearance: async (id: string, appearance: { icon?: string | null; color?: string | null }) =>
+        this.guestMode ? this.guestStore.patchProject(id, appearance) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
+      archiveProject: async (id: string, archived: boolean) =>
+        this.guestMode ? this.guestStore.patchProject(id, { archived }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) }),
       deleteProject: async (id: string) => {
+        if (this.guestMode) {
+          this.guestStore.deleteProject(id)
+          return
+        }
         await this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
       },
 
-      groups: offlineCached<TaskGroup[]>('groups', '/api/groups'),
-      createGroup: (name: string) => this.request('/api/groups', { method: 'POST', body: JSON.stringify({ name }) }),
-      renameGroup: (id: string, name: string) =>
-        this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
-      setGroupAppearance: (id: string, appearance: { icon?: string | null; color?: string | null }) =>
-        this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
+      groups: async () => (this.guestMode ? this.guestStore.groups() : offlineCached<TaskGroup[]>('groups', '/api/groups')()),
+      createGroup: async (name: string) =>
+        this.guestMode ? this.guestStore.createGroup(name) : this.request('/api/groups', { method: 'POST', body: JSON.stringify({ name }) }),
+      renameGroup: async (id: string, name: string) =>
+        this.guestMode ? this.guestStore.patchGroup(id, { name }) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+      setGroupAppearance: async (id: string, appearance: { icon?: string | null; color?: string | null }) =>
+        this.guestMode ? this.guestStore.patchGroup(id, appearance) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       deleteGroup: async (id: string, deleteContents?: boolean) => {
+        if (this.guestMode) {
+          this.guestStore.deleteGroup(id, deleteContents)
+          return
+        }
         await this.request(`/api/groups/${encodeURIComponent(id)}${deleteContents ? '?deleteContents=1' : ''}`, { method: 'DELETE' })
       },
 
-      views: offlineCached<TaskView[]>('views', '/api/views'),
-      createView: (input: TaskViewInput) => this.request('/api/views', { method: 'POST', body: JSON.stringify(input) }),
-      updateView: (id: string, patch: Partial<TaskViewInput>) =>
-        this.request(`/api/views/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+      views: async () => (this.guestMode ? this.guestStore.views() : offlineCached<TaskView[]>('views', '/api/views')()),
+      createView: async (input: TaskViewInput) =>
+        this.guestMode ? this.guestStore.createView(input) : this.request('/api/views', { method: 'POST', body: JSON.stringify(input) }),
+      updateView: async (id: string, patch: Partial<TaskViewInput>) =>
+        this.guestMode ? this.guestStore.updateView(id, patch) : this.request(`/api/views/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
       deleteView: async (id: string) => {
+        if (this.guestMode) {
+          this.guestStore.deleteView(id)
+          return
+        }
         await this.request(`/api/views/${encodeURIComponent(id)}`, { method: 'DELETE' })
       },
 
-      fields: offlineCached<TaskSelectField[]>('fields', '/api/fields'),
-      createField: (input: TaskSelectFieldInput) => this.request('/api/fields', { method: 'POST', body: JSON.stringify(input) }),
-      updateField: (id: string, patch: TaskSelectFieldUpdateInput) =>
-        this.request(`/api/fields/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+      fields: async () => (this.guestMode ? this.guestStore.fields() : offlineCached<TaskSelectField[]>('fields', '/api/fields')()),
+      createField: async (input: TaskSelectFieldInput) =>
+        this.guestMode ? this.guestStore.createField(input) : this.request('/api/fields', { method: 'POST', body: JSON.stringify(input) }),
+      updateField: async (id: string, patch: TaskSelectFieldUpdateInput) =>
+        this.guestMode ? this.guestStore.updateField(id, patch) : this.request(`/api/fields/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
       deleteField: async (id: string) => {
+        if (this.guestMode) {
+          this.guestStore.deleteField(id)
+          return
+        }
         await this.request(`/api/fields/${encodeURIComponent(id)}`, { method: 'DELETE' })
       },
 
-      trash: () => this.request('/api/trash'),
+      trash: async () => (this.guestMode ? this.guestStore.trash() : this.request('/api/trash')),
       restoreTrash: async (id: string) => {
+        if (this.guestMode) {
+          this.guestStore.restoreTrash(id)
+          return
+        }
         await this.request(`/api/trash/${encodeURIComponent(id)}/restore`, { method: 'POST' })
       },
       purgeTrash: async (id: string) => {
+        if (this.guestMode) {
+          this.guestStore.purgeTrash(id)
+          return
+        }
         await this.request(`/api/trash/${encodeURIComponent(id)}`, { method: 'DELETE' })
       },
 
       exportBackup: async (settings: TaskUISettings) => {
-        const backup = await this.request<Record<string, unknown>>('/api/backup/export', {
-          method: 'POST',
-          timeoutMs: 60_000,
-          body: JSON.stringify(settings)
-        })
-        const json = JSON.stringify(backup, null, 2)
+        let json: string
+        if (this.guestMode) {
+          json = this.guestStore.buildBackupJson(settings)
+        } else {
+          const backup = await this.request<Record<string, unknown>>('/api/backup/export', {
+            method: 'POST',
+            timeoutMs: 60_000,
+            body: JSON.stringify(settings)
+          })
+          json = JSON.stringify(backup, null, 2)
+        }
         if (window.chopchopDesktop) {
           const savedPath = await window.chopchopDesktop.saveBackupFile(json)
           return Boolean(savedPath)
@@ -1030,6 +1438,7 @@ export class ChopChopClient {
           })
         }
         if (!raw) return null
+        if (this.guestMode) return this.guestStore.registerBackupPreview(raw)
         let parsed: {
           format?: string
           createdAt?: number
@@ -1040,7 +1449,7 @@ export class ChopChopClient {
         } catch {
           throw new Error('备份文件不是有效的 JSON，请选择 ChopChop 导出的备份文件。')
         }
-        if (parsed.format !== 'chouyu-tasks' || !parsed.tables) {
+        if ((parsed.format !== 'chouyu-tasks' && parsed.format !== 'chopchop-tasks') || !parsed.tables) {
           throw new Error('请选择有效的 ChopChop 任务备份 JSON 文件。')
         }
         const token = crypto.randomUUID()
@@ -1055,6 +1464,16 @@ export class ChopChopClient {
       },
 
       restoreBackup: async (token: string, currentSettings: TaskUISettings) => {
+        if (this.guestMode) {
+          const safetyJson = this.guestStore.buildBackupJson(currentSettings)
+          let safetyBackupPath = '本机自动备份'
+          if (window.chopchopDesktop?.saveSafetyBackup) {
+            safetyBackupPath = await window.chopchopDesktop.saveSafetyBackup(safetyJson)
+          }
+          const settings = this.guestStore.restoreFromBackupToken(token)
+          this.emitChanged()
+          return { settings, safetyBackupPath }
+        }
         const raw = this.pendingBackups.get(token)
         if (!raw) throw new Error('备份预览已失效，请重新选择备份文件。')
         if (readOfflineQueue(this.scope).length) {

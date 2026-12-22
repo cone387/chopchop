@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useModalFocusTrap } from '../common/useModalFocusTrap'
+import { MOD_KEY_LABEL } from '../../utils/platform'
 
 interface ShortcutsHelpModalProps {
   open: boolean
@@ -15,7 +16,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: '全局与导航',
     items: [
-      { keys: ['Ctrl', 'K'], label: '打开命令面板 / 全局搜索' },
+      { keys: [MOD_KEY_LABEL, 'K'], label: '打开命令面板 / 全局搜索' },
       { keys: ['/'], label: '快速唤起搜索与指令' },
       { keys: ['N'], label: '聚焦快速添加或新建任务' },
       { keys: ['V'], label: '切换列表 / 看板视图' },
@@ -35,9 +36,9 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: '多选与撤销',
     items: [
-      { keys: ['Ctrl', '点击'], label: '多选或取消选中单条任务' },
+      { keys: [MOD_KEY_LABEL, '点击'], label: '多选或取消选中单条任务' },
       { keys: ['Shift', '点击'], label: '连续区间多选任务' },
-      { keys: ['Ctrl', 'Z'], label: '撤销刚完成的任务' },
+      { keys: [MOD_KEY_LABEL, 'Z'], label: '撤销刚完成的任务' },
       { keys: ['Esc'], label: '取消多选或关闭弹窗' }
     ]
   }

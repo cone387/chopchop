@@ -1,6 +1,6 @@
 {
   "name": "@chopchop/desktop",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "ChopChop Desktop App (Electron)",
   "author": "cone387",
@@ -11,8 +11,10 @@
     "build:web": "vite build --config vite.web.config.ts",
     "preview": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
-    "package:win": "electron-vite build && electron-builder --win",
-    "package:mac": "electron-vite build && electron-builder --mac"
+    "package:win": "node ../../scripts/package-desktop.cjs win direct",
+    "package:mac": "node ../../scripts/package-desktop.cjs mac direct",
+    "package:win:store": "node ../../scripts/package-desktop.cjs win store",
+    "package:mac:store": "node ../../scripts/package-desktop.cjs mac store"
   },
   "dependencies": {
     "@chopchop/shared": "*",

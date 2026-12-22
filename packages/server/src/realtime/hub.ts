@@ -4,6 +4,7 @@ export interface WsSocketLike {
   readonly OPEN: number
   readonly readyState: number
   send(data: string): void
+  close?(code?: number, reason?: string): void
 }
 
 export class RealtimeHub {
@@ -35,6 +36,19 @@ export class RealtimeHub {
         } catch {
           // Ignore individual socket send errors
         }
+      }
+    }
+  }
+
+  disconnectUser(userId: string, code = 4401, reason = 'Account deleted'): void {
+    const set = this.socketsByUser.get(userId)
+    if (!set) return
+    this.socketsByUser.delete(userId)
+    for (const ws of set) {
+      try {
+        ws.close?.(code, reason)
+      } catch {
+        // Ignore close errors
       }
     }
   }

@@ -125,25 +125,44 @@ export default function ReminderDrawer({
   }
 
   const renderCard = (r: PersistentReminder) => (
-    <div key={r.id} className="cc-drawer-card" data-exiting={exiting[r.id]}>
-      <button
-        type="button"
-        className="cc-drawer-card-info"
-        onClick={() => {
-          onOpenTask(r.taskId)
-          onClose()
-        }}
-      >
-        <div className="cc-drawer-card-title">
-          {r.title}
-          {r.subtitle ? <span className="cc-reminder-sub"> · {r.subtitle}</span> : null}
+    <div key={r.id} className="cc-drawer-card" data-status={r.status} data-exiting={exiting[r.id]}>
+      <div className="cc-drawer-card-main">
+        <button
+          type="button"
+          className="cc-drawer-card-info"
+          onClick={() => {
+            onOpenTask(r.taskId)
+            onClose()
+          }}
+        >
+          <div className="cc-drawer-card-title">
+            {r.title}
+            {r.subtitle ? <span className="cc-reminder-sub"> · {r.subtitle}</span> : null}
+          </div>
+        </button>
+        <div className="cc-drawer-card-meta-row">
+          <div className="cc-drawer-card-meta">
+            <span className={`cc-reminder-dot${r.status === 'pending' ? ' pulsing' : ''}`} aria-hidden="true" />
+            <span>
+              {r.status === 'snoozed'
+                ? `已延后至 ${formatTime(r.nextNotifyAt)}`
+                : `已提醒 ${Math.max(1, r.notifyCount)} 次`}
+            </span>
+          </div>
+          <select
+            className="cc-rem-interval-select"
+            aria-label="调整重复提醒间隔"
+            title="调整该提醒的重复间隔"
+            disabled={busyId === r.id}
+            value={r.intervalMinutes}
+            onChange={e => void runAction(r, 'interval', Number(e.target.value))}
+          >
+            {[3, 5, 10, 15, 30, 60].map(m => (
+              <option key={m} value={m}>每 {m} 分</option>
+            ))}
+          </select>
         </div>
-        <div className="cc-drawer-card-meta">
-          {r.status === 'snoozed'
-            ? `已延后至 ${formatTime(r.nextNotifyAt)}`
-            : `已提醒 ${Math.max(1, r.notifyCount)} 次 · 每 ${r.intervalMinutes} 分钟`}
-        </div>
-      </button>
+      </div>
       <div className="cc-drawer-card-actions">
         <button
           type="button"
@@ -159,36 +178,25 @@ export default function ReminderDrawer({
           disabled={busyId === r.id}
           onClick={() => void runAction(r, 'snooze', defaultSnoozeMinutes)}
         >
-          延后{defaultSnoozeMinutes}分
+          延后 {defaultSnoozeMinutes} 分
         </button>
         <button
           type="button"
           className="cc-rem-btn"
           disabled={busyId === r.id}
           onClick={() => void runAction(r, 'snooze', 60)}
+          title="延后 1 小时"
         >
-          延后1小时
+          1 小时
         </button>
         <button
           type="button"
-          className="cc-rem-btn ghost"
+          className="cc-rem-btn ghost cc-rem-btn-ack"
           disabled={busyId === r.id}
           onClick={() => void runAction(r, 'ack')}
         >
           知道了
         </button>
-        <select
-          className="cc-rem-interval-select"
-          aria-label="调整重复提醒间隔"
-          title="调整该提醒的重复间隔"
-          disabled={busyId === r.id}
-          value={r.intervalMinutes}
-          onChange={e => void runAction(r, 'interval', Number(e.target.value))}
-        >
-          {[3, 5, 10, 15, 30, 60].map(m => (
-            <option key={m} value={m}>每 {m} 分</option>
-          ))}
-        </select>
       </div>
     </div>
   )
@@ -227,13 +235,12 @@ export default function ReminderDrawer({
         <header className="cc-drawer-head">
           <div className="cc-drawer-title">
             <h3>提醒中心</h3>
-            {pending.length > 0 && <span className="cc-drawer-count">{pending.length}</span>}
           </div>
           <div className="cc-drawer-head-actions">
             {tab === 'active' && reminders.length > 0 && (
               <button
                 type="button"
-                className="cc-top-btn"
+                className="cc-rem-btn ghost"
                 disabled={ackAllBusy}
                 onClick={() => void handleAckAll()}
               >
@@ -241,7 +248,9 @@ export default function ReminderDrawer({
               </button>
             )}
             <button type="button" className="cc-drawer-close" aria-label="关闭提醒抽屉" onClick={onClose}>
-              ✕
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
             </button>
           </div>
         </header>
@@ -286,10 +295,12 @@ export default function ReminderDrawer({
               <>
                 {pending.length > 0 && (
                   <div className="cc-drawer-section">
-                    <div className="cc-drawer-section-label">
-                      <span className="cc-reminder-dot pulsing" />
-                      待处理（{pending.length}）
-                    </div>
+                    {snoozed.length > 0 && (
+                      <div className="cc-drawer-section-label">
+                        <span className="cc-reminder-dot pulsing" />
+                        正在提醒（{pending.length}）
+                      </div>
+                    )}
                     <div className="cc-drawer-list">{pending.map(renderCard)}</div>
                   </div>
                 )}

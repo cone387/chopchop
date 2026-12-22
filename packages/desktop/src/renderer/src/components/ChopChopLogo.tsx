@@ -26,7 +26,17 @@ export function ChopChopIconSvg({ size = 22, className }: { size?: number; class
   )
 }
 
-export default function ChopChopLogo({ size = 22 }: { size?: number }) {
+export default function ChopChopLogo({
+  size = 22,
+  onClick,
+  title,
+  ariaLabel
+}: {
+  size?: number
+  onClick?: () => void
+  title?: string
+  ariaLabel?: string
+}) {
   const [zoomed, setZoomed] = useState(false)
   const lightboxRef = useRef<HTMLDivElement>(null)
   useModalFocusTrap(lightboxRef, zoomed)
@@ -45,9 +55,12 @@ export default function ChopChopLogo({ size = 22 }: { size?: number }) {
       <button
         type="button"
         className="cc-logo-trigger"
-        onClick={() => setZoomed(true)}
-        title="点击放大查看品牌图标"
-        aria-label="放大查看 ChopChop 品牌图标"
+        onClick={() => {
+          if (onClick) onClick()
+          else setZoomed(true)
+        }}
+        title={title ?? (onClick ? '返回今日待办' : '点击放大查看品牌图标')}
+        aria-label={ariaLabel ?? (onClick ? '返回 ChopChop 今日待办' : '放大查看 ChopChop 品牌图标')}
       >
         <ChopChopIconSvg size={size} />
       </button>

@@ -17,8 +17,10 @@ export function startServerScheduler(options: {
   redis?: Redis | null
   redisPrefix?: string
   intervalMs?: number
+  concurrency?: number
 }): SchedulerHandle {
   const intervalMs = options.intervalMs ?? 30_000
+  const concurrency = Math.max(1, Math.min(32, options.concurrency ?? 8))
   const lockKey = `${options.redisPrefix ?? 'chopchop:'}scheduler:lock`
   let running = false
 
@@ -39,12 +41,12 @@ export function startServerScheduler(options: {
       if (!(await acquireLock())) return
 
       const [taskUsers, reminderUsers] = await Promise.all([
-        options.taskStore.listActiveUsers(),
-        options.reminderStore.listUsersWithActiveReminders()
+        options.taskStore.listUsersWithDueWork(now),
+        options.reminderStore.listUsersWithDueNotifications(now)
       ])
-      const users = new Set([...taskUsers, ...reminderUsers])
+      const users = [...new Set([...taskUsers, ...reminderUsers])]
 
-      for (const userId of users) {
+      const processUser = async (userId: string) => {
         try {
           const generated = await options.taskStore.generateScheduledOccurrences(userId, now)
           if (generated) {
@@ -96,6 +98,19 @@ export function startServerScheduler(options: {
         } catch (err) {
           console.error(`[scheduler] tick error for user ${userId}:`, err)
         }
+      }
+
+      if (users.length > 0) {
+        let cursor = 0
+        const workerCount = Math.min(concurrency, users.length)
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < users.length) {
+              const userId = users[cursor++]
+              await processUser(userId)
+            }
+          })
+        )
       }
     } finally {
       running = false

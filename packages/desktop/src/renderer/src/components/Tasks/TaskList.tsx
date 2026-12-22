@@ -90,6 +90,16 @@ export default function TaskList({ model }: { model: TaskListModel }) {
     const next = new Map<string, number>()
     const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-list-motion-key]'))
     rows.forEach(row => {
+      if (row.dataset.completing === 'exit' || row.dataset.reopening === 'exit') {
+        if (!row.style.getPropertyValue('--exit-height')) {
+          const h = Math.ceil(Math.max(row.offsetHeight, row.scrollHeight + 2))
+          if (h > 0) row.style.setProperty('--exit-height', `${h}px`)
+        }
+        return
+      }
+      if (row.style.getPropertyValue('--exit-height')) {
+        row.style.removeProperty('--exit-height')
+      }
       if (row.dataset.completing || row.dataset.reopening) return
       const key = row.dataset.listMotionKey!
       const top = row.getBoundingClientRect().top
@@ -106,7 +116,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
       }
     })
     positionsRef.current = next
-  }, [listTasks, listColumns, scopeKey, collapsedGroups, listDraggingTask])
+  }, [listTasks, listColumns, scopeKey, collapsedGroups, listDraggingTask, completingTasks, reopeningTasks])
 
   const renderTask = (task: TaskRecord) => {
     const isCompleting = task.id in completingTasks
@@ -205,17 +215,71 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? reopen(task.id) : complete(task.id)} />
           <div className="tasks-item-body">
             <div className="tasks-item-head">
-              <button type="button" className="tasks-item-title tasks-title-button" onClick={() => onEdit(task)}><span className="tasks-title-text">{task.title}</span></button>
-            </div>
-            <div className="tasks-card-schedule">
-              {!hiddenFields.includes('start') && task.startAt != null && <span className="tasks-start-cell"><TaskIcon name="today" /><span>开始 <time dateTime={new Date(task.startAt).toISOString()}>{dueLabel(task.startAt)}</time></span></span>}
-              {hiddenFields.includes('due') ? model.renderOverdueCount(task) : <span className="tasks-due-cell">{task.dueAt !== null && <span>截止</span>}<TaskCardDue task={task} onEditField={editField} overdueCount={model.renderOverdueCount(task)} /></span>}
-              {task.status === 'done' && <span className="tasks-card-completed">已完成{task.completedAt ? ` · ${dueLabel(task.completedAt)}` : ''}</span>}
+              <button
+                type="button"
+                className="tasks-item-title tasks-title-button"
+                onClick={event => {
+                  event.stopPropagation()
+                  if (event.shiftKey && onRangeSelect) {
+                    onRangeSelect(task.id)
+                    return
+                  }
+                  if ((event.ctrlKey || event.metaKey || selectionMode) && onToggleSelect) {
+                    onToggleSelect(task.id)
+                    return
+                  }
+                  onEdit(task)
+                }}
+              >
+                <span className="tasks-title-text">{task.title}</span>
+              </button>
             </div>
             {!hiddenFields.includes('note') && task.note && <p className="tasks-item-note" title={task.note}>{task.note}</p>}
-            <TaskCardMeta onEditField={editField} task={task} projects={projects} fields={displayFields} onOpenProject={openProject} onSource={setSourcePreview} expandableFields />
+            <TaskCardMeta
+              onEditField={editField}
+              task={task}
+              projects={projects}
+              fields={displayFields}
+              onOpenProject={openProject}
+              onSource={setSourcePreview}
+              expandableFields
+              leadingSchedule={(
+                <>
+                  {hiddenFields.includes('due')
+                    ? model.renderOverdueCount(task)
+                    : task.dueAt !== null && (
+                      <span className="tasks-due-cell">
+                        <TaskCardDue task={task} onEditField={editField} overdueCount={model.renderOverdueCount(task)} showPlaceholder={false} />
+                      </span>
+                    )}
+                  {!hiddenFields.includes('start') && task.startAt != null && (
+                    <span className="tasks-start-cell task-card-detail task-card-detail-icon">
+                      <TaskIcon name="today" />
+                      <span>开始 <time dateTime={new Date(task.startAt).toISOString()}>{dueLabel(task.startAt)}</time></span>
+                    </span>
+                  )}
+                  {task.status === 'done' && (
+                    <span className="tasks-card-completed">已完成{task.completedAt ? ` · ${dueLabel(task.completedAt)}` : ''}</span>
+                  )}
+                </>
+              )}
+            />
           </div>
               <div className="tasks-item-actions">
+                {task.status !== 'done' && task.dueAt === null && !hiddenFields.includes('due') && (
+                  <button
+                    type="button"
+                    className="tasks-item-quick-btn"
+                    title="设置截止时间"
+                    aria-label={`设置 ${task.title} 的截止时间`}
+                    onClick={event => { event.stopPropagation(); editField(task, 'dueAt') }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="2" y="3.5" width="12" height="10.5" rx="2" />
+                      <path d="M5 1.8v3M11 1.8v3M2 7h12" />
+                    </svg>
+                  </button>
+                )}
                 {task.status !== 'done' && (
                   <button
                     type="button"
@@ -224,7 +288,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
                     aria-label={`将 ${task.title} 推迟到明天`}
                     onClick={event => { event.stopPropagation(); onPostpone(task, 'tomorrow') }}
                   >
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <rect x="2" y="3.5" width="12" height="10.5" rx="2" />
                       <path d="M5 1.8v3M11 1.8v3M2 7h12" />
                       <path d="M7.5 10.5h3.5m0 0-1.5-1.5m1.5 1.5-1.5 1.5" />
