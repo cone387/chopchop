@@ -1,3 +1,4 @@
+/* global module, process */
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
   appId: 'top.cone387.chopchop',
