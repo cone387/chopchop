@@ -13,7 +13,8 @@ module.exports = {
   extraResources: [
     {
       from: 'resources',
-      to: '.'
+      to: '.',
+      filter: ['**/*', '!appx/**']
     }
   ],
   protocols: [

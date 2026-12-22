@@ -10,6 +10,9 @@ files:
 extraResources:
   - from: resources
     to: .
+    filter:
+      - "**/*"
+      - "!appx/**"
 protocols:
   - name: ChopChop
     schemes:

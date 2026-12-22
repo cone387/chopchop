@@ -2,7 +2,7 @@
   "name": "@chopchop/desktop",
   "version": "1.0.0",
   "private": true,
-  "description": "ChopChop Desktop App (Electron)",
+  "description": "ChopChop - Personal Todo & Persistent Reminders",
   "author": "cone387",
   "main": "./out/main/index.js",
   "scripts": {
