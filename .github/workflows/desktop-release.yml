@@ -34,8 +34,28 @@ jobs:
       - run: npm run lint
       - run: npm test
 
-  build-windows:
+  prepare-store-draft:
     needs: verify
+    if: inputs.distribution == 'store' || inputs.distribution == 'all'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.prep.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(node -p "require('./packages/desktop/package.json').version")
+          TAG="store-v${VER}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "ChopChop Desktop Store v${VER} (Draft)" --notes "Automated Microsoft Store (.appx) and Mac App Store (.pkg) submission packages."
+          fi
+
+  build-windows:
+    needs: [verify, prepare-store-draft]
+    if: always() && needs.verify.result == 'success' && (needs.prepare-store-draft.result == 'success' || needs.prepare-store-draft.result == 'skipped')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,22 +78,32 @@ jobs:
           MS_STORE_PUBLISHER: ${{ secrets.MS_STORE_PUBLISHER }}
           MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ secrets.MS_STORE_PUBLISHER_DISPLAY_NAME }}
         run: npm run package:win:store -w @chopchop/desktop
+      - name: Upload Windows Store APPX to Draft Release
+        if: inputs.distribution == 'store' || inputs.distribution == 'all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_TAG: ${{ needs.prepare-store-draft.outputs.tag }}
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path packages/desktop/dist-store -Recurse -Filter *.appx
+          if (-not $files) { throw "No .appx file produced!" }
+          foreach ($f in $files) {
+            Write-Output "Uploading $($f.FullName) ($($f.Length) bytes)"
+            gh release upload $env:STORE_TAG $f.FullName --clobber
+          }
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         with:
           name: chopchop-desktop-windows-direct
+          retention-days: 7
           path: |
             packages/desktop/dist/*.exe
             packages/desktop/dist/*.blockmap
             packages/desktop/dist/latest.yml
-      - uses: actions/upload-artifact@v4
-        if: inputs.distribution == 'store' || inputs.distribution == 'all'
-        with:
-          name: chopchop-desktop-windows-store
-          path: packages/desktop/dist-store/*.appx
 
   build-macos:
-    needs: verify
+    needs: [verify, prepare-store-draft]
+    if: always() && needs.verify.result == 'success' && (needs.prepare-store-draft.result == 'success' || needs.prepare-store-draft.result == 'skipped')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -110,20 +140,34 @@ jobs:
           CSC_INSTALLER_KEY_PASSWORD: ${{ secrets.MAS_INSTALLER_CSC_KEY_PASSWORD }}
           MAS_PROVISIONING_PROFILE: packaging/embedded.provisionprofile
         run: npm run package:mac:store -w @chopchop/desktop
+      - name: Upload Mac App Store PKG to Draft Release
+        if: inputs.distribution == 'store' || inputs.distribution == 'all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_TAG: ${{ needs.prepare-store-draft.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKGS=$(find packages/desktop/dist-store -name '*.pkg' -type f)
+          if [ -z "$PKGS" ]; then
+            echo "ERROR: No .pkg file produced! Contents of dist-store:"
+            find packages/desktop/dist-store -maxdepth 3
+            exit 1
+          fi
+          while IFS= read -r pkg; do
+            echo "Uploading $pkg"
+            gh release upload "$STORE_TAG" "$pkg" --clobber
+          done <<< "$PKGS"
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         with:
           name: chopchop-desktop-macos-direct
+          retention-days: 7
           path: |
             packages/desktop/dist/*.dmg
             packages/desktop/dist/*.zip
             packages/desktop/dist/*.blockmap
             packages/desktop/dist/latest-mac.yml
-      - uses: actions/upload-artifact@v4
-        if: inputs.distribution == 'store' || inputs.distribution == 'all'
-        with:
-          name: chopchop-desktop-macos-store
-          path: packages/desktop/dist-store/*.pkg
 
   publish-github-release:
     needs: [build-windows, build-macos]
