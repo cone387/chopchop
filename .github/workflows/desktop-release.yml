@@ -93,10 +93,14 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npm run package:mac -w @chopchop/desktop
       - name: Decode Mac App Store Provisioning Profile
-        if: (inputs.distribution == 'store' || inputs.distribution == 'all') && secrets.MAS_PROVISIONING_PROFILE_BASE64 != ''
+        if: inputs.distribution == 'store' || inputs.distribution == 'all'
+        env:
+          MAS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MAS_PROVISIONING_PROFILE_BASE64 }}
         shell: bash
         run: |
-          echo "${{ secrets.MAS_PROVISIONING_PROFILE_BASE64 }}" | base64 --decode > packages/desktop/packaging/embedded.provisionprofile
+          if [ -n "$MAS_PROVISIONING_PROFILE_BASE64" ]; then
+            echo "$MAS_PROVISIONING_PROFILE_BASE64" | base64 --decode > packages/desktop/packaging/embedded.provisionprofile
+          fi
       - name: Package Mac App Store (MAS Universal PKG)
         if: inputs.distribution == 'store' || inputs.distribution == 'all'
         env:
