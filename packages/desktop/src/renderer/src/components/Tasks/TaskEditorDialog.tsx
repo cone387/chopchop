@@ -1,7 +1,7 @@
 import TaskScheduleSettings from './TaskScheduleSettings'
 import TaskCollectionDialog from './TaskCollectionDialog'
 import { draftDueAt, draftReminderTimes } from './taskDraftScheduling'
-import { repeatRuleFor, resolveTaskKind, TASK_KIND_LABELS, type TaskKind } from '@chopchop/shared'
+import { repeatRuleFor, resolveDefaultTaskKind, resolveTaskKind, TASK_KIND_LABELS, type TaskKind } from '@chopchop/shared'
 import TaskDateTimePicker from '../common/DateTimePicker'
 import ThemedSelect from '../common/ThemedSelect'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
@@ -193,10 +193,82 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     for (const project of availableProjects) add(project)
     return picked
   })()
+  const kindTouchedRef = useRef(false)
+  const buildDraftWithKind = (baseDraft: TaskDraft, nextKind: TaskKind): TaskDraft => {
+    const todayStr = (() => {
+      const d = new Date()
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })()
+    if (nextKind === 'idea') {
+      return {
+        ...baseDraft,
+        kind: 'idea',
+        startDate: '',
+        dueDate: '',
+        remind: 'none',
+        reminderOffsets: [],
+        reminderTimes: [],
+        recurrence: 'none',
+        repeatRule: null
+      }
+    }
+    if (nextKind === 'todo') {
+      return {
+        ...baseDraft,
+        kind: 'todo',
+        recurrence: 'none',
+        repeatRule: null
+      }
+    }
+    if (nextKind === 'habit') {
+      const nextDueDate = baseDraft.dueDate || todayStr
+      const nextDueTime = baseDraft.dueDate ? baseDraft.dueTime : '23:59'
+      const nextDueMs = new Date(`${nextDueDate}T${nextDueTime || '23:59'}`).getTime()
+      const nextRec: TaskRecurrence = baseDraft.recurrence === 'none' ? 'daily' : baseDraft.recurrence
+      const base = repeatRuleFor(nextRec, baseDraft.repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
+      return {
+        ...baseDraft,
+        kind: 'habit',
+        startDate: '',
+        dueDate: nextDueDate,
+        dueTime: nextDueTime,
+        recurrence: nextRec,
+        recurrenceIndex: 1,
+        recurrenceAnchorAt: nextDueMs,
+        repeatRule: { ...base, missPolicy: 'expire' }
+      }
+    }
+    const nextDueDate = baseDraft.dueDate || todayStr
+    const nextDueTime = baseDraft.dueDate ? baseDraft.dueTime : '09:00'
+    const nextDueMs = new Date(`${nextDueDate}T${nextDueTime || '09:00'}`).getTime()
+    const nextRec: TaskRecurrence = baseDraft.recurrence === 'none' ? 'weekly' : baseDraft.recurrence
+    const cleanedRule =
+      nextRec === 'custom' && baseDraft.repeatRule
+        ? { ...baseDraft.repeatRule, missPolicy: undefined }
+        : null
+    return {
+      ...baseDraft,
+      kind: 'routine',
+      dueDate: nextDueDate,
+      dueTime: nextDueTime,
+      recurrence: nextRec,
+      recurrenceIndex: 1,
+      recurrenceAnchorAt: nextDueMs,
+      repeatRule: cleanedRule
+    }
+  }
   const selectProject = (project: TaskProject) => {
     setGroupId(project.groupId ?? defaultGroupId)
     setRecentProjectIds(recordRecentProjectId(project.id))
-    onChange({ ...draft, projectId: project.id })
+    const nextBase: TaskDraft = { ...draft, projectId: project.id }
+    if (!draft.id && !kindTouchedRef.current) {
+      const inheritedKind = resolveDefaultTaskKind(project.id, projects, groups)
+      if (inheritedKind !== activeKind) {
+        onChange(buildDraftWithKind(nextBase, inheritedKind))
+        return
+      }
+    }
+    onChange(nextBase)
   }
   const due = draftDueAt(draft)
   const reminderTimes = draftReminderTimes(draft)
@@ -228,70 +300,8 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
 
   const switchKind = (nextKind: TaskKind) => {
     if (busy || nextKind === activeKind) return
-    const todayStr = (() => {
-      const d = new Date()
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    })()
-    if (nextKind === 'idea') {
-      onChange({
-        ...draft,
-        kind: 'idea',
-        startDate: '',
-        dueDate: '',
-        remind: 'none',
-        reminderOffsets: [],
-        reminderTimes: [],
-        recurrence: 'none',
-        repeatRule: null
-      })
-      return
-    }
-    if (nextKind === 'todo') {
-      onChange({
-        ...draft,
-        kind: 'todo',
-        recurrence: 'none',
-        repeatRule: null
-      })
-      return
-    }
-    if (nextKind === 'habit') {
-      const nextDueDate = draft.dueDate || todayStr
-      const nextDueTime = draft.dueDate ? draft.dueTime : '23:59'
-      const nextDueMs = new Date(`${nextDueDate}T${nextDueTime || '23:59'}`).getTime()
-      const nextRec: TaskRecurrence = draft.recurrence === 'none' ? 'daily' : draft.recurrence
-      const base = repeatRuleFor(nextRec, draft.repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
-      onChange({
-        ...draft,
-        kind: 'habit',
-        startDate: '',
-        dueDate: nextDueDate,
-        dueTime: nextDueTime,
-        recurrence: nextRec,
-        recurrenceIndex: 1,
-        recurrenceAnchorAt: nextDueMs,
-        repeatRule: { ...base, missPolicy: 'expire' }
-      })
-      return
-    }
-    const nextDueDate = draft.dueDate || todayStr
-    const nextDueTime = draft.dueDate ? draft.dueTime : '09:00'
-    const nextDueMs = new Date(`${nextDueDate}T${nextDueTime || '09:00'}`).getTime()
-    const nextRec: TaskRecurrence = draft.recurrence === 'none' ? 'weekly' : draft.recurrence
-    const cleanedRule =
-      nextRec === 'custom' && draft.repeatRule
-        ? { ...draft.repeatRule, missPolicy: undefined }
-        : null
-    onChange({
-      ...draft,
-      kind: 'routine',
-      dueDate: nextDueDate,
-      dueTime: nextDueTime,
-      recurrence: nextRec,
-      recurrenceIndex: 1,
-      recurrenceAnchorAt: nextDueMs,
-      repeatRule: cleanedRule
-    })
+    kindTouchedRef.current = true
+    onChange(buildDraftWithKind(draft, nextKind))
   }
 
   const applyRecurrence = (recurrence: TaskRecurrence) => {

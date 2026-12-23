@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest'
 import {
-  compareTasks, isUnplanned, isDueThisWeek, isDueToday, isOverdue, matchesTaskView, nextRecurrenceDueAt, remindAtFromChoice, sortTasks, TASK_PRIORITY_ORDER, validateTaskChecklist
+  compareTasks, isUnplanned, isDueThisWeek, isDueToday, isOverdue, matchesTaskView, nextRecurrenceDueAt, remindAtFromChoice, resolveDefaultTaskKind, sortTasks, TASK_PRIORITY_ORDER, validateTaskChecklist
 } from './tasks'
-import type { RemindChoiceId, TaskRecord, TaskView } from './tasks'
+import type { RemindChoiceId, TaskGroup, TaskProject, TaskRecord, TaskView } from './tasks'
 import { matchesTaskSchedule, taskScheduleBounds } from './tasks'
 
 const base = (patch: Partial<TaskRecord> = {}): TaskRecord => ({
@@ -282,5 +282,29 @@ describe('validateTaskChecklist 子项时间与提醒', () => {
     expect(() => validateTaskChecklist([{ id: 'a', title: 'x', done: false, reminders: [{ at: 1, firedAt: null }] }])).toThrow('子项提醒需要先设置截止时间。')
     expect(() => validateTaskChecklist([{ id: 'a', title: 'x', done: false, dueAt: NaN }])).toThrow('任务子项无效。')
     expect(() => validateTaskChecklist([{ id: 'a', title: 'x', done: false, dueAt: 1, reminders: [{ at: 'bad', firedAt: null }] }])).toThrow()
+  })
+})
+
+describe('resolveDefaultTaskKind 三级默认任务类型继承', () => {
+  const groups: TaskGroup[] = [
+    { id: 'g-fun', name: '娱乐休闲', defaultTaskKind: 'idea' },
+    { id: 'g-work', name: '工作', defaultTaskKind: null }
+  ]
+  const projects: TaskProject[] = [
+    { id: 'p-movie', name: '想看的电影', groupId: 'g-fun', isFavorite: false, createdAt: 1 },
+    { id: 'p-sport', name: '健身打卡', groupId: 'g-fun', isFavorite: false, defaultTaskKind: 'habit', createdAt: 2 },
+    { id: 'p-legacy', name: '旧心愿单', groupId: 'g-work', isFavorite: false, excludeFromUnplanned: true, createdAt: 3 },
+    { id: 'p-plain', name: '日常事务', groupId: 'g-work', isFavorite: false, createdAt: 4 }
+  ]
+
+  test('清单显式设置优先于分组默认，分组默认优先于全局 todo', () => {
+    expect(resolveDefaultTaskKind('p-sport', projects, groups)).toBe('habit')
+    expect(resolveDefaultTaskKind('p-movie', projects, groups)).toBe('idea')
+    expect(resolveDefaultTaskKind('p-plain', projects, groups)).toBe('todo')
+    expect(resolveDefaultTaskKind(null, projects, groups)).toBe('todo')
+  })
+
+  test('兼容旧 excludeFromUnplanned=true 清单，自动回落为 idea', () => {
+    expect(resolveDefaultTaskKind('p-legacy', projects, groups)).toBe('idea')
   })
 })

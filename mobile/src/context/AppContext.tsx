@@ -154,6 +154,7 @@ interface AppContextValue {
       groupId?: string | null;
       isFavorite?: boolean;
       excludeFromUnplanned?: boolean;
+      defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
       archived?: boolean;
       icon?: string | null;
       color?: string | null;
@@ -163,7 +164,12 @@ interface AppContextValue {
   createGroup: (name: string) => Promise<TaskGroup>;
   updateGroup: (
     id: string,
-    patch: { name?: string; icon?: string | null; color?: string | null }
+    patch: {
+      name?: string;
+      icon?: string | null;
+      color?: string | null;
+      defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
+    }
   ) => Promise<void>;
   renameGroup: (id: string, name: string) => Promise<void>;
   deleteGroup: (id: string) => Promise<void>;
@@ -1049,6 +1055,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         groupId?: string | null;
         isFavorite?: boolean;
         excludeFromUnplanned?: boolean;
+        defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
         archived?: boolean;
         icon?: string | null;
         color?: string | null;
@@ -1073,7 +1080,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateGroup = useCallback(
-    async (id: string, patch: { name?: string; icon?: string | null; color?: string | null }) => {
+    async (
+      id: string,
+      patch: {
+        name?: string;
+        icon?: string | null;
+        color?: string | null;
+        defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
+      }
+    ) => {
       const g = await apiClient.updateGroup(id, patch);
       setGroups(curr => curr.map(item => (item.id === id ? g : item)));
     },

@@ -562,6 +562,7 @@ export class LocalGuestTaskStore {
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
       ...(patch.isFavorite !== undefined ? { isFavorite: patch.isFavorite } : {}),
       ...(patch.excludeFromUnplanned !== undefined ? { excludeFromUnplanned: patch.excludeFromUnplanned } : {}),
+      ...(patch.defaultTaskKind !== undefined ? { defaultTaskKind: patch.defaultTaskKind } : {}),
       ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
       ...(patch.color !== undefined ? { color: patch.color } : {}),
       ...(patch.archived !== undefined ? { archivedAt: patch.archived ? Date.now() : undefined } : {})
@@ -607,6 +608,7 @@ export class LocalGuestTaskStore {
     const updated: TaskGroup = {
       ...cur,
       ...(patch.name !== undefined ? { name: patch.name.trim() || cur.name } : {}),
+      ...(patch.defaultTaskKind !== undefined ? { defaultTaskKind: patch.defaultTaskKind } : {}),
       ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
       ...(patch.color !== undefined ? { color: patch.color } : {})
     }

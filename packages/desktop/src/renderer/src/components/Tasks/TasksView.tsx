@@ -8,8 +8,8 @@ import { ChecklistDisplayContext } from './TaskCardChecklist'
 import TaskFieldEditor, { type EditableTaskField } from './TaskFieldEditor'
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
-import type { DashboardRange, TaskDueRange, TaskGroup, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
-import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, sortTasks, taskScheduleBounds } from '@chopchop/shared'
+import type { DashboardRange, TaskDueRange, TaskGroup, TaskKind, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
+import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_KIND_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, repeatRuleFor, resolveDefaultTaskKind, sortTasks, taskScheduleBounds } from '@chopchop/shared'
 import TasksBoard, { groupTasks, type BoardGroupMode } from './TasksBoard'
 import TaskStatsView from './TaskStatsView'
 import { useModalFocusTrap } from '../common/useModalFocusTrap'
@@ -293,6 +293,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const [projectGroupId, setProjectGroupId] = useState('')
   const [draftIcon, setDraftIcon] = useState<string | null>(null)
   const [draftColor, setDraftColor] = useState<string | null>(null)
+  const [draftDefaultTaskKind, setDraftDefaultTaskKind] = useState<TaskKind | null>(null)
   const [projectBusy, setProjectBusy] = useState(false)
   const [newProject, setNewProject] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string; original: string; favorite: boolean } | null>(null)
@@ -499,12 +500,16 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     setProjectBusy(true); setError('')
     const chosenIcon = draftIcon
     const chosenColor = draftColor
+    const chosenKind = draftDefaultTaskKind
     void window.electronAPI.tasks.createProject(name, projectGroupId || null)
       .then(async created => {
         if ((chosenIcon || chosenColor) && window.electronAPI.tasks.setProjectAppearance) {
           await window.electronAPI.tasks.setProjectAppearance(created.id, { icon: chosenIcon, color: chosenColor })
         }
-        setNewProject(null); setDraftIcon(null); setDraftColor(null); reloadRef.current()
+        if (chosenKind && window.electronAPI.tasks.setProjectDefaultTaskKind) {
+          await window.electronAPI.tasks.setProjectDefaultTaskKind(created.id, chosenKind)
+        }
+        setNewProject(null); setDraftIcon(null); setDraftColor(null); setDraftDefaultTaskKind(null); reloadRef.current()
       })
       .catch(reason => setError(String(reason))).finally(() => setProjectBusy(false))
   }
@@ -518,9 +523,10 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const nextGroupId = projectEditing.isDefault ? (original.groupId ?? null) : (projectEditing.groupId ?? null)
     const nextIcon = projectEditing.icon ?? null
     const nextColor = projectEditing.color ?? null
+    const nextDefaultKind = projectEditing.defaultTaskKind ?? null
     const prev = projects
     setProjects(current => current.map(item => item.id === projectEditing.id
-      ? { ...item, name, groupId: nextGroupId, icon: nextIcon, color: nextColor }
+      ? { ...item, name, groupId: nextGroupId, icon: nextIcon, color: nextColor, defaultTaskKind: nextDefaultKind }
       : item))
     setProjectEditing(null); setError('')
     void (async () => {
@@ -535,6 +541,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         if ((nextIcon !== (original.icon ?? null) || nextColor !== (original.color ?? null)) && window.electronAPI.tasks.setProjectAppearance) {
           saved = await window.electronAPI.tasks.setProjectAppearance(projectEditing.id, { icon: nextIcon, color: nextColor })
         }
+        if (nextDefaultKind !== (original.defaultTaskKind ?? null) && window.electronAPI.tasks.setProjectDefaultTaskKind) {
+          saved = await window.electronAPI.tasks.setProjectDefaultTaskKind(projectEditing.id, nextDefaultKind)
+        }
         if (saved) setProjects(current => current.map(item => item.id === saved!.id ? saved! : item))
       } catch (reason) {
         setProjects(prev)
@@ -548,15 +557,19 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     setProjectBusy(true); setError('')
     const chosenIcon = draftIcon
     const chosenColor = draftColor
+    const chosenKind = draftDefaultTaskKind
     void window.electronAPI.tasks.createGroup(newGroup.trim())
       .then(async group => {
         let finalGroup = group
         if ((chosenIcon || chosenColor) && window.electronAPI.tasks.setGroupAppearance) {
           finalGroup = await window.electronAPI.tasks.setGroupAppearance(group.id, { icon: chosenIcon, color: chosenColor })
         }
+        if (chosenKind && window.electronAPI.tasks.setGroupDefaultTaskKind) {
+          finalGroup = await window.electronAPI.tasks.setGroupDefaultTaskKind(group.id, chosenKind)
+        }
         setGroups(current => [...current.filter(item => item.id !== finalGroup.id), finalGroup])
         setSidebarCollapsed(false); setRevealGroupId(finalGroup.id)
-        setNewGroup(null); setDraftIcon(null); setDraftColor(null)
+        setNewGroup(null); setDraftIcon(null); setDraftColor(null); setDraftDefaultTaskKind(null)
         reloadRef.current()
       })
       .catch(reason => setError(String(reason))).finally(() => setProjectBusy(false))
@@ -570,9 +583,10 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     if (!original) { setGroupRenaming(null); return }
     const nextIcon = groupRenaming.icon ?? null
     const nextColor = groupRenaming.color ?? null
+    const nextDefaultKind = groupRenaming.defaultTaskKind ?? null
     const prev = groups
     setGroups(current => current.map(item => item.id === groupRenaming.id
-      ? { ...item, name, icon: nextIcon, color: nextColor }
+      ? { ...item, name, icon: nextIcon, color: nextColor, defaultTaskKind: nextDefaultKind }
       : item))
     setGroupRenaming(null); setError('')
     void (async () => {
@@ -583,6 +597,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
         }
         if ((nextIcon !== (original.icon ?? null) || nextColor !== (original.color ?? null)) && window.electronAPI.tasks.setGroupAppearance) {
           saved = await window.electronAPI.tasks.setGroupAppearance(groupRenaming.id, { icon: nextIcon, color: nextColor })
+        }
+        if (nextDefaultKind !== (original.defaultTaskKind ?? null) && window.electronAPI.tasks.setGroupDefaultTaskKind) {
+          saved = await window.electronAPI.tasks.setGroupDefaultTaskKind(groupRenaming.id, nextDefaultKind)
         }
         if (saved) setGroups(current => current.map(item => item.id === saved!.id ? saved! : item))
       } catch (reason) {
@@ -602,7 +619,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     })
   }
   const startGroupProject = (group: TaskGroup) => {
-    setProjectGroupId(group.id); setNewProject(''); setDraftIcon(null); setDraftColor(null); setNewGroup(null); setGroupRenaming(null); setProjectEditing(null); setError('')
+    setProjectGroupId(group.id); setNewProject(''); setDraftIcon(null); setDraftColor(null); setDraftDefaultTaskKind(null); setNewGroup(null); setGroupRenaming(null); setProjectEditing(null); setError('')
   }
   const createDraftProject = async (name: string, groupId: string): Promise<TaskProject | null> => {
     if (projectBusy) return null
@@ -665,12 +682,41 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const view = selection.startsWith('view:') ? views.find(item => item.id === selection.slice(5)) : undefined
     const candidate = selection.startsWith('project:') ? selection.slice(8) : view?.projectIds.length === 1 ? view.projectIds[0] : ''
     const defaultProjectId = projects.find(project => project.isDefault && !project.archivedAt)?.id ?? projects.find(project => !project.archivedAt)?.id ?? ''
-    const projectId = projects.some(project => project.id === candidate && !project.archivedAt) ? candidate : defaultProjectId
+    const baseProjectId = projects.some(project => project.id === candidate && !project.archivedAt) ? candidate : defaultProjectId
+    const finalProjectId = patch.projectId ? patch.projectId : baseProjectId
     const viewDueRange = view?.dueRange
     const futurePeriod = selection === 'tomorrow' || selection === 'nextWeek' ? selection : viewDueRange === 'tomorrow' || viewDueRange === 'nextWeek' ? viewDueRange : null
-    const dueDate = futurePeriod ? toInputDate(taskScheduleBounds(futurePeriod, Date.now())[0]) : selection === 'today' || selection === 'week' || viewDueRange === 'today' || viewDueRange === 'week' ? toInputDate(Date.now()) : ''
+    const defaultDueDate = futurePeriod ? toInputDate(taskScheduleBounds(futurePeriod, Date.now())[0]) : selection === 'today' || selection === 'week' || viewDueRange === 'today' || viewDueRange === 'week' ? toInputDate(Date.now()) : ''
     const priority = filterPriorities.length === 1 ? filterPriorities[0] : view?.priorities.length === 1 ? view.priorities[0] : emptyDraft.priority
-    return { ...emptyDraft, projectId, dueDate: patch.dueAt != null ? toInputDate(patch.dueAt) : dueDate, priority, title: patch.title ?? '', ...(patch.projectId ? { projectId: patch.projectId } : {}), ...(patch.priority ? { priority: patch.priority } : {}), customFields: Object.fromEntries(Object.entries(patch.customFields ?? {}).filter((entry): entry is [string, string] => entry[1] !== null)) }
+    const inheritedKind: TaskKind = patch.kind ?? resolveDefaultTaskKind(finalProjectId || null, projects, groups)
+    let dueDate = patch.dueAt != null ? toInputDate(patch.dueAt) : defaultDueDate
+    let dueTime = emptyDraft.dueTime
+    let recurrence = emptyDraft.recurrence
+    let repeatRule = emptyDraft.repeatRule
+    if (inheritedKind === 'idea') {
+      if (patch.dueAt == null) dueDate = ''
+    } else if (inheritedKind === 'habit') {
+      if (!dueDate) dueDate = toInputDate(Date.now())
+      dueTime = '23:59'
+      recurrence = 'daily'
+      repeatRule = { ...(repeatRuleFor('daily', null) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }), missPolicy: 'expire' }
+    } else if (inheritedKind === 'routine') {
+      if (!dueDate) dueDate = toInputDate(Date.now())
+      recurrence = 'weekly'
+    }
+    return {
+      ...emptyDraft,
+      kind: inheritedKind,
+      projectId: finalProjectId,
+      dueDate,
+      dueTime,
+      recurrence,
+      repeatRule,
+      priority,
+      title: patch.title ?? '',
+      ...(patch.priority ? { priority: patch.priority } : {}),
+      customFields: Object.fromEntries(Object.entries(patch.customFields ?? {}).filter((entry): entry is [string, string] => entry[1] !== null))
+    }
   }
   const startCreate = () => { setError(''); setDraft(createDraft()) }
   const [quickAddTitle, setQuickAddTitle] = useState('')
@@ -830,7 +876,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     finally { setBusy(false) }
   }
 
-  const startNewGroup = () => { setNewGroup(''); setDraftIcon(null); setDraftColor(null); setNewProject(null); setGroupRenaming(null); setProjectEditing(null); setError('') }
+  const startNewGroup = () => { setNewGroup(''); setDraftIcon(null); setDraftColor(null); setDraftDefaultTaskKind(null); setNewProject(null); setGroupRenaming(null); setProjectEditing(null); setError('') }
   const startDisplayGroup = () => { setDisplayGroupDraft({ id: '', name: '' }); setError('') }
   const saveDisplayGroup = (name: string): string | void => {
     if (!displayGroupDraft) return
@@ -889,7 +935,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     layoutOrder.save(JSON.stringify([selection, recommended.groupMode, null]), [])
     setCollapsedGroups({}); clearFilters()
   }
-  const closeCollectionDialog = () => { setNewGroup(null); setNewProject(null); setGroupRenaming(null); setProjectEditing(null); setDraftIcon(null); setDraftColor(null); setError('') }
+  const closeCollectionDialog = () => { setNewGroup(null); setNewProject(null); setGroupRenaming(null); setProjectEditing(null); setDraftIcon(null); setDraftColor(null); setDraftDefaultTaskKind(null); setError('') }
   const collectionDialogOpen = newGroup !== null || newProject !== null || groupRenaming !== null || projectEditing !== null
 
   const orderedTasks = selection === 'done' ? (sortMode === 'manual' ? applyTaskOrder(doneVisible, taskOrder) : sortTasks(doneVisible, sortMode, now)) : sorted
@@ -1831,6 +1877,20 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           if (projectEditing) setProjectEditing({ ...projectEditing, groupId: id || null })
           else setProjectGroupId(id)
         }}
+        defaultTaskKind={projectEditing ? (projectEditing.defaultTaskKind ?? null) : groupRenaming ? (groupRenaming.defaultTaskKind ?? null) : draftDefaultTaskKind}
+        onDefaultTaskKindChange={kind => {
+          if (projectEditing) setProjectEditing({ ...projectEditing, defaultTaskKind: kind })
+          else if (groupRenaming) setGroupRenaming({ ...groupRenaming, defaultTaskKind: kind })
+          else setDraftDefaultTaskKind(kind)
+        }}
+        inheritedKindLabel={(() => {
+          const isProjectDialog = Boolean(projectEditing || newProject !== null)
+          if (!isProjectDialog) return undefined
+          const targetGroupId = projectEditing ? (projectEditing.groupId ?? null) : (projectGroupId || null)
+          const parentGroup = targetGroupId ? groups.find(g => g.id === targetGroupId) : undefined
+          const inherited = parentGroup?.defaultTaskKind ?? 'todo'
+          return TASK_KIND_LABELS[inherited]
+        })()}
         icon={projectEditing ? (projectEditing.icon ?? null) : groupRenaming ? (groupRenaming.icon ?? null) : draftIcon}
         color={projectEditing ? (projectEditing.color ?? null) : groupRenaming ? (groupRenaming.color ?? null) : draftColor}
         fallbackIcon={groupRenaming || newGroup !== null ? 'folder' : 'list'}

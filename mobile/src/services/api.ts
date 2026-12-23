@@ -377,6 +377,7 @@ export class ChopChopMobileClient {
       groupId?: string | null;
       isFavorite?: boolean;
       excludeFromUnplanned?: boolean;
+      defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
       archived?: boolean;
       icon?: string | null;
       color?: string | null;
@@ -407,7 +408,12 @@ export class ChopChopMobileClient {
 
   async updateGroup(
     id: string,
-    patch: { name?: string; icon?: string | null; color?: string | null }
+    patch: {
+      name?: string;
+      icon?: string | null;
+      color?: string | null;
+      defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
+    }
   ): Promise<TaskGroup> {
     return this.request(`/api/groups/${encodeURIComponent(id)}`, {
       method: 'PATCH',

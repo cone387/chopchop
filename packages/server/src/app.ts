@@ -391,6 +391,7 @@ export async function createChopChopApp(options: {
       groupId?: string | null
       isFavorite?: boolean
       excludeFromUnplanned?: boolean
+      defaultTaskKind?: import('@chopchop/shared').TaskKind | null
       archived?: boolean
       icon?: string | null
       color?: string | null
@@ -400,6 +401,7 @@ export async function createChopChopApp(options: {
     if (body.groupId !== undefined) project = await taskStore.moveProject(req.authUser!.id, id, body.groupId)
     if (body.isFavorite !== undefined) project = await taskStore.favoriteProject(req.authUser!.id, id, body.isFavorite)
     if (body.excludeFromUnplanned !== undefined) project = await taskStore.setProjectExcludeFromUnplanned(req.authUser!.id, id, body.excludeFromUnplanned)
+    if (body.defaultTaskKind !== undefined) project = await taskStore.setProjectDefaultTaskKind(req.authUser!.id, id, body.defaultTaskKind)
     if (body.archived !== undefined) {
       project = await taskStore.archiveProject(req.authUser!.id, id, body.archived)
       if (body.archived) await broadcastRemindersChanged(req.authUser!.id)
@@ -428,11 +430,19 @@ export async function createChopChopApp(options: {
   })
   app.patch('/api/groups/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    const body = req.body as { name?: string; icon?: string | null; color?: string | null }
+    const body = req.body as {
+      name?: string
+      icon?: string | null
+      color?: string | null
+      defaultTaskKind?: import('@chopchop/shared').TaskKind | null
+    }
     let g = null
     if (body.name !== undefined) g = await taskStore.renameGroup(req.authUser!.id, id, body.name)
     if (body.icon !== undefined || body.color !== undefined) {
       g = await taskStore.setGroupAppearance(req.authUser!.id, id, { icon: body.icon, color: body.color })
+    }
+    if (body.defaultTaskKind !== undefined) {
+      g = await taskStore.setGroupDefaultTaskKind(req.authUser!.id, id, body.defaultTaskKind)
     }
     broadcastTasksChanged(req.authUser!.id)
     return g

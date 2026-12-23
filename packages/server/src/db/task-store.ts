@@ -746,17 +746,48 @@ export class PostgresTaskStore {
     let recurrence = assertRecurrence(input.recurrence)
     let repeatRule = validateRepeatRule(input.repeatRule ?? null)
 
-    if (explicitKind === 'idea') {
+    let effectiveExplicitKind = explicitKind
+    if (effectiveExplicitKind === null && recurrence === 'none' && !repeatRule && projectId) {
+      const projRes = await this.pool.query<{
+        project_kind: string | null
+        exclude_from_unplanned: number | string | null
+        group_kind: string | null
+      }>(
+        `SELECT p.default_task_kind AS project_kind, p.exclude_from_unplanned, g.default_task_kind AS group_kind
+         FROM task_projects p
+         LEFT JOIN task_groups g ON g.user_id = p.user_id AND g.id = p.group_id
+         WHERE p.user_id = $1 AND p.id = $2`,
+        [userId, projectId]
+      )
+      const row = projRes.rows[0]
+      if (row) {
+        const projKind = row.project_kind && TASK_KINDS.includes(row.project_kind as TaskKind) ? (row.project_kind as TaskKind) : null
+        const grpKind = row.group_kind && TASK_KINDS.includes(row.group_kind as TaskKind) ? (row.group_kind as TaskKind) : null
+        const inherited: TaskKind = projKind ?? (Number(row.exclude_from_unplanned ?? 0) === 1 ? 'idea' : (grpKind ?? 'todo'))
+        if (inherited === 'idea') {
+          if (startAt == null && dueAt == null) effectiveExplicitKind = 'idea'
+        } else if (inherited === 'habit' || inherited === 'routine') {
+          effectiveExplicitKind = inherited
+        }
+      }
+    }
+
+    if (effectiveExplicitKind === 'idea') {
       startAt = null
       dueAt = null
       recurrence = 'none'
       repeatRule = null
-    } else if (explicitKind === 'habit') {
+    } else if (effectiveExplicitKind === 'habit') {
       if (recurrence === 'none') recurrence = 'daily'
       if (dueAt == null) dueAt = endOfLocalDay(now)
       const base = repeatRuleFor(recurrence, repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
       repeatRule = { ...base, missPolicy: 'expire' }
-    } else if (explicitKind === 'todo') {
+    } else if (effectiveExplicitKind === 'routine') {
+      if (recurrence === 'none') recurrence = 'daily'
+      if (dueAt == null) dueAt = endOfLocalDay(now)
+      const base = repeatRuleFor(recurrence, repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
+      repeatRule = { ...base, missPolicy: 'overdue' }
+    } else if (effectiveExplicitKind === 'todo') {
       recurrence = 'none'
       repeatRule = null
     }
@@ -766,7 +797,7 @@ export class PostgresTaskStore {
     const effectiveRule = repeatRuleFor(recurrence, repeatRule)
     if (effectiveRule && dueAt == null) throw new Error('设置重复任务前请先设置截止时间。')
 
-    const kind = resolveTaskKind({ kind: explicitKind ?? undefined, recurrence, repeatRule: effectiveRule })
+    const kind = resolveTaskKind({ kind: effectiveExplicitKind ?? undefined, recurrence, repeatRule: effectiveRule })
     const reminders = kind === 'idea' ? [] : buildRemindersForSave(input.reminderTimes, input.remindAt, [])
     const checklist = validateTaskChecklist(input.checklist)
     const source = validateTaskSource(input.source ?? null)
@@ -1336,12 +1367,15 @@ export class PostgresTaskStore {
   // ---- Projects ----
 
   private rowToProject(r: Record<string, unknown>): TaskProject {
+    const rawKind = r.default_task_kind != null ? String(r.default_task_kind) : null
+    const defaultTaskKind = rawKind && TASK_KINDS.includes(rawKind as TaskKind) ? (rawKind as TaskKind) : null
     return {
       id: String(r.id),
       name: String(r.name),
       groupId: r.group_id != null ? String(r.group_id) : null,
       isFavorite: Number(r.is_favorite) === 1,
       excludeFromUnplanned: Number(r.exclude_from_unplanned ?? 0) === 1,
+      defaultTaskKind,
       icon: r.icon != null ? String(r.icon) : null,
       color: r.color != null ? String(r.color) : null,
       ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
@@ -1402,6 +1436,17 @@ export class PostgresTaskStore {
     const res = await this.pool.query(
       `UPDATE task_projects SET exclude_from_unplanned = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
       [userId, id, exclude ? 1 : 0]
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('清单不存在。')
+    return this.rowToProject(r)
+  }
+
+  async setProjectDefaultTaskKind(userId: string, id: string, defaultTaskKind: TaskKind | null): Promise<TaskProject> {
+    const kind = assertKind(defaultTaskKind)
+    const res = await this.pool.query(
+      `UPDATE task_projects SET default_task_kind = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, kind]
     )
     const r = res.rows[0]
     if (!r) throw new Error('清单不存在。')
@@ -1483,9 +1528,12 @@ export class PostgresTaskStore {
   // ---- Groups ----
 
   private rowToGroup(r: Record<string, unknown>): TaskGroup {
+    const rawKind = r.default_task_kind != null ? String(r.default_task_kind) : null
+    const defaultTaskKind = rawKind && TASK_KINDS.includes(rawKind as TaskKind) ? (rawKind as TaskKind) : null
     return {
       id: String(r.id),
       name: String(r.name),
+      defaultTaskKind,
       icon: r.icon != null ? String(r.icon) : null,
       color: r.color != null ? String(r.color) : null
     }
@@ -1530,6 +1578,17 @@ export class PostgresTaskStore {
     const res = await this.pool.query(
       `UPDATE task_groups SET ${sets.join(', ')} WHERE user_id = $1 AND id = $2 RETURNING *`,
       params
+    )
+    const r = res.rows[0]
+    if (!r) throw new Error('分组不存在。')
+    return this.rowToGroup(r)
+  }
+
+  async setGroupDefaultTaskKind(userId: string, id: string, defaultTaskKind: TaskKind | null): Promise<TaskGroup> {
+    const kind = assertKind(defaultTaskKind)
+    const res = await this.pool.query(
+      `UPDATE task_groups SET default_task_kind = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, kind]
     )
     const r = res.rows[0]
     if (!r) throw new Error('分组不存在。')

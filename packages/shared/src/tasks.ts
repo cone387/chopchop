@@ -17,6 +17,24 @@ export function resolveTaskKind(task: Pick<TaskRecord, 'kind' | 'recurrence' | '
   }
   return 'todo'
 }
+export function resolveDefaultTaskKind(
+  projectId: string | null | undefined,
+  projects: Pick<TaskProject, 'id' | 'groupId' | 'defaultTaskKind' | 'excludeFromUnplanned'>[],
+  groups: Pick<TaskGroup, 'id' | 'defaultTaskKind'>[]
+): TaskKind {
+  const project = projectId ? projects.find(p => p.id === projectId) : undefined
+  if (project?.defaultTaskKind && TASK_KINDS.includes(project.defaultTaskKind)) {
+    return project.defaultTaskKind
+  }
+  if (project?.excludeFromUnplanned) return 'idea'
+  if (project?.groupId) {
+    const group = groups.find(g => g.id === project.groupId)
+    if (group?.defaultTaskKind && TASK_KINDS.includes(group.defaultTaskKind)) {
+      return group.defaultTaskKind
+    }
+  }
+  return 'todo'
+}
 export interface TaskChecklistItem { id: string; title: string; done: boolean; dueAt?: number | null; reminders?: TaskReminder[] }
 export interface TaskSource { kind: 'chat' | 'journal' | 'continuation'; id: string; label: string; date?: string }
 
@@ -52,6 +70,7 @@ export interface TaskGroup {
   name: string
   icon?: string | null
   color?: string | null
+  defaultTaskKind?: TaskKind | null
 }
 
 export interface TaskProject {
@@ -63,6 +82,7 @@ export interface TaskProject {
   name: string
   icon?: string | null
   color?: string | null
+  defaultTaskKind?: TaskKind | null
   archivedAt?: number
   createdAt: number
 }
@@ -448,6 +468,7 @@ export interface TasksAPI {
   createGroup(name: string): Promise<TaskGroup>
   renameGroup(id: string, name: string): Promise<TaskGroup>
   setGroupAppearance?(id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskGroup>
+  setGroupDefaultTaskKind?(id: string, defaultTaskKind: TaskKind | null): Promise<TaskGroup>
   deleteGroup(id: string, deleteContents?: boolean): Promise<void>
   moveProject(id: string, groupId: string | null): Promise<TaskProject>
   createProject(name: string, groupId?: string | null): Promise<TaskProject>
@@ -455,6 +476,7 @@ export interface TasksAPI {
   favoriteProject(id: string, favorite: boolean): Promise<TaskProject>
   setProjectExcludeFromUnplanned?(id: string, exclude: boolean): Promise<TaskProject>
   setProjectAppearance?(id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskProject>
+  setProjectDefaultTaskKind?(id: string, defaultTaskKind: TaskKind | null): Promise<TaskProject>
   archiveProject(id: string, archived: boolean): Promise<TaskProject>
   deleteProject(id: string): Promise<void>
   views(): Promise<TaskView[]>

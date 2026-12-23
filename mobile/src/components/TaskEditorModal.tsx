@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -22,6 +22,7 @@ import {
   RECURRENCE_LABELS,
   repeatDescription,
   repeatRuleFor,
+  resolveDefaultTaskKind,
   resolveTaskKind,
   type RepeatFrequency,
   type TaskChecklistItem,
@@ -123,7 +124,8 @@ function formatRemindSummary(offsets: number[]): string {
 export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEditorModalProps) {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { projects, fields, createTask, updateTask, completeTask, reopenTask, deleteTask } = useApp();
+  const { projects, groups, fields, createTask, updateTask, completeTask, reopenTask, deleteTask } = useApp();
+  const kindTouchedRef = useRef(false);
 
   const [kind, setKind] = useState<TaskKind>('todo');
   const [title, setTitle] = useState('');
@@ -147,6 +149,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
 
   useEffect(() => {
     if (!visible) return;
+    kindTouchedRef.current = false;
     if (task) {
       setKind(resolveTaskKind(task));
       setTitle(task.title);
@@ -167,16 +170,41 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setChecklist(task.checklist ? task.checklist.map(i => ({ ...i })) : []);
       setCustomFields({ ...(task.customFields ?? {}) });
     } else {
-      setKind(resolveTaskKind({ recurrence: seed?.recurrence ?? 'none', repeatRule: seed?.repeatRule ?? null }));
+      const seedProjectId = seed?.projectId ?? null;
+      const seedHasRecurrence = Boolean((seed?.recurrence && seed.recurrence !== 'none') || seed?.repeatRule);
+      const initialKind: TaskKind = seedHasRecurrence
+        ? resolveTaskKind({ recurrence: seed?.recurrence ?? 'none', repeatRule: seed?.repeatRule ?? null })
+        : resolveDefaultTaskKind(seedProjectId, projects, groups);
+      setKind(initialKind);
       setTitle(seed?.title ?? '');
       setNote(seed?.note ?? '');
       setPriority(seed?.priority ?? 'medium');
-      setProjectId(seed?.projectId ?? null);
-      setStartAt(seed?.startAt ?? null);
-      setDueAt(seed?.dueAt ?? null);
-      setReminderOffsets(extractReminderOffsets(seed?.dueAt ?? null, seed?.reminderTimes ?? []));
-      setRecurrence(seed?.recurrence ?? 'none');
-      setRepeatRule(seed?.repeatRule ?? null);
+      setProjectId(seedProjectId);
+      if (initialKind === 'idea') {
+        setStartAt(null);
+        setDueAt(null);
+        setReminderOffsets([]);
+        setRecurrence('none');
+        setRepeatRule(null);
+      } else if (initialKind === 'habit' && !seedHasRecurrence) {
+        setStartAt(null);
+        setDueAt(seed?.dueAt ?? endOfDay(Date.now()));
+        setReminderOffsets(extractReminderOffsets(seed?.dueAt ?? null, seed?.reminderTimes ?? []));
+        setRecurrence('daily');
+        setRepeatRule({ frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' });
+      } else if (initialKind === 'routine' && !seedHasRecurrence) {
+        setStartAt(seed?.startAt ?? null);
+        setDueAt(seed?.dueAt ?? endOfDay(Date.now()));
+        setReminderOffsets(extractReminderOffsets(seed?.dueAt ?? null, seed?.reminderTimes ?? []));
+        setRecurrence('weekly');
+        setRepeatRule(null);
+      } else {
+        setStartAt(seed?.startAt ?? null);
+        setDueAt(seed?.dueAt ?? null);
+        setReminderOffsets(extractReminderOffsets(seed?.dueAt ?? null, seed?.reminderTimes ?? []));
+        setRecurrence(seed?.recurrence ?? 'none');
+        setRepeatRule(seed?.repeatRule ?? null);
+      }
       setPreserveAnchor(false);
       setChecklist(
         seed?.checklist
@@ -255,9 +283,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
     setNewChecklistText('');
   };
 
-  const switchKind = (nextKind: TaskKind) => {
-    if (nextKind === kind) return;
-    void Haptics.selectionAsync();
+  const applyKindPreset = (nextKind: TaskKind) => {
     setKind(nextKind);
     if (nextKind === 'idea') {
       setStartAt(null);
@@ -292,6 +318,22 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
     setRepeatRule(
       nextRec === 'custom' && repeatRule ? { ...repeatRule, missPolicy: undefined } : null
     );
+  };
+
+  const switchKind = (nextKind: TaskKind) => {
+    if (nextKind === kind) return;
+    kindTouchedRef.current = true;
+    void Haptics.selectionAsync();
+    applyKindPreset(nextKind);
+  };
+
+  const selectProjectId = (nextProjectId: string | null) => {
+    void Haptics.selectionAsync();
+    setProjectId(nextProjectId);
+    if (!task && !kindTouchedRef.current) {
+      const inherited = resolveDefaultTaskKind(nextProjectId, projects, groups);
+      if (inherited !== kind) applyKindPreset(inherited);
+    }
   };
 
   const handleSave = async () => {
@@ -579,10 +621,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                     opacity: pressed ? 0.78 : 1,
                   },
                 ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setProjectId(null);
-                }}
+                onPress={() => selectProjectId(null)}
               >
                 <Text style={[styles.chipText, { color: projectId === null ? colors.accent : colors.textSecondary }]}>
                   收件箱
@@ -601,10 +640,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                         opacity: pressed ? 0.78 : 1,
                       },
                     ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setProjectId(p.id);
-                    }}
+                    onPress={() => selectProjectId(p.id)}
                   >
                     <IconBadge
                       icon={p.icon}

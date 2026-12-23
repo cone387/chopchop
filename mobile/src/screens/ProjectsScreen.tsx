@@ -19,8 +19,10 @@ import {
   isOverdue,
   isUnplanned,
   PRIORITY_LABELS,
+  TASK_KIND_LABELS,
   type TaskDueRange,
   type TaskGroup,
+  type TaskKind,
   type TaskPriority,
   type TaskProject,
   type TaskSelectField,
@@ -82,12 +84,14 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
   const [projGroupId, setProjGroupId] = useState<string | null>(null);
   const [projIcon, setProjIcon] = useState<string | null>(null);
   const [projColor, setProjColor] = useState<string | null>(null);
+  const [projDefaultKind, setProjDefaultKind] = useState<TaskKind | null>(null);
 
   // Group edit modal
   const [editingGroup, setEditingGroup] = useState<TaskGroup | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupIcon, setGroupIcon] = useState<string | null>(null);
   const [groupColor, setGroupColor] = useState<string | null>(null);
+  const [groupDefaultKind, setGroupDefaultKind] = useState<TaskKind | null>(null);
 
   // Custom View modal
   const [viewModalOpen, setViewModalOpen] = useState(false);
@@ -124,6 +128,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
     setProjGroupId(proj.groupId ?? null);
     setProjIcon(proj.icon ?? null);
     setProjColor(proj.color ?? null);
+    setProjDefaultKind(proj.defaultTaskKind ?? null);
   };
 
   const openGroupEditor = (group: TaskGroup) => {
@@ -131,6 +136,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
     setGroupName(group.name);
     setGroupIcon(group.icon ?? null);
     setGroupColor(group.color ?? null);
+    setGroupDefaultKind(group.defaultTaskKind ?? null);
   };
 
   const openViewEditor = (view: TaskView | null) => {
@@ -555,6 +561,42 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                   );
                 })}
               </View>
+              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>默认任务类型</Text>
+              <View style={styles.chipWrap}>
+                {([
+                  {
+                    id: null as TaskKind | null,
+                    label: (() => {
+                      const parent = projGroupId ? groups.find(g => g.id === projGroupId) : undefined;
+                      const inherited = parent?.defaultTaskKind ?? 'todo';
+                      return `跟随分组(${TASK_KIND_LABELS[inherited]})`;
+                    })(),
+                  },
+                  { id: 'todo' as TaskKind, label: TASK_KIND_LABELS.todo },
+                  { id: 'habit' as TaskKind, label: TASK_KIND_LABELS.habit },
+                  { id: 'routine' as TaskKind, label: TASK_KIND_LABELS.routine },
+                  { id: 'idea' as TaskKind, label: TASK_KIND_LABELS.idea },
+                ]).map(opt => {
+                  const active = projDefaultKind === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id ?? 'inherit'}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
+                          borderColor: active ? colors.accent : 'transparent',
+                        },
+                      ]}
+                      onPress={() => setProjDefaultKind(opt.id)}
+                    >
+                      <Text style={{ color: active ? colors.accent : colors.textPrimary, fontSize: 13 }}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
               {editingProject ? (
                 <View style={styles.toggleList}>
                   <Pressable
@@ -635,6 +677,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                       groupId: projGroupId,
                       icon: projIcon,
                       color: projColor,
+                      defaultTaskKind: projDefaultKind,
                     });
                     setEditingProject(null);
                   }}
@@ -677,6 +720,35 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                 onChangeIcon={setGroupIcon}
                 onChangeColor={setGroupColor}
               />
+              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>默认任务类型</Text>
+              <View style={styles.chipWrap}>
+                {([
+                  { id: null as TaskKind | null, label: '默认(待办)' },
+                  { id: 'todo' as TaskKind, label: TASK_KIND_LABELS.todo },
+                  { id: 'habit' as TaskKind, label: TASK_KIND_LABELS.habit },
+                  { id: 'routine' as TaskKind, label: TASK_KIND_LABELS.routine },
+                  { id: 'idea' as TaskKind, label: TASK_KIND_LABELS.idea },
+                ]).map(opt => {
+                  const active = groupDefaultKind === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id ?? 'default'}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
+                          borderColor: active ? colors.accent : 'transparent',
+                        },
+                      ]}
+                      onPress={() => setGroupDefaultKind(opt.id)}
+                    >
+                      <Text style={{ color: active ? colors.accent : colors.textPrimary, fontSize: 13 }}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
               <View style={styles.dialogActions}>
                 <Pressable style={styles.dialogBtn} onPress={() => setEditingGroup(null)}>
                   <Text style={{ color: colors.textSecondary }}>取消</Text>
@@ -690,6 +762,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                       ...(!editingGroup.isDefault && nameTrim ? { name: nameTrim } : {}),
                       icon: groupIcon,
                       color: groupColor,
+                      defaultTaskKind: groupDefaultKind,
                     });
                     setEditingGroup(null);
                   }}

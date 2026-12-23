@@ -1321,6 +1321,8 @@ export class ChopChopClient {
         this.guestMode ? this.guestStore.patchProject(id, { isFavorite: favorite }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ isFavorite: favorite }) }),
       setProjectExcludeFromUnplanned: async (id: string, exclude: boolean) =>
         this.guestMode ? this.guestStore.patchProject(id, { excludeFromUnplanned: exclude }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ excludeFromUnplanned: exclude }) }),
+      setProjectDefaultTaskKind: async (id: string, defaultTaskKind: import('@chopchop/shared').TaskKind | null) =>
+        this.guestMode ? this.guestStore.patchProject(id, { defaultTaskKind }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ defaultTaskKind }) }),
       setProjectAppearance: async (id: string, appearance: { icon?: string | null; color?: string | null }) =>
         this.guestMode ? this.guestStore.patchProject(id, appearance) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       archiveProject: async (id: string, archived: boolean) =>
@@ -1340,6 +1342,8 @@ export class ChopChopClient {
         this.guestMode ? this.guestStore.patchGroup(id, { name }) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
       setGroupAppearance: async (id: string, appearance: { icon?: string | null; color?: string | null }) =>
         this.guestMode ? this.guestStore.patchGroup(id, appearance) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
+      setGroupDefaultTaskKind: async (id: string, defaultTaskKind: import('@chopchop/shared').TaskKind | null) =>
+        this.guestMode ? this.guestStore.patchGroup(id, { defaultTaskKind }) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ defaultTaskKind }) }),
       deleteGroup: async (id: string, deleteContents?: boolean) => {
         if (this.guestMode) {
           this.guestStore.deleteGroup(id, deleteContents)

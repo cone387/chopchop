@@ -1,5 +1,5 @@
 import { useEffect, useRef, type FormEvent } from 'react'
-import { ICON_CATEGORIES, ICON_COLOR_OPTIONS, type IconColorId, type IconId, type TaskGroup } from '@chopchop/shared'
+import { ICON_CATEGORIES, ICON_COLOR_OPTIONS, TASK_KIND_LABELS, type IconColorId, type IconId, type TaskGroup, type TaskKind } from '@chopchop/shared'
 import CollectionIcon from './CollectionIcon'
 import ThemedSelect from '../common/ThemedSelect'
 
@@ -10,6 +10,9 @@ interface Props {
   groups?: TaskGroup[]
   groupId?: string
   onGroupChange?: (id: string) => void
+  defaultTaskKind?: TaskKind | null
+  onDefaultTaskKindChange?: (kind: TaskKind | null) => void
+  inheritedKindLabel?: string
   icon?: string | null
   color?: string | null
   fallbackIcon?: IconId
@@ -31,6 +34,9 @@ export default function TaskCollectionDialog({
   groups,
   groupId,
   onGroupChange,
+  defaultTaskKind,
+  onDefaultTaskKindChange,
+  inheritedKindLabel,
   icon,
   color,
   fallbackIcon = 'list',
@@ -101,6 +107,23 @@ export default function TaskCollectionDialog({
                 value={groupId ?? ''}
                 options={groups.map(group => ({ value: group.id, label: group.name }))}
                 onChange={val => onGroupChange?.(val)}
+              />
+            </div>
+          )}
+          {onDefaultTaskKindChange && (
+            <div className="tasks-collection-group-field">
+              <span>默认任务类型</span>
+              <ThemedSelect
+                ariaLabel="默认任务类型"
+                value={defaultTaskKind ?? ''}
+                options={[
+                  { value: '', label: inheritedKindLabel ? `跟随分组（当前：${inheritedKindLabel}）` : '默认（待办）' },
+                  { value: 'todo', label: `${TASK_KIND_LABELS.todo} — 普通单次任务` },
+                  { value: 'habit', label: `${TASK_KIND_LABELS.habit} — 周期打卡，过期记未完成` },
+                  { value: 'routine', label: `${TASK_KIND_LABELS.routine} — 周期必办，过期保留提醒` },
+                  { value: 'idea', label: `${TASK_KIND_LABELS.idea} — 不排期、不计入待规划` }
+                ]}
+                onChange={val => onDefaultTaskKindChange((val || null) as TaskKind | null)}
               />
             </div>
           )}
