@@ -1,9 +1,9 @@
 import type { TaskRecord, TaskSelectField, TasksAPI, RemindChoiceId } from '@chopchop/shared'
 import { REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
-import { repeatRuleFor, validateReminderTimes } from '@chopchop/shared'
+import { repeatRuleFor, resolveTaskKind, validateReminderTimes } from '@chopchop/shared'
 import { draftDueAt, draftReminderTimes, draftScheduleFromTask } from './taskDraftScheduling'
 import type { TaskDraft as Draft } from './TaskEditorDialog'
-export const emptyDraft: Draft = { id: '', title: '', note: '', projectId: '', priority: 'medium', startDate: '', startTime: '09:00', dueDate: '', dueTime: '09:00', remind: 'due', recurrence: 'none', customFields: {} }
+export const emptyDraft: Draft = { id: '', kind: 'todo', title: '', note: '', projectId: '', priority: 'medium', startDate: '', startTime: '09:00', dueDate: '', dueTime: '09:00', remind: 'due', recurrence: 'none', customFields: {} }
 export const toInputDate = (at: number): string => {
   const date = new Date(at)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -17,6 +17,7 @@ const remindChoiceFromTask = (task: TaskRecord): RemindChoiceId => {
 }
 export const draftFromTask = (task: TaskRecord): Draft => ({
   id: task.id,
+  kind: resolveTaskKind(task),
   expectedUpdatedAt: task.updatedAt,
   ...draftScheduleFromTask(task), originalDueAt: task.dueAt, originalStartAt: task.startAt, recurrenceIndex: task.recurrenceIndex, recurrenceAnchorAt: task.recurrenceAnchorAt,
   title: task.title,
@@ -49,6 +50,7 @@ export async function saveTaskDraft(draft: Draft, fields: TaskSelectField[], api
     const remindAt = reminderTimes[0] ?? null
     const customFields = Object.fromEntries(fields.map(field => [field.id, draft.customFields[field.id] ?? null]))
   const input = {
+    kind: draft.kind ?? resolveTaskKind({ kind: draft.kind, recurrence: draft.recurrence, repeatRule: effectiveRepeatRule }),
     title,
     note: draft.note,
     projectId: draft.projectId || null,

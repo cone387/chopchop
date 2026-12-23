@@ -22,9 +22,11 @@ import {
   RECURRENCE_LABELS,
   repeatDescription,
   repeatRuleFor,
+  resolveTaskKind,
   type RepeatFrequency,
   type TaskChecklistItem,
   type TaskCreateInput,
+  type TaskKind,
   type TaskPriority,
   type TaskRecord,
   type TaskRecurrence,
@@ -123,6 +125,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   const { colors } = useTheme();
   const { projects, fields, createTask, updateTask, completeTask, reopenTask, deleteTask } = useApp();
 
+  const [kind, setKind] = useState<TaskKind>('todo');
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('medium');
@@ -145,6 +148,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   useEffect(() => {
     if (!visible) return;
     if (task) {
+      setKind(resolveTaskKind(task));
       setTitle(task.title);
       setNote(task.note);
       setPriority(task.priority);
@@ -163,6 +167,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setChecklist(task.checklist ? task.checklist.map(i => ({ ...i })) : []);
       setCustomFields({ ...(task.customFields ?? {}) });
     } else {
+      setKind(resolveTaskKind({ recurrence: seed?.recurrence ?? 'none', repeatRule: seed?.repeatRule ?? null }));
       setTitle(seed?.title ?? '');
       setNote(seed?.note ?? '');
       setPriority(seed?.priority ?? 'medium');
@@ -250,37 +255,82 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
     setNewChecklistText('');
   };
 
+  const switchKind = (nextKind: TaskKind) => {
+    if (nextKind === kind) return;
+    void Haptics.selectionAsync();
+    setKind(nextKind);
+    if (nextKind === 'idea') {
+      setStartAt(null);
+      setDueAt(null);
+      setReminderOffsets([]);
+      setRecurrence('none');
+      setRepeatRule(null);
+      setPickerMode(null);
+      setExpandedScheduleRow(null);
+      return;
+    }
+    if (nextKind === 'todo') {
+      setRecurrence('none');
+      setRepeatRule(null);
+      if (expandedScheduleRow === 'repeat') setExpandedScheduleRow(null);
+      return;
+    }
+    if (nextKind === 'habit') {
+      setStartAt(null);
+      const nextDue = dueAt ?? endOfDay(Date.now());
+      if (dueAt == null) setDueAt(nextDue);
+      const nextRec: TaskRecurrence = recurrence === 'none' ? 'daily' : recurrence;
+      setRecurrence(nextRec);
+      const base = repeatRuleFor(nextRec, repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const };
+      setRepeatRule({ ...base, missPolicy: 'expire' });
+      return;
+    }
+    const nextDue = dueAt ?? endOfDay(Date.now());
+    if (dueAt == null) setDueAt(nextDue);
+    const nextRec: TaskRecurrence = recurrence === 'none' ? 'weekly' : recurrence;
+    setRecurrence(nextRec);
+    setRepeatRule(
+      nextRec === 'custom' && repeatRule ? { ...repeatRule, missPolicy: undefined } : null
+    );
+  };
+
   const handleSave = async () => {
     const trimmed = title.trim();
     if (!trimmed) {
       Alert.alert('提示', '请输入任务标题');
       return;
     }
-    if (startAt != null && dueAt != null && startAt > dueAt) {
+    if (kind !== 'idea' && startAt != null && dueAt != null && startAt > dueAt) {
       Alert.alert('提示', '开始时间不能晚于截止时间');
       return;
     }
     setSaving(true);
     try {
-      const reminderTimes = dueAt != null
-        ? [...new Set(reminderOffsets.map(offset => Math.round(dueAt - offset)))].sort((a, b) => a - b)
+      const effectiveDueAt = kind === 'idea' ? null : dueAt;
+      const effectiveStartAt = kind === 'idea' || kind === 'habit' ? null : startAt;
+      const reminderTimes = effectiveDueAt != null
+        ? [...new Set(reminderOffsets.map(offset => Math.round(effectiveDueAt - offset)))].sort((a, b) => a - b)
         : [];
       const computedRemindAt = reminderTimes[0] ?? null;
-      const finalRecurrence: TaskRecurrence = dueAt ? recurrence : 'none';
+      const finalRecurrence: TaskRecurrence =
+        kind === 'idea' || kind === 'todo' ? 'none' : effectiveDueAt ? recurrence : 'none';
       const finalRepeatRule: TaskRepeatRule | null =
-        dueAt && finalRecurrence === 'custom'
-          ? ensureCustomRule()
-          : dueAt && finalRecurrence !== 'none' && repeatRule?.missPolicy === 'expire'
-            ? repeatRuleFor(finalRecurrence, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' })
-            : null;
+        finalRecurrence === 'none'
+          ? null
+          : finalRecurrence === 'custom'
+            ? { ...ensureCustomRule(), ...(kind === 'habit' ? { missPolicy: 'expire' as const } : { missPolicy: undefined }) }
+            : kind === 'habit'
+              ? repeatRuleFor(finalRecurrence, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' })
+              : null;
       if (task) {
         const input: TaskUpdateInput = {
+          kind,
           title: trimmed,
           note,
           priority,
           projectId,
-          startAt,
-          dueAt,
+          startAt: effectiveStartAt,
+          dueAt: effectiveDueAt,
           remindAt: computedRemindAt,
           reminderTimes,
           recurrence: finalRecurrence,
@@ -292,12 +342,13 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
         await updateTask(task.id, input);
       } else {
         const input: TaskCreateInput = {
+          kind,
           title: trimmed,
           note: note || undefined,
           priority,
           projectId,
-          startAt: startAt ?? undefined,
-          dueAt,
+          startAt: effectiveStartAt ?? undefined,
+          dueAt: effectiveDueAt,
           remindAt: computedRemindAt,
           reminderTimes: reminderTimes.length ? reminderTimes : undefined,
           recurrence: finalRecurrence,
@@ -393,11 +444,65 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
           contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom + 28, 44) }]}
           keyboardShouldPersistTaps="handled"
         >
+          {/* Task Kind Mode Switcher */}
+          <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border, paddingVertical: 10, gap: 6 }]}>
+            <View style={{ flexDirection: 'row', backgroundColor: colors.bgSecondary, borderRadius: 10, padding: 3, gap: 3 }}>
+              {(
+                [
+                  { id: 'todo', label: '待办' },
+                  { id: 'habit', label: '习惯' },
+                  { id: 'routine', label: '周期必办' },
+                  { id: 'idea', label: '愿望' },
+                ] as { id: TaskKind; label: string }[]
+              ).map(opt => {
+                const active = kind === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 7,
+                      borderRadius: 8,
+                      alignItems: 'center',
+                      backgroundColor: active ? colors.bgCard : 'transparent',
+                    }}
+                    onPress={() => switchKind(opt.id)}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: active ? '700' : '500',
+                        color: active ? colors.accent : colors.textSecondary,
+                      }}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={{ fontSize: 11, color: colors.textMuted, lineHeight: 15 }}>
+              {kind === 'habit'
+                ? '自动按周期生成，过了当天记为未完成并计入习惯统计，不触发超时提醒。'
+                : kind === 'routine'
+                  ? '周期性必办事项，过期将保留在「已超时」提醒补办。'
+                  : kind === 'idea'
+                    ? '随手记录的愿望或想法，不排期、不计入「未规划」。'
+                    : '普通单次待办，可按需排期或留在未规划中。'}
+            </Text>
+          </View>
+
           {/* Title & Note */}
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <TextInput
               style={[styles.titleInput, { color: colors.textPrimary }]}
-              placeholder="任务标题"
+              placeholder={
+                kind === 'habit'
+                  ? '例如：每日必读、冥想、晚间总结…'
+                  : kind === 'idea'
+                    ? '记录一个想法或愿望…'
+                    : '任务标题'
+              }
               placeholderTextColor={colors.textMuted}
               value={title}
               onChangeText={setTitle}
@@ -415,7 +520,8 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
             />
           </View>
 
-          {/* Priority (equal-width 3-column selector) */}
+          {/* Priority (hidden for idea & habit to keep form minimal) */}
+          {kind !== 'idea' && kind !== 'habit' ? (
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <Text style={[styles.label, { color: colors.textMuted }]}>优先级</Text>
             <View style={styles.priorityRow}>
@@ -454,6 +560,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               })}
             </View>
           </View>
+          ) : null}
 
           {/* Project (compact single-row horizontal scroll) */}
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
@@ -515,10 +622,11 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
             </ScrollView>
           </View>
 
-          {/* Due Date & Time */}
+          {/* Due Date & Time (hidden for idea) */}
+          {kind !== 'idea' ? (
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.label, { color: colors.textMuted }]}>截止时间</Text>
+              <Text style={[styles.label, { color: colors.textMuted }]}>{kind === 'habit' ? '打卡时间' : '截止时间'}</Text>
               {dueSummary ? (
                 <Text style={[styles.valueText, { color: dueSummary.isOverdue ? colors.danger : colors.accent }]}>
                   {dueSummary.text}
@@ -598,7 +706,9 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               </View>
             ) : null}
 
-            {/* Optional Start Date/Time for multi-day tasks */}
+            {/* Optional Start Date/Time for multi-day tasks (hidden for habit) */}
+            {kind !== 'habit' ? (
+            <>
             <View style={[styles.sep, { backgroundColor: colors.divider, marginTop: 10, marginBottom: 8 }]} />
             <Pressable
               style={styles.rowBetween}
@@ -685,10 +795,13 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                 ) : null}
               </View>
             ) : null}
+            </>
+            ) : null}
           </View>
+          ) : null}
 
           {/* Reminder & Recurrence (collapsible grouped rows instead of chip wall) */}
-          {dueAt != null ? (
+          {kind !== 'idea' && dueAt != null ? (
             <View style={[styles.groupedCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
               <Pressable
                 style={styles.scheduleRow}
@@ -757,6 +870,8 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                 </View>
               ) : null}
 
+              {kind === 'habit' || kind === 'routine' ? (
+              <>
               <View style={[styles.scheduleDivider, { backgroundColor: colors.divider }]} />
 
               <Pressable
@@ -766,7 +881,9 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                 <View style={[styles.scheduleIcon, { backgroundColor: colors.accentSoft }]}>
                   <Ionicons name="repeat-outline" size={16} color={colors.accent} />
                 </View>
-                <Text style={[styles.scheduleRowTitle, { color: colors.textPrimary }]}>重复规则</Text>
+                <Text style={[styles.scheduleRowTitle, { color: colors.textPrimary }]}>
+                  {kind === 'habit' ? '打卡频率' : '重复规则'}
+                </Text>
                 <Text
                   style={[
                     styles.scheduleRowValue,
@@ -1052,6 +1169,8 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                     </Pressable>
                   ) : null}
                 </View>
+              ) : null}
+              </>
               ) : null}
 
               {task && recurrence !== 'none' && dueAt !== task.dueAt ? (

@@ -1,8 +1,10 @@
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import {
+  TASK_KINDS,
   TASK_RECURRENCES,
   DUE_RANGE_LABELS,
+  resolveTaskKind,
   dashboardDays,
   isOverdue,
   isSubDayFrequency,
@@ -31,6 +33,7 @@ import {
   type TaskDueRange,
   type TaskFieldOption,
   type TaskGroup,
+  type TaskKind,
   type TaskGroupingQuery,
   type TaskListOptions,
   type TaskListResult,
@@ -119,6 +122,18 @@ const assertRecurrence = (recurrence: unknown): TaskRecurrence => {
   throw new Error('重复规则无效。')
 }
 
+const assertKind = (kind: unknown): TaskKind | null => {
+  if (kind === undefined || kind === null || kind === '') return null
+  if (typeof kind === 'string' && TASK_KINDS.includes(kind as TaskKind)) return kind as TaskKind
+  throw new Error('任务类型无效。')
+}
+
+function endOfLocalDay(ts: number): number {
+  const d = new Date(ts)
+  d.setHours(23, 59, 0, 0)
+  return d.getTime()
+}
+
 const assertViewName = (name: unknown): string => {
   const value = typeof name === 'string' ? name.trim() : ''
   if (!value) throw new Error('视图名称不能为空。')
@@ -175,6 +190,7 @@ function parseJsonSafe<T>(raw: unknown, fallback: T): T {
 interface RawTaskRow {
   user_id: string
   id: string
+  kind?: string | null
   title: string
   note: string | null
   project_id: string | null
@@ -206,8 +222,12 @@ function rowToTask(row: RawTaskRow): TaskRecord {
   const repeatRule = row.repeat_rule ? parseJsonSafe<TaskRepeatRule | null>(row.repeat_rule, null) : null
   const customFields = parseJsonSafe<Record<string, string>>(row.custom_fields, {})
   const source = row.source ? parseJsonSafe(row.source, null) : null
+  const recurrence = row.recurrence as TaskRecurrence
+  const explicitKind = row.kind && TASK_KINDS.includes(row.kind as TaskKind) ? (row.kind as TaskKind) : undefined
+  const kind = resolveTaskKind({ kind: explicitKind, recurrence, repeatRule })
   return {
     id: row.id,
+    kind,
     title: row.title,
     note: row.note ?? '',
     projectId: row.project_id,
@@ -720,16 +740,34 @@ export class PostgresTaskStore {
     const note = typeof input.note === 'string' ? input.note : ''
     const projectId = input.projectId ? String(input.projectId) : null
     const priority = assertPriority(input.priority)
-    const startAt = assertTimestamp(input.startAt, '开始时间')
-    const dueAt = assertTimestamp(input.dueAt, '截止时间')
+    const explicitKind = assertKind(input.kind)
+    let startAt = assertTimestamp(input.startAt, '开始时间')
+    let dueAt = assertTimestamp(input.dueAt, '截止时间')
+    let recurrence = assertRecurrence(input.recurrence)
+    let repeatRule = validateRepeatRule(input.repeatRule ?? null)
+
+    if (explicitKind === 'idea') {
+      startAt = null
+      dueAt = null
+      recurrence = 'none'
+      repeatRule = null
+    } else if (explicitKind === 'habit') {
+      if (recurrence === 'none') recurrence = 'daily'
+      if (dueAt == null) dueAt = endOfLocalDay(now)
+      const base = repeatRuleFor(recurrence, repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
+      repeatRule = { ...base, missPolicy: 'expire' }
+    } else if (explicitKind === 'todo') {
+      recurrence = 'none'
+      repeatRule = null
+    }
+
     if (startAt != null && dueAt != null && startAt > dueAt) throw new Error('开始时间不能晚于截止时间。')
 
-    const recurrence = assertRecurrence(input.recurrence)
-    const repeatRule = validateRepeatRule(input.repeatRule ?? null)
     const effectiveRule = repeatRuleFor(recurrence, repeatRule)
     if (effectiveRule && dueAt == null) throw new Error('设置重复任务前请先设置截止时间。')
 
-    const reminders = buildRemindersForSave(input.reminderTimes, input.remindAt, [])
+    const kind = resolveTaskKind({ kind: explicitKind ?? undefined, recurrence, repeatRule: effectiveRule })
+    const reminders = kind === 'idea' ? [] : buildRemindersForSave(input.reminderTimes, input.remindAt, [])
     const checklist = validateTaskChecklist(input.checklist)
     const source = validateTaskSource(input.source ?? null)
     const customFields: Record<string, string> = {}
@@ -746,18 +784,18 @@ export class PostgresTaskStore {
 
     const res = await this.pool.query<RawTaskRow>(
       `INSERT INTO tasks (
-        user_id, id, title, note, project_id, priority, status,
+        user_id, id, kind, title, note, project_id, priority, status,
         start_at, due_at, remind_at, remind_fired_at, next_remind_at,
         recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at,
         reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, 'open',
-        $7, $8, $9, $10, $11,
-        $12, $13, $14, 1, $15,
-        $16, $17, $18, $19, $20, $20, NULL
+        $1, $2, $3, $4, $5, $6, $7, 'open',
+        $8, $9, $10, $11, $12,
+        $13, $14, $15, 1, $16,
+        $17, $18, $19, $20, $21, $21, NULL
       ) RETURNING *`,
       [
-        userId, id, title, note, projectId, priority,
+        userId, id, kind, title, note, projectId, priority,
         startAt, dueAt, remindAt, remindFiredAt, nextRemindAt,
         recurrence, repeatRule ? JSON.stringify(repeatRule) : null, seriesId, dueAt,
         JSON.stringify(reminders), JSON.stringify(checklist), source ? JSON.stringify(source) : null,
@@ -785,16 +823,34 @@ export class PostgresTaskStore {
       const note = patch.note !== undefined ? (patch.note ?? '') : current.note
       const projectId = patch.projectId !== undefined ? (patch.projectId || null) : current.projectId
       const priority = patch.priority !== undefined ? assertPriority(patch.priority) : current.priority
-      const startAt = patch.startAt !== undefined ? assertTimestamp(patch.startAt, '开始时间') : (current.startAt ?? null)
-      const dueAt = patch.dueAt !== undefined ? assertTimestamp(patch.dueAt, '截止时间') : current.dueAt
+      const explicitKind = patch.kind !== undefined ? assertKind(patch.kind) : (current.kind ?? null)
+      let startAt = patch.startAt !== undefined ? assertTimestamp(patch.startAt, '开始时间') : (current.startAt ?? null)
+      let dueAt = patch.dueAt !== undefined ? assertTimestamp(patch.dueAt, '截止时间') : current.dueAt
+      let recurrence = patch.recurrence !== undefined ? assertRecurrence(patch.recurrence) : current.recurrence
+      let repeatRule = patch.repeatRule !== undefined ? validateRepeatRule(patch.repeatRule) : (current.repeatRule ?? null)
+
+      if (patch.kind === 'idea') {
+        startAt = null
+        dueAt = null
+        recurrence = 'none'
+        repeatRule = null
+      } else if (patch.kind === 'habit') {
+        if (recurrence === 'none') recurrence = 'daily'
+        if (dueAt == null) dueAt = endOfLocalDay(now)
+        const base = repeatRuleFor(recurrence, repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
+        repeatRule = { ...base, missPolicy: 'expire' }
+      } else if (patch.kind === 'todo') {
+        recurrence = 'none'
+        repeatRule = null
+      }
+
       if (startAt != null && dueAt != null && startAt > dueAt) throw new Error('开始时间不能晚于截止时间。')
 
-      const recurrence = patch.recurrence !== undefined ? assertRecurrence(patch.recurrence) : current.recurrence
-      const repeatRule = patch.repeatRule !== undefined ? validateRepeatRule(patch.repeatRule) : (current.repeatRule ?? null)
       const effectiveRule = repeatRuleFor(recurrence, repeatRule)
       if (effectiveRule && dueAt == null) throw new Error('设置重复任务前请先设置截止时间。')
 
-      const reminders = buildRemindersForSave(patch.reminderTimes, patch.remindAt, current.reminders ?? [])
+      const kind = resolveTaskKind({ kind: explicitKind ?? undefined, recurrence, repeatRule: effectiveRule })
+      const reminders = kind === 'idea' ? [] : buildRemindersForSave(patch.reminderTimes, patch.remindAt, current.reminders ?? [])
       const checklist = patch.checklist !== undefined ? validateTaskChecklist(patch.checklist) : (current.checklist ?? [])
       const source = patch.source !== undefined ? validateTaskSource(patch.source) : (current.source ?? null)
 
@@ -830,14 +886,14 @@ export class PostgresTaskStore {
 
       const updatedRes = await client.query<RawTaskRow>(
         `UPDATE tasks SET
-          title = $3, note = $4, project_id = $5, priority = $6,
-          start_at = $7, due_at = $8, remind_at = $9, remind_fired_at = $10, next_remind_at = $11,
-          recurrence = $12, repeat_rule = $13, recurrence_series_id = $14, recurrence_anchor_at = $15,
-          reminders = $16, checklist = $17, source = $18, custom_fields = $19, updated_at = $20
+          kind = $3, title = $4, note = $5, project_id = $6, priority = $7,
+          start_at = $8, due_at = $9, remind_at = $10, remind_fired_at = $11, next_remind_at = $12,
+          recurrence = $13, repeat_rule = $14, recurrence_series_id = $15, recurrence_anchor_at = $16,
+          reminders = $17, checklist = $18, source = $19, custom_fields = $20, updated_at = $21
         WHERE user_id = $1 AND id = $2
         RETURNING *`,
         [
-          userId, id, title, note, projectId, priority,
+          userId, id, kind, title, note, projectId, priority,
           startAt, dueAt, remindAt, remindFiredAt, nextRemindAt,
           recurrence, repeatRule ? JSON.stringify(repeatRule) : null, seriesId, anchorAt,
           JSON.stringify(reminders), JSON.stringify(checklist), source ? JSON.stringify(source) : null,
@@ -852,7 +908,7 @@ export class PostgresTaskStore {
         const ruleJson = JSON.stringify(effectiveRule)
         await client.query(
           `UPDATE tasks
-           SET repeat_rule = $3, updated_at = $4
+           SET kind = 'habit', repeat_rule = $3, updated_at = $4
            WHERE user_id = $1 AND recurrence_series_id = $2 AND status = 'open' AND id <> $5`,
           [userId, seriesId, ruleJson, now, id]
         )
@@ -935,18 +991,18 @@ export class PostgresTaskStore {
 
     const inserted = await client.query<RawTaskRow>(
       `INSERT INTO tasks (
-        user_id, id, title, note, project_id, priority, status,
+        user_id, id, kind, title, note, project_id, priority, status,
         start_at, due_at, remind_at, remind_fired_at, next_remind_at,
         recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at,
         reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, 'open',
-        $7, $8, $9, $10, $11,
-        $12, $13, $14, $15, $16,
-        $17, $18, $19, $20, $21, $21, NULL
+        $1, $2, $3, $4, $5, $6, $7, 'open',
+        $8, $9, $10, $11, $12,
+        $13, $14, $15, $16, $17,
+        $18, $19, $20, $21, $22, $22, NULL
       ) RETURNING *`,
       [
-        userId, nextId, task.title, task.note, task.projectId, task.priority,
+        userId, nextId, task.kind ?? null, task.title, task.note, task.projectId, task.priority,
         nextStart, nextDue, remindAt, remindFiredAt, nextRemindAt,
         task.recurrence, task.repeatRule ? JSON.stringify(task.repeatRule) : null, seriesId, nextIndex, anchor,
         JSON.stringify(nextReminders), JSON.stringify(nextChecklist), task.source ? JSON.stringify(task.source) : null,

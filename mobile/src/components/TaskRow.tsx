@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   RECURRENCE_LABELS,
   repeatDescription,
+  resolveTaskKind,
   type TaskProject,
   type TaskRecord,
   type TaskSelectField,
@@ -146,6 +147,7 @@ export default function TaskRow({
   const checklistDone = checklist.filter(i => i.done).length;
   const hasReminder = Boolean(task.remindAt || (task.reminders && task.reminders.length > 0));
   const hasRecurrence = task.recurrence && task.recurrence !== 'none';
+  const taskKind = resolveTaskKind(task);
 
   const fieldBadges = fields
     .map(f => {
@@ -338,6 +340,15 @@ export default function TaskRow({
             ) : null}
 
             <View style={styles.metaRow}>
+              {taskKind === 'habit' ? (
+                <View style={[styles.pill, { backgroundColor: colors.successSoft }]}>
+                  <Text style={[styles.pillText, { color: colors.success, fontWeight: '700' }]}>习惯</Text>
+                </View>
+              ) : taskKind === 'idea' ? (
+                <View style={[styles.pill, { backgroundColor: colors.warningSoft }]}>
+                  <Text style={[styles.pillText, { color: colors.warning, fontWeight: '700' }]}>愿望</Text>
+                </View>
+              ) : null}
               {dueInfo ? (
                 <View
                   style={[

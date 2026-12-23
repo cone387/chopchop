@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS task_views (
 CREATE TABLE IF NOT EXISTS tasks (
   user_id TEXT NOT NULL,
   id TEXT NOT NULL,
+  kind TEXT,
   title TEXT NOT NULL,
   note TEXT,
   project_id TEXT,
@@ -173,6 +174,8 @@ CREATE TABLE IF NOT EXISTS user_onboarding (
   user_id TEXT PRIMARY KEY,
   seeded_at BIGINT NOT NULL
 );
+
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS kind TEXT;
 `
 
 export async function initializeSchema(pool: Pool | PoolClient): Promise<void> {

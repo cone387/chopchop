@@ -2,6 +2,7 @@ import {
   isOverdue,
   PRIORITY_LABELS,
   repeatRuleFor,
+  resolveTaskKind,
   TASK_PRIORITY_ORDER,
   type TaskDueRange,
   type TaskProject,
@@ -115,6 +116,7 @@ export function matchesSelection(
     return task.dueAt != null && task.dueAt > todayEnd;
   }
   if (selection === 'unplanned') {
+    if (resolveTaskKind(task) === 'idea') return false;
     if (task.dueAt != null) return false;
     if (task.projectId && excludedProjectIds.has(task.projectId)) return false;
     return true;

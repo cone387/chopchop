@@ -2,6 +2,21 @@ import { nextTaskOccurrence, validateReminders, type TaskRecurrence, type TaskRe
 export type { TaskRecurrence, TaskRepeatRule, TaskReminder } from './taskScheduling.js'
 export type TaskPriority = 'high' | 'medium' | 'low'
 export type TaskStatus = 'open' | 'done'
+export type TaskKind = 'todo' | 'habit' | 'routine' | 'idea'
+export const TASK_KINDS: readonly TaskKind[] = ['todo', 'habit', 'routine', 'idea'] as const
+export const TASK_KIND_LABELS: Record<TaskKind, string> = {
+  todo: '待办',
+  habit: '习惯',
+  routine: '周期必办',
+  idea: '愿望 / 想法'
+}
+export function resolveTaskKind(task: Pick<TaskRecord, 'kind' | 'recurrence' | 'repeatRule'>): TaskKind {
+  if (task.kind && TASK_KINDS.includes(task.kind)) return task.kind
+  if (task.recurrence !== 'none') {
+    return task.repeatRule?.missPolicy === 'expire' ? 'habit' : 'routine'
+  }
+  return 'todo'
+}
 export interface TaskChecklistItem { id: string; title: string; done: boolean; dueAt?: number | null; reminders?: TaskReminder[] }
 export interface TaskSource { kind: 'chat' | 'journal' | 'continuation'; id: string; label: string; date?: string }
 
@@ -56,6 +71,7 @@ export interface TaskRecord {
   checklist?: TaskChecklistItem[]
   source?: TaskSource | null
   id: string
+  kind?: TaskKind
   title: string
   note: string
   projectId: string | null
@@ -81,6 +97,7 @@ export interface TaskRecord {
 export interface TaskCreateInput {
   checklist?: TaskChecklistItem[]
   source?: TaskSource | null
+  kind?: TaskKind
   title: string
   note?: string
   projectId?: string | null
@@ -97,6 +114,7 @@ export interface TaskCreateInput {
 export interface TaskUpdateInput {
   checklist?: TaskChecklistItem[]
   source?: TaskSource | null
+  kind?: TaskKind
   title?: string
   note?: string | null
   projectId?: string | null
@@ -199,6 +217,7 @@ export const DUE_RANGE_LABELS: Record<TaskDueRange, string> = {
 
 export interface TaskReminderPayload {
   id: string
+  kind?: TaskKind
   title: string
   dueAt: number | null
   priority: TaskPriority
@@ -453,6 +472,7 @@ export interface TasksAPI {
 }
 
 export function isUnplanned(task: TaskRecord): boolean {
+  if (resolveTaskKind(task) === 'idea') return false
   return task.status === 'open' && task.startAt == null && task.dueAt == null
 }
 

@@ -1,7 +1,7 @@
 import TaskScheduleSettings from './TaskScheduleSettings'
 import TaskCollectionDialog from './TaskCollectionDialog'
 import { draftDueAt, draftReminderTimes } from './taskDraftScheduling'
-import { repeatRuleFor } from '@chopchop/shared'
+import { repeatRuleFor, resolveTaskKind, TASK_KIND_LABELS, type TaskKind } from '@chopchop/shared'
 import TaskDateTimePicker from '../common/DateTimePicker'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
 import { useConfirm } from '../common/ConfirmProvider'
@@ -53,6 +53,7 @@ export interface TaskDraft {
   checklist?: TaskRecord['checklist']
   source?: TaskRecord['source']
   id: string
+  kind?: TaskKind
   expectedUpdatedAt?: number
   title: string
   note: string
@@ -218,9 +219,83 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
     if (due === null) return
     onChange({ ...draft, remind: 'none', reminderOffsets: [offset], reminderTimes: [] })
   }
+  const activeKind: TaskKind = resolveTaskKind({
+    kind: draft.kind,
+    recurrence: draft.recurrence,
+    repeatRule: draft.repeatRule
+  })
+
+  const switchKind = (nextKind: TaskKind) => {
+    if (busy || nextKind === activeKind) return
+    const todayStr = (() => {
+      const d = new Date()
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })()
+    if (nextKind === 'idea') {
+      onChange({
+        ...draft,
+        kind: 'idea',
+        startDate: '',
+        dueDate: '',
+        remind: 'none',
+        reminderOffsets: [],
+        reminderTimes: [],
+        recurrence: 'none',
+        repeatRule: null
+      })
+      return
+    }
+    if (nextKind === 'todo') {
+      onChange({
+        ...draft,
+        kind: 'todo',
+        recurrence: 'none',
+        repeatRule: null
+      })
+      return
+    }
+    if (nextKind === 'habit') {
+      const nextDueDate = draft.dueDate || todayStr
+      const nextDueTime = draft.dueDate ? draft.dueTime : '23:59'
+      const nextDueMs = new Date(`${nextDueDate}T${nextDueTime || '23:59'}`).getTime()
+      const nextRec: TaskRecurrence = draft.recurrence === 'none' ? 'daily' : draft.recurrence
+      const base = repeatRuleFor(nextRec, draft.repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
+      onChange({
+        ...draft,
+        kind: 'habit',
+        startDate: '',
+        dueDate: nextDueDate,
+        dueTime: nextDueTime,
+        recurrence: nextRec,
+        recurrenceIndex: 1,
+        recurrenceAnchorAt: nextDueMs,
+        repeatRule: { ...base, missPolicy: 'expire' }
+      })
+      return
+    }
+    const nextDueDate = draft.dueDate || todayStr
+    const nextDueTime = draft.dueDate ? draft.dueTime : '09:00'
+    const nextDueMs = new Date(`${nextDueDate}T${nextDueTime || '09:00'}`).getTime()
+    const nextRec: TaskRecurrence = draft.recurrence === 'none' ? 'weekly' : draft.recurrence
+    const cleanedRule =
+      nextRec === 'custom' && draft.repeatRule
+        ? { ...draft.repeatRule, missPolicy: undefined }
+        : null
+    onChange({
+      ...draft,
+      kind: 'routine',
+      dueDate: nextDueDate,
+      dueTime: nextDueTime,
+      recurrence: nextRec,
+      recurrenceIndex: 1,
+      recurrenceAnchorAt: nextDueMs,
+      repeatRule: cleanedRule
+    })
+  }
+
   const applyRecurrence = (recurrence: TaskRecurrence) => {
     if (recurrence !== 'none' && due === null) return
-    const keepExpire = draft.repeatRule?.missPolicy === 'expire'
+    const keepExpire = activeKind === 'habit' || draft.repeatRule?.missPolicy === 'expire'
     const nextRule =
       recurrence === 'none'
         ? null
@@ -274,11 +349,44 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
           }}>
         {error && <p role="alert" className="tasks-error">{error}</p>}
         {draft.source && <p className="tasks-composer-hint">来源：{draft.source.label}。{draft.id ? '可通过任务卡片回看原始内容。' : '创建后可回看来源；取消不会创建任务。'}</p>}
+        <div className="tasks-kind-bar">
+          <div className="tasks-kind-tabs" role="tablist" aria-label="任务类型">
+            {(['todo', 'habit', 'routine', 'idea'] as TaskKind[]).map(k => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                className="tasks-kind-tab"
+                data-kind={k}
+                aria-selected={activeKind === k}
+                disabled={busy}
+                onClick={() => switchKind(k)}
+              >
+                {TASK_KIND_LABELS[k]}
+              </button>
+            ))}
+          </div>
+          <p className="tasks-kind-hint">
+            {activeKind === 'habit'
+              ? '自动按周期生成，过了当天记为未完成并纳入习惯统计，不触发超时提醒。'
+              : activeKind === 'routine'
+                ? '周期性必办事项，过期将保留在「已超时」提醒补办。'
+                : activeKind === 'idea'
+                  ? '随手记录的愿望或想法，不排期、不计入「待规划」。'
+                  : '普通单次待办，可按需排期或留在待规划中。'}
+          </p>
+        </div>
         <div className="tasks-composer-content">
           <label className="tasks-composer-title">
             <span className="sr-only">标题</span>
             <input value={draft.title} disabled={busy} onChange={e => onChange({ ...draft, title: e.target.value })}
-              autoFocus aria-label="任务标题" placeholder={draft.id ? "任务标题" : "准备做些什么？"} />
+              autoFocus aria-label="任务标题" placeholder={
+                activeKind === 'habit'
+                  ? '例如：每日必读、冥想、晚间总结…'
+                  : activeKind === 'idea'
+                    ? '记录一个想法或愿望…'
+                    : draft.id ? '任务标题' : '准备做些什么？'
+              } />
           </label>
           <label className="tasks-composer-description">
             <span className="sr-only">任务描述</span>
@@ -330,102 +438,78 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
             <span>还没有可用清单，创建一个后即可保存任务。</span>
             <button type="button" disabled={busy} onClick={() => openProjectDialog(selectedGroup?.id ?? defaultGroupId)}>新建清单</button>
           </div>}
-          <div className="tasks-composer-prop-row">
-            <span className="tasks-composer-prop-label">优先级</span>
-            <div className="tasks-composer-prop-controls" role="group" aria-label="任务优先级">
-              {(['high', 'medium', 'low'] as TaskPriority[]).map(priority => (
-                <button key={priority} type="button" className="tasks-inline-option tasks-priority-block" disabled={busy}
-                  data-priority={priority} aria-pressed={draft.priority === priority}
-                  onClick={() => onChange({ ...draft, priority })}>
-                  {PRIORITY_LABELS[priority]}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="tasks-composer-prop-row">
-            <span className="tasks-composer-prop-label">时间</span>
-            <div className="tasks-composer-prop-controls">
-              <TaskDatePicker draft={draft} busy={busy} onChange={onChange} />
-            </div>
-          </div>
-          <div className="tasks-composer-prop-row">
-            <span className="tasks-composer-prop-label">提醒</span>
-            <div className="tasks-composer-prop-controls" role="group" aria-label="任务提醒">
-              <button type="button" className="tasks-inline-option" data-tone="neutral" disabled={busy}
-                aria-pressed={reminderTimes.length === 0}
-                onClick={() => applyQuickRemind(null)}>不提醒</button>
-              {REMIND_QUICK_PRESETS.map(preset => (
-                <button key={preset.id} type="button" className="tasks-inline-option" data-tone="reminder"
-                  disabled={busy || due === null} title={due === null ? '请先设置截止时间' : undefined}
-                  aria-pressed={activeRemindOffset === preset.offset}
-                  onClick={() => applyQuickRemind(preset.offset)}>{preset.label}</button>
-              ))}
-              <button type="button" className="tasks-inline-option" data-tone="reminder" disabled={busy}
-                aria-haspopup="dialog" aria-pressed={hasCustomReminder}
-                onClick={() => setScheduleDialog('reminder')}>
-                {customReminderLabel}
-              </button>
-            </div>
-          </div>
-          <div className="tasks-composer-prop-row">
-            <span className="tasks-composer-prop-label">重复</span>
-            <div className="tasks-composer-prop-controls" role="group" aria-label="任务重复">
-              {REPEAT_QUICK_CHOICES.map(choice => {
-                const isCustomBtn = choice.id === 'custom'
-                const isSpecialActive = isCustomBtn && !REPEAT_QUICK_IDS.has(draft.recurrence)
-                const label = isSpecialActive && draft.recurrence !== 'custom'
-                  ? RECURRENCE_LABELS[draft.recurrence]
-                  : choice.label
-                return (
-                  <button key={choice.id} type="button" className="tasks-inline-option"
-                    data-tone={choice.id === 'none' ? 'neutral' : 'repeat'}
-                    disabled={busy || (choice.id !== 'none' && due === null)}
-                    title={choice.id !== 'none' && due === null ? '请先设置截止时间' : undefined}
-                    aria-haspopup={isCustomBtn ? 'dialog' : undefined}
-                    aria-pressed={isCustomBtn ? isSpecialActive : draft.recurrence === choice.id}
-                    onClick={() => {
-                      if (isCustomBtn) {
-                        if (due === null) return
-                        if (REPEAT_QUICK_IDS.has(draft.recurrence)) applyRecurrence('custom')
-                        setScheduleDialog('repeat')
-                      } else {
-                        applyRecurrence(choice.id)
-                      }
-                    }}>{label}</button>
-                )
-              })}
-            </div>
-          </div>
-          {draft.recurrence !== 'none' && due !== null && (draft.recurrence !== 'custom' || draft.repeatRule?.basis !== 'completed') && (
+          {activeKind !== 'idea' && activeKind !== 'habit' && (
             <div className="tasks-composer-prop-row">
-              <span className="tasks-composer-prop-label" />
-              <label
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}
-                title="过期后自动记为未完成，不计入超时提醒，可在统计中查看达成率"
-              >
-                <input
-                  type="checkbox"
-                  checked={draft.repeatRule?.missPolicy === 'expire'}
-                  disabled={busy}
-                  onChange={e => {
-                    const expire = e.target.checked
-                    if (draft.recurrence === 'custom') {
-                      const base = draft.repeatRule ?? repeatRuleFor('daily', null)!
-                      onChange({
-                        ...draft,
-                        repeatRule: expire ? { ...base, missPolicy: 'expire' } : { ...base, missPolicy: undefined }
-                      })
-                    } else {
-                      const base = repeatRuleFor(draft.recurrence, null)
-                      onChange({
-                        ...draft,
-                        repeatRule: expire && base ? { ...base, missPolicy: 'expire' } : null
-                      })
-                    }
-                  }}
-                />
-                仅当期有效（习惯模式：过期自动记未完成，不触发超时提醒）
-              </label>
+              <span className="tasks-composer-prop-label">优先级</span>
+              <div className="tasks-composer-prop-controls" role="group" aria-label="任务优先级">
+                {(['high', 'medium', 'low'] as TaskPriority[]).map(priority => (
+                  <button key={priority} type="button" className="tasks-inline-option tasks-priority-block" disabled={busy}
+                    data-priority={priority} aria-pressed={draft.priority === priority}
+                    onClick={() => onChange({ ...draft, priority })}>
+                    {PRIORITY_LABELS[priority]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {activeKind !== 'idea' && (
+            <>
+              <div className="tasks-composer-prop-row">
+                <span className="tasks-composer-prop-label">{activeKind === 'habit' ? '打卡时间' : '时间'}</span>
+                <div className="tasks-composer-prop-controls">
+                  <TaskDatePicker draft={draft} busy={busy} onChange={onChange} />
+                </div>
+              </div>
+              <div className="tasks-composer-prop-row">
+                <span className="tasks-composer-prop-label">提醒</span>
+                <div className="tasks-composer-prop-controls" role="group" aria-label="任务提醒">
+                  <button type="button" className="tasks-inline-option" data-tone="neutral" disabled={busy}
+                    aria-pressed={reminderTimes.length === 0}
+                    onClick={() => applyQuickRemind(null)}>不提醒</button>
+                  {REMIND_QUICK_PRESETS.map(preset => (
+                    <button key={preset.id} type="button" className="tasks-inline-option" data-tone="reminder"
+                      disabled={busy || due === null} title={due === null ? '请先设置截止时间' : undefined}
+                      aria-pressed={activeRemindOffset === preset.offset}
+                      onClick={() => applyQuickRemind(preset.offset)}>{preset.label}</button>
+                  ))}
+                  <button type="button" className="tasks-inline-option" data-tone="reminder" disabled={busy}
+                    aria-haspopup="dialog" aria-pressed={hasCustomReminder}
+                    onClick={() => setScheduleDialog('reminder')}>
+                    {customReminderLabel}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+          {(activeKind === 'habit' || activeKind === 'routine') && (
+            <div className="tasks-composer-prop-row">
+              <span className="tasks-composer-prop-label">{activeKind === 'habit' ? '频率' : '重复'}</span>
+              <div className="tasks-composer-prop-controls" role="group" aria-label="任务重复">
+                {REPEAT_QUICK_CHOICES.filter(c => c.id !== 'none').map(choice => {
+                  const isCustomBtn = choice.id === 'custom'
+                  const isSpecialActive = isCustomBtn && !REPEAT_QUICK_IDS.has(draft.recurrence)
+                  const label = isSpecialActive && draft.recurrence !== 'custom'
+                    ? RECURRENCE_LABELS[draft.recurrence]
+                    : choice.label
+                  return (
+                    <button key={choice.id} type="button" className="tasks-inline-option"
+                      data-tone="repeat"
+                      disabled={busy || due === null}
+                      title={due === null ? '请先设置截止时间' : undefined}
+                      aria-haspopup={isCustomBtn ? 'dialog' : undefined}
+                      aria-pressed={isCustomBtn ? isSpecialActive : draft.recurrence === choice.id}
+                      onClick={() => {
+                        if (isCustomBtn) {
+                          if (due === null) return
+                          if (REPEAT_QUICK_IDS.has(draft.recurrence)) applyRecurrence('custom')
+                          setScheduleDialog('repeat')
+                        } else {
+                          applyRecurrence(choice.id)
+                        }
+                      }}>{label}</button>
+                  )
+                })}
+              </div>
             </div>
           )}
           {draft.id && draft.recurrence !== 'none' && due !== null && due !== draft.originalDueAt && (

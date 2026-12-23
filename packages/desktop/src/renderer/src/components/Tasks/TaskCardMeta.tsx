@@ -3,7 +3,7 @@ import type { EditableTaskField } from './TaskFieldEditor'
 import TaskCardChecklist from './TaskCardChecklist'
 import { repeatDescription } from '@chopchop/shared'
 import type { TaskProject, TaskRecord, TaskSelectField, TaskSource } from '@chopchop/shared'
-import { formatTaskDue, isOverdue, PRIORITY_LABELS } from '@chopchop/shared'
+import { formatTaskDue, isOverdue, PRIORITY_LABELS, resolveTaskKind } from '@chopchop/shared'
 
 export default function TaskCardMeta({ task, projects, fields, expandableFields = false, leadingSchedule, onEditField, onOpenProject, onSource }: { task: TaskRecord; projects: TaskProject[]; fields: TaskSelectField[]; expandableFields?: boolean; leadingSchedule?: ReactNode; onEditField?: (task: TaskRecord, field: EditableTaskField) => void; onOpenProject: (id: string) => void; onSource?: (source: TaskSource) => void }) {
   const [expanded, setExpanded] = useState(false)
@@ -14,10 +14,15 @@ export default function TaskCardMeta({ task, projects, fields, expandableFields 
     return option ? [`${field.name}：${option.name}`] : []
   })
   const overdueItems = task.checklist?.filter(item => !item.done && item.dueAt != null && item.dueAt < now.getTime()) ?? []
+  const kind = resolveTaskKind(task)
   return <span className="task-card-meta">
     <span className="task-card-properties">
       {leadingSchedule}
-      <button type="button" className={`task-card-priority task-card-priority-${task.priority} tasks-card-field-button`} aria-label={`修改 ${task.title} 的优先级`} onClick={() => onEditField?.(task, 'priority')}>{PRIORITY_LABELS[task.priority]}优先级</button>
+      {kind === 'habit' && <span className="task-card-kind-badge is-habit">习惯</span>}
+      {kind === 'idea' && <span className="task-card-kind-badge is-idea">愿望</span>}
+      {kind !== 'habit' && kind !== 'idea' && (
+        <button type="button" className={`task-card-priority task-card-priority-${task.priority} tasks-card-field-button`} aria-label={`修改 ${task.title} 的优先级`} onClick={() => onEditField?.(task, 'priority')}>{PRIORITY_LABELS[task.priority]}优先级</button>
+      )}
       {project && <button type="button" className="task-card-project" title={project.name} aria-label={`打开清单 ${project.name}`} onClick={() => onOpenProject(project.id)}>{project.name}</button>}
       {task.recurrence !== 'none' && <span className="task-card-detail task-card-detail-icon">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12.5 5.5A5 5 0 0 0 3.7 4.2M3.5 10.5a5 5 0 0 0 8.8 1.3" /><path d="M12.5 2.5v3h-3M3.5 13.5v-3h3" /></svg>
