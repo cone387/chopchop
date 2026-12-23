@@ -2546,6 +2546,27 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.tasks-move-project-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+}
+.tasks-collection-group-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+}
+.tasks-filter-row .cc-themed-select-trigger,
+.tasks-view-property .cc-themed-select-trigger,
+.tasks-collection-group-field .cc-themed-select-trigger,
+.tasks-move-project-row .cc-themed-select-trigger {
+  width: 100%;
+}
 .tasks-kind-bar {
   display: flex;
   flex-direction: column;
@@ -2758,7 +2779,28 @@
 }
 @container tasks-content (max-width: 720px) {
   .tasks-stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tasks-kind-bar {
+  .tasks-move-project-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+}
+.tasks-collection-group-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+}
+.tasks-filter-row .cc-themed-select-trigger,
+.tasks-view-property .cc-themed-select-trigger,
+.tasks-collection-group-field .cc-themed-select-trigger,
+.tasks-move-project-row .cc-themed-select-trigger {
+  width: 100%;
+}
+.tasks-kind-bar {
   display: flex;
   flex-direction: column;
   gap: 6px;

@@ -165,6 +165,143 @@
 #root .tasks-composer .tasks-select-options { border: 1px solid var(--border); }
 
 @media (prefers-reduced-motion: reduce) {
-  #root select, #root select::picker-icon, #root .tasks-select > summary { transition: none; }
+  #root select, #root select::picker-icon, #root .tasks-select > summary,
+  .cc-themed-select-trigger, .cc-themed-select-chevron, .cc-themed-select-menu { transition: none; animation: none; }
   #root select:open::picker(select) { animation: none; }
+}
+
+/* Fallback theme styling for any remaining native <select> / <option> on Chromium < 135 */
+#root select:not([multiple]):not([size]) option {
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+/* Custom theme-aware ThemedSelect (works identically on all Chromium / Electron versions) */
+.cc-themed-select-trigger {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--select-height);
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--select-radius);
+  background-color: var(--input-bg);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--font-md);
+  font-weight: 400;
+  line-height: var(--leading-normal);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.cc-themed-select-trigger.is-sm {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  font-size: var(--font-xs);
+  gap: 6px;
+}
+.cc-themed-select-trigger:enabled:hover,
+.cc-themed-select-trigger.is-open {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--input-border));
+  background-color: var(--hover-bg);
+}
+.cc-themed-select-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+.cc-themed-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.cc-themed-select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-themed-select-chevron {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  transition: transform 140ms ease, color 140ms ease;
+}
+.cc-themed-select-trigger.is-open .cc-themed-select-chevron {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.cc-themed-select-menu {
+  position: fixed;
+  z-index: 10050;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--select-radius);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: select-appear 120ms ease-out;
+}
+.cc-themed-select-option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--select-option-radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--font-sm);
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.cc-themed-select-menu.is-sm .cc-themed-select-option {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: var(--font-xs);
+}
+.cc-themed-select-option:enabled:hover,
+.cc-themed-select-option:enabled:focus-visible {
+  background: var(--hover-bg);
+  outline: none;
+}
+.cc-themed-select-option.is-selected {
+  color: var(--accent);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.cc-themed-select-option:disabled {
+  color: var(--text-muted);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cc-themed-select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-themed-select-check {
+  flex: 0 0 auto;
+  color: var(--accent);
 }

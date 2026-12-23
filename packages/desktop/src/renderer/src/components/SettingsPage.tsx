@@ -3,6 +3,7 @@ import type { AuthUser, UserCloudSettings } from '@chopchop/shared'
 import type { DesktopConfig, DesktopShortcutStatus, PaletteMode, UpdaterState } from '../../../preload/index.d'
 import ChopChopLogo from './ChopChopLogo'
 import { useConfirm } from './common/ConfirmProvider'
+import ThemedSelect from './common/ThemedSelect'
 import { applyTaskUiSettings, readTaskUiSettings } from './Tasks/taskUiStorage'
 import { chopchopClient, type NetworkState } from '../api/client'
 import {
@@ -487,18 +488,20 @@ export default function SettingsPage({
                     <div className="cc-setting-title">云端默认持续提醒间隔</div>
                     <div className="cc-setting-desc">新到期的提醒未处理时，每隔多久在所有端再次提醒（云端生效，单条提醒可在抽屉内单独调整）。</div>
                   </div>
-                  <select
+                  <ThemedSelect
                     className="cc-setting-select"
-                    value={cloudSettings.defaultReminderIntervalMinutes}
-                    onChange={e => void onUpdateCloudSettings({ defaultReminderIntervalMinutes: Number(e.target.value) })}
-                  >
-                    <option value={3}>每 3 分钟</option>
-                    <option value={5}>每 5 分钟</option>
-                    <option value={10}>每 10 分钟</option>
-                    <option value={15}>每 15 分钟</option>
-                    <option value={30}>每 30 分钟</option>
-                    <option value={60}>每 1 小时</option>
-                  </select>
+                    ariaLabel="云端默认持续提醒间隔"
+                    value={String(cloudSettings.defaultReminderIntervalMinutes)}
+                    options={[
+                      { value: '3', label: '每 3 分钟' },
+                      { value: '5', label: '每 5 分钟' },
+                      { value: '10', label: '每 10 分钟' },
+                      { value: '15', label: '每 15 分钟' },
+                      { value: '30', label: '每 30 分钟' },
+                      { value: '60', label: '每 1 小时' }
+                    ]}
+                    onChange={val => void onUpdateCloudSettings({ defaultReminderIntervalMinutes: Number(val) })}
+                  />
                 </div>
 
                 <div className="cc-setting-row">
@@ -506,16 +509,18 @@ export default function SettingsPage({
                     <div className="cc-setting-title">快捷延后默认时长</div>
                     <div className="cc-setting-desc">提醒抽屉中快捷延后按钮的默认时长。</div>
                   </div>
-                  <select
+                  <ThemedSelect
                     className="cc-setting-select"
-                    value={config.defaultSnoozeMinutes}
-                    onChange={e => void onUpdateConfig({ defaultSnoozeMinutes: Number(e.target.value) })}
-                  >
-                    <option value={5}>5 分钟</option>
-                    <option value={15}>15 分钟</option>
-                    <option value={30}>30 分钟</option>
-                    <option value={60}>1 小时</option>
-                  </select>
+                    ariaLabel="快捷延后默认时长"
+                    value={String(config.defaultSnoozeMinutes)}
+                    options={[
+                      { value: '5', label: '5 分钟' },
+                      { value: '15', label: '15 分钟' },
+                      { value: '30', label: '30 分钟' },
+                      { value: '60', label: '1 小时' }
+                    ]}
+                    onChange={val => void onUpdateConfig({ defaultSnoozeMinutes: Number(val) })}
+                  />
                 </div>
               </div>
 

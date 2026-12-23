@@ -67,6 +67,7 @@ export default function useTaskMenus(active: boolean) {
     }
     const closeOutside = (event: Event) => {
       if (!(event.target instanceof Node)) return
+      if (event.target instanceof Element && event.target.closest('.cc-themed-select-menu')) return
       for (const menu of openMenus()) if (!menu.contains(event.target)) closeMenu(menu)
     }
     const onClick = (event: MouseEvent) => {
@@ -101,7 +102,7 @@ export default function useTaskMenus(active: boolean) {
     const closeAll = () => { for (const menu of openMenus()) closeMenu(menu) }
     const onScroll = (event: Event) => {
       // Scrolling a long popup should not dismiss it; scrolling its page should.
-      if (event.target instanceof Element && event.target.closest('.tasks-item-menu-popover')) return
+      if (event.target instanceof Element && event.target.closest('.tasks-item-menu-popover, .cc-themed-select-menu')) return
       closeAll()
     }
     const onResize = () => { for (const menu of openMenus()) positionMenu(menu) }

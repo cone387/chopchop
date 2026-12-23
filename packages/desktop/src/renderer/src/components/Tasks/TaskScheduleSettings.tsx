@@ -1,4 +1,5 @@
 import DateTimePicker from '../common/DateTimePicker'
+import ThemedSelect from '../common/ThemedSelect'
 import { useState } from 'react'
 import {
   formatLunarDay,
@@ -382,14 +383,14 @@ export default function TaskScheduleSettings({
                 value={relAmount}
                 onChange={e => setRelAmount(Math.max(1, Math.min(relUnitSpec.max, Number(e.target.value) || 1)))}
               />
-              <select
-                aria-label="提前单位"
+              <ThemedSelect
+                size="sm"
+                ariaLabel="提前单位"
                 disabled={due === null || reminders.length >= 5}
                 value={relUnit}
-                onChange={e => setRelUnit(e.target.value as (typeof RELATIVE_UNITS)[number]['id'])}
-              >
-                {RELATIVE_UNITS.map(u => <option key={u.id} value={u.id}>{u.label}</option>)}
-              </select>
+                options={RELATIVE_UNITS.map(u => ({ value: u.id, label: u.label }))}
+                onChange={val => setRelUnit(val as (typeof RELATIVE_UNITS)[number]['id'])}
+              />
               <button
                 type="button"
                 data-menu-keep-open
@@ -490,15 +491,13 @@ export default function TaskScheduleSettings({
                     changeRule({ interval: Math.max(1, Math.min(max, Number(e.target.value) || 1)) })
                   }}
                 />
-                <select
-                  aria-label="重复频率"
+                <ThemedSelect
+                  size="sm"
+                  ariaLabel="重复频率"
                   value={resolvedRule.frequency}
-                  onChange={e => switchFrequency(e.target.value as RepeatFrequency)}
-                >
-                  {(activeRepeatTab === 'completed' ? COMPLETED_UNITS : SCHEDULED_UNITS).map(u => (
-                    <option key={u.id} value={u.id}>{u.label}</option>
-                  ))}
-                </select>
+                  options={(activeRepeatTab === 'completed' ? COMPLETED_UNITS : SCHEDULED_UNITS).map(u => ({ value: u.id, label: u.label }))}
+                  onChange={val => switchFrequency(val as RepeatFrequency)}
+                />
               </div>
 
               {/* Scheduled: Sub-day & Daily skip options */}
@@ -579,20 +578,20 @@ export default function TaskScheduleSettings({
                     <>
                       <div className="tasks-repeat-interval">
                         <span>每月</span>
-                        <select
-                          aria-label="每月第几个"
-                          value={(resolvedRule.nthWeekday ?? defaultNth).ordinal}
-                          onChange={e => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), ordinal: Number(e.target.value) } })}
-                        >
-                          {ORDINALS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                        <select
-                          aria-label="星期几"
-                          value={(resolvedRule.nthWeekday ?? defaultNth).weekday}
-                          onChange={e => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), weekday: Number(e.target.value) } })}
-                        >
-                          {WEEKDAYS.map(w => <option key={w.id} value={w.id}>周{w.label}</option>)}
-                        </select>
+                        <ThemedSelect
+                          size="sm"
+                          ariaLabel="每月第几个"
+                          value={String((resolvedRule.nthWeekday ?? defaultNth).ordinal)}
+                          options={ORDINALS.map(o => ({ value: String(o.value), label: o.label }))}
+                          onChange={val => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), ordinal: Number(val) } })}
+                        />
+                        <ThemedSelect
+                          size="sm"
+                          ariaLabel="星期几"
+                          value={String((resolvedRule.nthWeekday ?? defaultNth).weekday)}
+                          options={WEEKDAYS.map(w => ({ value: String(w.id), label: `周${w.label}` }))}
+                          onChange={val => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), weekday: Number(val) } })}
+                        />
                       </div>
                       <div className="tasks-repeat-checks">
                         <label><input type="checkbox" checked={Boolean(resolvedRule.skipHolidays)} onChange={e => changeRule({ skipHolidays: e.target.checked || undefined })} />跳过法定节假日</label>
@@ -600,17 +599,19 @@ export default function TaskScheduleSettings({
                     </>
                   )}
                   {resolvedRule.monthlyMode === 'workday' && (
-                    <label className="tasks-schedule-choice">
+                    <div className="tasks-schedule-choice">
                       <span>执行日</span>
-                      <select
-                        aria-label="每月工作日"
+                      <ThemedSelect
+                        size="sm"
+                        ariaLabel="每月工作日"
                         value={resolvedRule.monthWorkday ?? 'first'}
-                        onChange={e => changeRule({ monthWorkday: e.target.value as 'first' | 'last' })}
-                      >
-                        <option value="first">第一个工作日</option>
-                        <option value="last">最后一个工作日</option>
-                      </select>
-                    </label>
+                        options={[
+                          { value: 'first', label: '第一个工作日' },
+                          { value: 'last', label: '最后一个工作日' }
+                        ]}
+                        onChange={val => changeRule({ monthWorkday: val as 'first' | 'last' })}
+                      />
+                    </div>
                   )}
                 </>
               )}
@@ -642,43 +643,43 @@ export default function TaskScheduleSettings({
                   </div>
                   {(resolvedRule.yearlyMode ?? 'date') === 'date' && (
                     <>
-                      <label className="tasks-schedule-choice">
+                      <div className="tasks-schedule-choice">
                         <span>月份</span>
-                        <select
-                          aria-label="每年月份"
-                          value={resolvedRule.yearlyMonth ?? (dueDateObj.getMonth() + 1)}
-                          onChange={e => changeRule({ yearlyMonth: Number(e.target.value) })}
-                        >
-                          {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m} 月</option>)}
-                        </select>
-                      </label>
+                        <ThemedSelect
+                          size="sm"
+                          ariaLabel="每年月份"
+                          value={String(resolvedRule.yearlyMonth ?? (dueDateObj.getMonth() + 1))}
+                          options={Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))}
+                          onChange={val => changeRule({ yearlyMonth: Number(val) })}
+                        />
+                      </div>
                       <MonthDaysGrid days={resolvedRule.monthDays ?? [dueDateObj.getDate()]} onChange={monthDays => changeRule({ monthDays })} />
                     </>
                   )}
                   {resolvedRule.yearlyMode === 'weekday' && (
                     <>
                       <div className="tasks-repeat-interval">
-                        <select
-                          aria-label="每年月份"
-                          value={resolvedRule.yearlyMonth ?? (dueDateObj.getMonth() + 1)}
-                          onChange={e => changeRule({ yearlyMonth: Number(e.target.value) })}
-                        >
-                          {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}月</option>)}
-                        </select>
-                        <select
-                          aria-label="第几个"
-                          value={(resolvedRule.nthWeekday ?? defaultNth).ordinal}
-                          onChange={e => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), ordinal: Number(e.target.value) } })}
-                        >
-                          {ORDINALS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                        <select
-                          aria-label="星期几"
-                          value={(resolvedRule.nthWeekday ?? defaultNth).weekday}
-                          onChange={e => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), weekday: Number(e.target.value) } })}
-                        >
-                          {WEEKDAYS.map(w => <option key={w.id} value={w.id}>周{w.label}</option>)}
-                        </select>
+                        <ThemedSelect
+                          size="sm"
+                          ariaLabel="每年月份"
+                          value={String(resolvedRule.yearlyMonth ?? (dueDateObj.getMonth() + 1))}
+                          options={Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1}月` }))}
+                          onChange={val => changeRule({ yearlyMonth: Number(val) })}
+                        />
+                        <ThemedSelect
+                          size="sm"
+                          ariaLabel="第几个"
+                          value={String((resolvedRule.nthWeekday ?? defaultNth).ordinal)}
+                          options={ORDINALS.map(o => ({ value: String(o.value), label: o.label }))}
+                          onChange={val => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), ordinal: Number(val) } })}
+                        />
+                        <ThemedSelect
+                          size="sm"
+                          ariaLabel="星期几"
+                          value={String((resolvedRule.nthWeekday ?? defaultNth).weekday)}
+                          options={WEEKDAYS.map(w => ({ value: String(w.id), label: `周${w.label}` }))}
+                          onChange={val => changeRule({ nthWeekday: { ...(resolvedRule.nthWeekday ?? defaultNth), weekday: Number(val) } })}
+                        />
                       </div>
                       <div className="tasks-repeat-checks">
                         <label><input type="checkbox" checked={Boolean(resolvedRule.skipHolidays)} onChange={e => changeRule({ skipHolidays: e.target.checked || undefined })} />跳过法定节假日</label>
@@ -727,17 +728,19 @@ export default function TaskScheduleSettings({
 
               {/* Skip policy (skip vs postpone) when skipping weekends/holidays on scheduled basis */}
               {activeRepeatTab === 'scheduled' && (resolvedRule.skipHolidays || resolvedRule.skipWeekends) && (
-                <label className="tasks-schedule-choice">
+                <div className="tasks-schedule-choice">
                   <span>遇休息日</span>
-                  <select
-                    aria-label="遇休息日处理方式"
+                  <ThemedSelect
+                    size="sm"
+                    ariaLabel="遇休息日处理方式"
                     value={resolvedRule.skipPolicy ?? 'skip'}
-                    onChange={e => changeRule({ skipPolicy: e.target.value === 'postpone' ? 'postpone' : undefined })}
-                  >
-                    <option value="skip">跳过该期</option>
-                    <option value="postpone">顺延到下一个工作日</option>
-                  </select>
-                </label>
+                    options={[
+                      { value: 'skip', label: '跳过该期' },
+                      { value: 'postpone', label: '顺延到下一个工作日' }
+                    ]}
+                    onChange={val => changeRule({ skipPolicy: val === 'postpone' ? 'postpone' : undefined })}
+                  />
+                </div>
               )}
 
               {/* Completed basis skip options */}
@@ -751,21 +754,23 @@ export default function TaskScheduleSettings({
               )}
 
               {/* End repeat condition */}
-              <label className="tasks-schedule-choice">
+              <div className="tasks-schedule-choice">
                 <span>结束重复</span>
-                <select
-                  aria-label="重复结束方式"
+                <ThemedSelect
+                  size="sm"
+                  ariaLabel="重复结束方式"
                   value={resolvedRule.count !== undefined ? 'count' : resolvedRule.until !== undefined ? 'until' : 'never'}
-                  onChange={e => changeRule({
-                    count: e.target.value === 'count' ? 5 : undefined,
-                    until: e.target.value === 'until' ? new Date(`${draft.dueDate || localDate(Date.now())}T23:59:59.999`).getTime() : undefined
+                  options={[
+                    { value: 'never', label: '一直重复' },
+                    { value: 'until', label: '按日期结束' },
+                    { value: 'count', label: '按次数结束' }
+                  ]}
+                  onChange={val => changeRule({
+                    count: val === 'count' ? 5 : undefined,
+                    until: val === 'until' ? new Date(`${draft.dueDate || localDate(Date.now())}T23:59:59.999`).getTime() : undefined
                   })}
-                >
-                  <option value="never">一直重复</option>
-                  <option value="until">按日期结束</option>
-                  <option value="count">按次数结束</option>
-                </select>
-              </label>
+                />
+              </div>
               {resolvedRule.until !== undefined && (
                 <DateTimePicker
                   label="重复结束日期"

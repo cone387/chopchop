@@ -3,6 +3,7 @@ import TaskCollectionDialog from './TaskCollectionDialog'
 import { draftDueAt, draftReminderTimes } from './taskDraftScheduling'
 import { repeatRuleFor, resolveTaskKind, TASK_KIND_LABELS, type TaskKind } from '@chopchop/shared'
 import TaskDateTimePicker from '../common/DateTimePicker'
+import ThemedSelect from '../common/ThemedSelect'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
 import { useConfirm } from '../common/ConfirmProvider'
 import { useModalFocusTrap } from '../common/useModalFocusTrap'
@@ -568,15 +569,22 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
               onKeyDown={event => { if (event.key === 'Enter') event.preventDefault() }} />
             <TaskDateTimePicker label={`子项截止时间 ${item.title}`} placeholder="设截止" value={toDateTimeLocal(item.dueAt)} disabled={busy}
               onChange={value => updateItemDue(item, value)} />
-            {item.dueAt != null && <select className="tasks-checklist-remind" aria-label={`子项提醒 ${item.title}`} disabled={busy} value={itemRemindChoice(item)}
-              onChange={event => {
-                if (event.target.value === '__fired__') return
-                const at = remindAtFromChoice(event.target.value as RemindChoiceId, item.dueAt ?? null)
+            {item.dueAt != null && <ThemedSelect
+              className="tasks-checklist-remind"
+              size="sm"
+              ariaLabel={`子项提醒 ${item.title}`}
+              disabled={busy}
+              value={itemRemindChoice(item)}
+              options={[
+                ...(itemHasFiredReminder(item) ? [{ value: '__fired__', label: '已提醒' }] : []),
+                ...REMIND_CHOICES.map(choice => ({ value: choice.id, label: choice.label }))
+              ]}
+              onChange={val => {
+                if (val === '__fired__') return
+                const at = remindAtFromChoice(val as RemindChoiceId, item.dueAt ?? null)
                 patchItem(item.id, at === null ? { reminders: [] } : { reminders: [{ at, firedAt: null }] })
-              }}>
-              {itemHasFiredReminder(item) && <option value="__fired__">已提醒</option>}
-              {REMIND_CHOICES.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
-            </select>}
+              }}
+            />}
             <button type="button" className="tasks-checklist-delete" disabled={busy} aria-label={`删除子项 ${item.title}`} onClick={() => onChange({ ...draft, checklist: draft.checklist!.filter(value => value.id !== item.id) })}>×</button>
           </div>)}
           {(draft.checklist?.length ?? 0) < 100 && (

@@ -3,6 +3,7 @@ import type { PersistentReminder, PersistentReminderAction, PersistentReminderSt
 import { chopchopClient } from '../api/client'
 import { playTaskCompleteSound } from '../utils/sound'
 import { useModalFocusTrap } from './common/useModalFocusTrap'
+import ThemedSelect from './common/ThemedSelect'
 
 interface Props {
   open: boolean
@@ -149,18 +150,15 @@ export default function ReminderDrawer({
                 : `已提醒 ${Math.max(1, r.notifyCount)} 次`}
             </span>
           </div>
-          <select
+          <ThemedSelect
             className="cc-rem-interval-select"
-            aria-label="调整重复提醒间隔"
-            title="调整该提醒的重复间隔"
+            size="sm"
+            ariaLabel="调整重复提醒间隔"
             disabled={busyId === r.id}
-            value={r.intervalMinutes}
-            onChange={e => void runAction(r, 'interval', Number(e.target.value))}
-          >
-            {[3, 5, 10, 15, 30, 60].map(m => (
-              <option key={m} value={m}>每 {m} 分</option>
-            ))}
-          </select>
+            value={String(r.intervalMinutes)}
+            options={[3, 5, 10, 15, 30, 60].map(m => ({ value: String(m), label: `每 ${m} 分` }))}
+            onChange={val => void runAction(r, 'interval', Number(val))}
+          />
         </div>
       </div>
       <div className="cc-drawer-card-actions">

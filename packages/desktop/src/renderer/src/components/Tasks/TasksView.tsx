@@ -26,6 +26,7 @@ import type { TaskSource } from '@chopchop/shared'
 import TaskSourceDialog from './TaskSourceDialog'
 
 import TaskIcon, { type IconName } from './TaskIcon'
+import ThemedSelect from '../common/ThemedSelect'
 import CollectionIcon from './CollectionIcon'
 import useTaskMenus from './useTaskMenus'
 import useTaskLayoutOrder from './useTaskLayoutOrder'
@@ -1005,9 +1006,14 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
                 <button type="button" aria-label={`编辑 ${project.name}`} onClick={() => { setProjectEditing({ ...project }); setGroupRenaming(null); setNewGroup(null); setNewProject(null); setError('') }}><TaskIcon name="edit" />编辑</button>
                 <button type="button" disabled={favoriteSaving.includes(project.id)} aria-label={`${project.isFavorite ? '取消喜欢' : '标记为喜欢'} ${project.name}`} onClick={() => void toggleFavorite(project)}><TaskIcon name="heart" />{project.isFavorite ? '取消喜欢' : '标记为喜欢'}</button>
                 {!project.isDefault && <button type="button" onClick={e => { void toggleExcludeFromUnplanned(project); e.currentTarget.closest('details')?.removeAttribute('open') }}><TaskIcon name="filter" />{project.excludeFromUnplanned ? '计入待规划' : '设为愿望清单'}</button>}
-                {!project.isDefault && <><label>移至分组<select className="tasks-move-project-select" aria-label={`移动清单 ${project.name} 到分组`} value={project.groupId ?? ''} onChange={e => void window.electronAPI.tasks.moveProject(project.id, e.target.value || null).then(() => reloadRef.current()).catch(reason => setError(String(reason)))}>
-                  {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
-                </select></label>
+                {!project.isDefault && <><div className="tasks-move-project-row"><span>移至分组</span><ThemedSelect
+                  className="tasks-move-project-select"
+                  size="sm"
+                  ariaLabel={`移动清单 ${project.name} 到分组`}
+                  value={project.groupId ?? ''}
+                  options={groups.map(group => ({ value: group.id, label: group.name }))}
+                  onChange={val => void window.electronAPI.tasks.moveProject(project.id, val || null).then(() => reloadRef.current()).catch(reason => setError(String(reason)))}
+                /></div>
                 <button type="button" aria-label={`归档 ${project.name}`} onClick={() => archiveProject(project)}><TaskIcon name="archive" />归档清单</button>
                 <button type="button" className="tasks-item-menu-danger" aria-label={`删除清单 ${project.name}`} onClick={() => removeProject(project)}><TaskIcon name="trash" />删除清单</button></>}
               </div>
@@ -1566,8 +1572,27 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
                   {PRIORITY_LABELS[priority]}
                 </label>
               ))}
-              <label className="tasks-filter-row">清单<select aria-label="筛选清单" disabled={viewFilterSaving} value={filterProjects[0] ?? ''} onChange={e => setFilterProjects(e.target.value ? [e.target.value] : [])}><option value="">不限</option>{projects.filter(project => !activeView?.groupId || project.groupId === activeView.groupId).map(project => <option key={project.id} value={project.id}>{project.name}{project.archivedAt ? '（已归档）' : ''}</option>)}</select></label>
-              <label className="tasks-filter-row">截止范围<select aria-label="筛选截止范围" disabled={viewFilterSaving} value={filterDue} onChange={e => setFilterDue(e.target.value as TaskDueRange)}>{(Object.keys(DUE_RANGE_LABELS) as TaskDueRange[]).map(id => <option key={id} value={id}>{DUE_RANGE_LABELS[id]}</option>)}</select></label>
+              <div className="tasks-filter-row"><span>清单</span><ThemedSelect
+                size="sm"
+                ariaLabel="筛选清单"
+                disabled={viewFilterSaving}
+                value={filterProjects[0] ?? ''}
+                options={[
+                  { value: '', label: '不限' },
+                  ...projects
+                    .filter(project => !activeView?.groupId || project.groupId === activeView.groupId)
+                    .map(project => ({ value: project.id, label: `${project.name}${project.archivedAt ? '（已归档）' : ''}` }))
+                ]}
+                onChange={val => setFilterProjects(val ? [val] : [])}
+              /></div>
+              <div className="tasks-filter-row"><span>截止范围</span><ThemedSelect
+                size="sm"
+                ariaLabel="筛选截止范围"
+                disabled={viewFilterSaving}
+                value={filterDue}
+                options={(Object.keys(DUE_RANGE_LABELS) as TaskDueRange[]).map(id => ({ value: id, label: DUE_RANGE_LABELS[id] }))}
+                onChange={val => setFilterDue(val as TaskDueRange)}
+              /></div>
               {viewFilterSaving && <p className="tasks-tool-title" role="status">正在保存筛选…</p>}
               <p className="tasks-tool-title">此处只筛选截止日期；「今天／明天／本周／下周」按任务执行区间筛选。</p>
               {filterCount > 0 && <button type="button" onClick={clearCurrentFilters} disabled={viewFilterSaving}>清除筛选</button>}
@@ -1846,28 +1871,46 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             </label>
             <fieldset className="tasks-view-filters">
               <legend>视图范围</legend>
-              <label className="tasks-view-property">
+              <div className="tasks-view-property">
                 <span className="tasks-view-property-name">分组：</span>
-                <select aria-label="视图分组" value={viewDraft.groupId ?? ''} onChange={e => {
-                  const groupId = e.target.value || null
-                  setViewDraft({ ...viewDraft, groupId, projectIds: viewDraft.projectIds.filter(id => projects.some(project => project.id === id && !project.archivedAt && (!groupId || project.groupId === groupId))) })
-                }}>
-                  <option value="">不限</option>
-                  {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
-                  {viewDraft.groupId && !groups.some(group => group.id === viewDraft.groupId) && <option value={viewDraft.groupId}>已删除分组</option>}
-                </select>
-              </label>
-              <label className="tasks-view-property">
+                <ThemedSelect
+                  ariaLabel="视图分组"
+                  value={viewDraft.groupId ?? ''}
+                  options={[
+                    { value: '', label: '不限' },
+                    ...groups.map(group => ({ value: group.id, label: group.name })),
+                    ...(viewDraft.groupId && !groups.some(group => group.id === viewDraft.groupId)
+                      ? [{ value: viewDraft.groupId, label: '已删除分组' }]
+                      : [])
+                  ]}
+                  onChange={val => {
+                    const groupId = val || null
+                    setViewDraft({ ...viewDraft, groupId, projectIds: viewDraft.projectIds.filter(id => projects.some(project => project.id === id && !project.archivedAt && (!groupId || project.groupId === groupId))) })
+                  }}
+                />
+              </div>
+              <div className="tasks-view-property">
                 <span className="tasks-view-property-name">清单：</span>
-                <select aria-label="视图清单" value={viewDraft.projectIds.length > 1 ? '__existing_multiple__' : viewDraft.projectIds[0] ?? ''} onChange={e => {
-                  if (e.target.value !== '__existing_multiple__') setViewDraft({ ...viewDraft, projectIds: e.target.value ? [e.target.value] : [] })
-                }}>
-                  <option value="">不限</option>
-                  {viewDraft.projectIds.length > 1 && <option value="__existing_multiple__">已选 {viewDraft.projectIds.length} 个清单（保留原筛选）</option>}
-                  {projects.filter(project => !project.archivedAt && (!viewDraft.groupId || project.groupId === viewDraft.groupId)).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-                  {viewDraft.projectIds.length === 1 && !projects.some(project => project.id === viewDraft.projectIds[0] && !project.archivedAt && (!viewDraft.groupId || project.groupId === viewDraft.groupId)) && <option value={viewDraft.projectIds[0]}>原清单（当前不可用）</option>}
-                </select>
-              </label>
+                <ThemedSelect
+                  ariaLabel="视图清单"
+                  value={viewDraft.projectIds.length > 1 ? '__existing_multiple__' : viewDraft.projectIds[0] ?? ''}
+                  options={[
+                    { value: '', label: '不限' },
+                    ...(viewDraft.projectIds.length > 1
+                      ? [{ value: '__existing_multiple__', label: `已选 ${viewDraft.projectIds.length} 个清单（保留原筛选）` }]
+                      : []),
+                    ...projects
+                      .filter(project => !project.archivedAt && (!viewDraft.groupId || project.groupId === viewDraft.groupId))
+                      .map(project => ({ value: project.id, label: project.name })),
+                    ...(viewDraft.projectIds.length === 1 && !projects.some(project => project.id === viewDraft.projectIds[0] && !project.archivedAt && (!viewDraft.groupId || project.groupId === viewDraft.groupId))
+                      ? [{ value: viewDraft.projectIds[0], label: '原清单（当前不可用）' }]
+                      : [])
+                  ]}
+                  onChange={val => {
+                    if (val !== '__existing_multiple__') setViewDraft({ ...viewDraft, projectIds: val ? [val] : [] })
+                  }}
+                />
+              </div>
             </fieldset>
             <p className="tasks-tool-title">筛选和排序在视图工具栏中调整，会自动保存到当前视图。</p>
             <div className="tasks-form-actions">
@@ -1967,18 +2010,19 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             </button>
           ))}
         </div>
-        <select
+        <ThemedSelect
           className="tasks-bulk-select"
-          aria-label="批量移至清单"
+          size="sm"
+          ariaLabel="批量移至清单"
           disabled={bulkBusy}
           value=""
-          onChange={e => { if (e.target.value) bulkMoveProject(e.target.value) }}
-        >
-          <option value="">移至清单…</option>
-          {projects.filter(p => !p.archivedAt).map(p => (
-            <option key={p.id} value={p.id}>{p.name}</option>
-          ))}
-        </select>
+          placeholder="移至清单…"
+          options={[
+            { value: '', label: '移至清单…' },
+            ...projects.filter(p => !p.archivedAt).map(p => ({ value: p.id, label: p.name }))
+          ]}
+          onChange={val => { if (val) bulkMoveProject(val) }}
+        />
         <button type="button" className="tasks-bulk-btn is-danger" disabled={bulkBusy} onClick={() => void bulkRemove()}>
           删除
         </button>

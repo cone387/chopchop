@@ -1,6 +1,7 @@
 import { useEffect, useRef, type FormEvent } from 'react'
 import { ICON_CATEGORIES, ICON_COLOR_OPTIONS, type IconColorId, type IconId, type TaskGroup } from '@chopchop/shared'
 import CollectionIcon from './CollectionIcon'
+import ThemedSelect from '../common/ThemedSelect'
 
 interface Props {
   title: string
@@ -93,12 +94,15 @@ export default function TaskCollectionDialog({
             />
           </label>
           {groups && (
-            <label>
-              所属分组
-              <select value={groupId} onChange={event => onGroupChange?.(event.target.value)}>
-                {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
-              </select>
-            </label>
+            <div className="tasks-collection-group-field">
+              <span>所属分组</span>
+              <ThemedSelect
+                ariaLabel="所属分组"
+                value={groupId ?? ''}
+                options={groups.map(group => ({ value: group.id, label: group.name }))}
+                onChange={val => onGroupChange?.(val)}
+              />
+            </div>
           )}
           {showAppearance && (
             <div className="cc-collection-appearance">
