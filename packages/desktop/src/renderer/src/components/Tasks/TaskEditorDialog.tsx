@@ -220,14 +220,21 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
   }
   const applyRecurrence = (recurrence: TaskRecurrence) => {
     if (recurrence !== 'none' && due === null) return
+    const keepExpire = draft.repeatRule?.missPolicy === 'expire'
+    const nextRule =
+      recurrence === 'none'
+        ? null
+        : recurrence === 'custom'
+          ? (draft.repeatRule ?? repeatRuleFor(draft.recurrence === 'none' ? 'daily' : draft.recurrence))
+          : keepExpire
+            ? repeatRuleFor(recurrence, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' })
+            : null
     onChange({
       ...draft,
       recurrence,
       recurrenceIndex: 1,
       recurrenceAnchorAt: due,
-      repeatRule: recurrence === 'custom'
-        ? (draft.repeatRule ?? repeatRuleFor(draft.recurrence === 'none' ? 'daily' : draft.recurrence))
-        : null
+      repeatRule: nextRule
     })
   }
   const openProjectDialog = (targetGroupId: string) => {
@@ -389,6 +396,38 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
               })}
             </div>
           </div>
+          {draft.recurrence !== 'none' && due !== null && (draft.recurrence !== 'custom' || draft.repeatRule?.basis !== 'completed') && (
+            <div className="tasks-composer-prop-row">
+              <span className="tasks-composer-prop-label" />
+              <label
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}
+                title="过期后自动记为未完成，不计入超时提醒，可在统计中查看达成率"
+              >
+                <input
+                  type="checkbox"
+                  checked={draft.repeatRule?.missPolicy === 'expire'}
+                  disabled={busy}
+                  onChange={e => {
+                    const expire = e.target.checked
+                    if (draft.recurrence === 'custom') {
+                      const base = draft.repeatRule ?? repeatRuleFor('daily', null)!
+                      onChange({
+                        ...draft,
+                        repeatRule: expire ? { ...base, missPolicy: 'expire' } : { ...base, missPolicy: undefined }
+                      })
+                    } else {
+                      const base = repeatRuleFor(draft.recurrence, null)
+                      onChange({
+                        ...draft,
+                        repeatRule: expire && base ? { ...base, missPolicy: 'expire' } : null
+                      })
+                    }
+                  }}
+                />
+                仅当期有效（习惯模式：过期自动记未完成，不触发超时提醒）
+              </label>
+            </div>
+          )}
           {draft.id && draft.recurrence !== 'none' && due !== null && due !== draft.originalDueAt && (
             <div className="tasks-composer-prop-row">
               <span className="tasks-composer-prop-label" />
