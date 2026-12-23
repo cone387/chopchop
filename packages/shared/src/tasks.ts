@@ -335,7 +335,8 @@ export function compareTasks(a: TaskRecord, b: TaskRecord, now: number): number 
     if (b.dueAt === null) return -1
     return a.dueAt - b.dueAt
   }
-  return b.createdAt - a.createdAt
+  if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt
+  return a.id.localeCompare(b.id)
 }
 
 export type TaskSortMode = 'manual' | 'smart' | 'due' | 'start' | 'updated' | 'priority' | 'created' | 'title' | 'completed'

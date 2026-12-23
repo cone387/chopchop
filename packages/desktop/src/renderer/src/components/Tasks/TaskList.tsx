@@ -63,6 +63,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
   const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect, onRangeSelect, taskRefs, actionPending, complete, reopen, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
   const listRootRef = useRef<HTMLDivElement>(null)
   const positionsRef = useRef(new Map<string, number>())
+  const hadExitMotionRef = useRef(false)
   const scopeKey = `${selection}:${listGrouped}:${boardGroupMode}:${groupFieldId ?? ''}`
   const lastScopeRef = useRef(scopeKey)
   const [listDraggingTask, setListDraggingTask] = useState<string | null>(null)
@@ -87,6 +88,11 @@ export default function TaskList({ model }: { model: TaskListModel }) {
       return
     }
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    const hasExitMotion =
+      Object.keys(completingTasks).length > 0 || Object.keys(reopeningTasks).length > 0
+    const suppressFlip = hasExitMotion || hadExitMotionRef.current
+    hadExitMotionRef.current = hasExitMotion
+
     const next = new Map<string, number>()
     const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-list-motion-key]'))
     rows.forEach(row => {
@@ -105,7 +111,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
       const top = row.getBoundingClientRect().top
       next.set(key, top)
       const prevTop = positionsRef.current.get(key)
-      if (!reduced && prevTop !== undefined && !listDraggingTask) {
+      if (!reduced && !suppressFlip && prevTop !== undefined && !listDraggingTask) {
         const dy = prevTop - top
         if (Math.abs(dy) > 1 && Math.abs(dy) < 900) {
           row.animate(
