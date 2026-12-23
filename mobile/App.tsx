@@ -18,6 +18,7 @@ import StatsScreen from './src/screens/StatsScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import ReminderModal from './src/components/ReminderModal';
 import SyncIssuesModal from './src/components/SyncIssuesModal';
+import TrashModal from './src/components/TrashModal';
 import WelcomeGuideModal from './src/components/WelcomeGuideModal';
 import TaskViewDrawer from './src/components/TaskViewDrawer';
 import ErrorBoundary from './src/components/ErrorBoundary';
@@ -70,6 +71,8 @@ function MainTabs() {
     clearError,
     drawerOpen,
     setDrawerOpen,
+    trashOpen,
+    setTrashOpen,
     selection,
     setSelection,
     tasks,
@@ -182,8 +185,10 @@ function MainTabs() {
           isOffline={isOffline}
           pendingSyncCount={pendingSyncCount}
           onSelect={sel => setSelection(sel)}
+          onOpenTrash={() => setTrashOpen(true)}
           onClose={() => setDrawerOpen(false)}
         />
+        <TrashModal visible={trashOpen} onClose={() => setTrashOpen(false)} />
         <ReminderModal />
         <SyncIssuesModal />
         <WelcomeGuideModal />

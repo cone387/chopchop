@@ -21,7 +21,7 @@ import {
   type TaskSelectField,
 } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
-import { formatDueLabel } from '../utils/taskHelpers';
+import { formatTaskScheduleLabel } from '../utils/taskHelpers';
 import IconBadge from './IconBadge';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -141,7 +141,7 @@ export default function TaskRow({
         ? colors.priorityMedium
         : colors.priorityLow;
 
-  const dueInfo = formatDueLabel(task.dueAt);
+  const dueInfo = formatTaskScheduleLabel(task.startAt, task.dueAt);
   const checklist = task.checklist ?? [];
   const checklistDone = checklist.filter(i => i.done).length;
   const hasReminder = Boolean(task.remindAt || (task.reminders && task.reminders.length > 0));

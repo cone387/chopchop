@@ -20,8 +20,9 @@ const VALID_PALETTES: readonly PalettePreference[] = ['red', 'default', 'blue', 
 export interface MobileUIPreferences {
   viewMode: 'list' | 'board';
   sortMode: 'due' | 'priority' | 'created' | 'updated';
-  groupMode: 'none' | 'priority' | 'due' | 'project';
-  boardGroupMode: 'priority' | 'due' | 'project';
+  groupMode: 'none' | 'priority' | 'due' | 'project' | 'field';
+  boardGroupMode: 'priority' | 'due' | 'project' | 'field';
+  groupFieldId: string | null;
   showDoneInLists: boolean;
   showTodayProgress: boolean;
 }
@@ -31,6 +32,7 @@ export const DEFAULT_UI_PREFS: MobileUIPreferences = {
   sortMode: 'due',
   groupMode: 'none',
   boardGroupMode: 'priority',
+  groupFieldId: null,
   showDoneInLists: false,
   showTodayProgress: true,
 };

@@ -3,6 +3,7 @@ import {
   endOfDay,
   foldOverdueOccurrences,
   formatDueLabel,
+  formatTaskScheduleLabel,
   getOverdueRecurringGroups,
   groupTasks,
   matchesKeyword,
@@ -159,5 +160,17 @@ describe('taskHelpers', () => {
     const overdueOnly = foldOverdueOccurrences([o1, o2, other], [o1, o2, other], NOW);
     expect(overdueOnly.cards.map(t => t.id)).toEqual(['o2', 'other']);
     expect(overdueOnly.counts.get('o2')).toBe(2);
+  });
+
+  test('formatTaskScheduleLabel formats multi-day startAt to dueAt ranges', () => {
+    const start = startOfDay(NOW) + 9 * 3600_000;
+    const dueLater = endOfDay(NOW + 2 * 86_400_000);
+    const range = formatTaskScheduleLabel(start, dueLater, NOW);
+    expect(range?.text).toContain('今天 → ');
+    expect(range?.isToday).toBe(true);
+    expect(range?.isOverdue).toBe(false);
+
+    const startOnly = formatTaskScheduleLabel(start, null, NOW);
+    expect(startOnly?.text).toContain('始于 今天');
   });
 });

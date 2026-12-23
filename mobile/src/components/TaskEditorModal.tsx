@@ -33,13 +33,14 @@ import {
 } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
-import { endOfDay, formatDueLabel } from '../utils/taskHelpers';
+import { endOfDay, formatDueLabel, startOfDay } from '../utils/taskHelpers';
 import IconBadge from './IconBadge';
 
 export interface TaskEditorSeed {
   title?: string;
   note?: string;
   priority?: TaskPriority;
+  startAt?: number | null;
   dueAt?: number | null;
   projectId?: string | null;
   recurrence?: TaskRecurrence;
@@ -126,6 +127,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   const [note, setNote] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('medium');
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [startAt, setStartAt] = useState<number | null>(null);
   const [dueAt, setDueAt] = useState<number | null>(null);
   const [reminderOffsets, setReminderOffsets] = useState<number[]>([]);
   const [recurrence, setRecurrence] = useState<TaskRecurrence>('none');
@@ -136,7 +138,8 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   const [customFields, setCustomFields] = useState<Record<string, string | null>>({});
 
   const [pickerMode, setPickerMode] = useState<'date' | 'time' | null>(null);
-  const [expandedScheduleRow, setExpandedScheduleRow] = useState<'remind' | 'repeat' | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<'due' | 'start'>('due');
+  const [expandedScheduleRow, setExpandedScheduleRow] = useState<'start' | 'remind' | 'repeat' | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -146,6 +149,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setNote(task.note);
       setPriority(task.priority);
       setProjectId(task.projectId);
+      setStartAt(task.startAt ?? null);
       setDueAt(task.dueAt);
       const existingTimes = task.reminders?.length
         ? task.reminders.map(r => r.at)
@@ -163,6 +167,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setNote(seed?.note ?? '');
       setPriority(seed?.priority ?? 'medium');
       setProjectId(seed?.projectId ?? null);
+      setStartAt(seed?.startAt ?? null);
       setDueAt(seed?.dueAt ?? null);
       setReminderOffsets(extractReminderOffsets(seed?.dueAt ?? null, seed?.reminderTimes ?? []));
       setRecurrence(seed?.recurrence ?? 'none');
@@ -214,6 +219,17 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
   const handleDateChange = (event: DateTimePickerEvent, selected?: Date) => {
     if (Platform.OS === 'android') setPickerMode(null);
     if (event.type !== 'set' || !selected) return;
+    if (pickerTarget === 'start') {
+      const base = startAt ? new Date(startAt) : new Date();
+      if (pickerMode === 'date') {
+        base.setFullYear(selected.getFullYear(), selected.getMonth(), selected.getDate());
+        if (!startAt) base.setHours(9, 0, 0, 0);
+      } else if (pickerMode === 'time') {
+        base.setHours(selected.getHours(), selected.getMinutes(), 0, 0);
+      }
+      setStartAt(base.getTime());
+      return;
+    }
     const base = dueAt ? new Date(dueAt) : new Date();
     if (pickerMode === 'date') {
       base.setFullYear(selected.getFullYear(), selected.getMonth(), selected.getDate());
@@ -240,6 +256,10 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       Alert.alert('提示', '请输入任务标题');
       return;
     }
+    if (startAt != null && dueAt != null && startAt > dueAt) {
+      Alert.alert('提示', '开始时间不能晚于截止时间');
+      return;
+    }
     setSaving(true);
     try {
       const reminderTimes = dueAt != null
@@ -255,6 +275,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
           note,
           priority,
           projectId,
+          startAt,
           dueAt,
           remindAt: computedRemindAt,
           reminderTimes,
@@ -271,6 +292,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
           note: note || undefined,
           priority,
           projectId,
+          startAt: startAt ?? undefined,
           dueAt,
           remindAt: computedRemindAt,
           reminderTimes: reminderTimes.length ? reminderTimes : undefined,
@@ -522,14 +544,20 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               </Pressable>
               <Pressable
                 style={[styles.chip, { backgroundColor: colors.accentSoft }]}
-                onPress={() => setPickerMode(m => (m === 'date' ? null : 'date'))}
+                onPress={() => {
+                  setPickerTarget('due');
+                  setPickerMode(m => (pickerTarget === 'due' && m === 'date' ? null : 'date'));
+                }}
               >
                 <Ionicons name="calendar-outline" size={13} color={colors.accent} />
                 <Text style={[styles.chipText, { color: colors.accent }]}>选日期</Text>
               </Pressable>
               <Pressable
                 style={[styles.chip, { backgroundColor: colors.accentSoft }]}
-                onPress={() => setPickerMode(m => (m === 'time' ? null : 'time'))}
+                onPress={() => {
+                  setPickerTarget('due');
+                  setPickerMode(m => (pickerTarget === 'due' && m === 'time' ? null : 'time'));
+                }}
               >
                 <Ionicons name="time-outline" size={13} color={colors.accent} />
                 <Text style={[styles.chipText, { color: colors.accent }]}>选时间</Text>
@@ -542,7 +570,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                     setReminderOffsets([]);
                     setRecurrence('none');
                     setRepeatRule(null);
-                    setPickerMode(null);
+                    if (pickerTarget === 'due') setPickerMode(null);
                   }}
                 >
                   <Text style={[styles.chipText, { color: colors.danger }]}>清除</Text>
@@ -550,7 +578,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               ) : null}
             </View>
 
-            {pickerMode ? (
+            {pickerMode && pickerTarget === 'due' ? (
               <View style={styles.pickerWrap}>
                 <DateTimePicker
                   value={dueAt ? new Date(dueAt) : new Date()}
@@ -562,6 +590,94 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                   <Pressable style={styles.pickerDone} onPress={() => setPickerMode(null)}>
                     <Text style={{ color: colors.accent, fontWeight: '600' }}>完成选择</Text>
                   </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Optional Start Date/Time for multi-day tasks */}
+            <View style={[styles.sep, { backgroundColor: colors.divider, marginTop: 10, marginBottom: 8 }]} />
+            <Pressable
+              style={styles.rowBetween}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setExpandedScheduleRow(curr => (curr === 'start' ? null : 'start'));
+              }}
+            >
+              <Text style={[styles.label, { color: colors.textMuted, marginBottom: 0 }]}>开始时间（跨天任务）</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Text style={[styles.valueText, { color: startAt != null ? colors.accent : colors.textMuted }]}>
+                  {startAt != null ? (formatDueLabel(startAt)?.text ?? '已设置') : '未设置'}
+                </Text>
+                <Ionicons
+                  name={expandedScheduleRow === 'start' ? 'chevron-up' : 'chevron-down'}
+                  size={14}
+                  color={colors.textMuted}
+                />
+              </View>
+            </Pressable>
+
+            {expandedScheduleRow === 'start' ? (
+              <View style={{ marginTop: 8, gap: 8 }}>
+                <View style={styles.chipWrap}>
+                  <Pressable
+                    style={[styles.chip, { backgroundColor: colors.bgSecondary }]}
+                    onPress={() => setStartAt(startOfDay(Date.now()) + 9 * 3600_000)}
+                  >
+                    <Text style={[styles.chipText, { color: colors.textSecondary }]}>今天开始</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.chip, { backgroundColor: colors.bgSecondary }]}
+                    onPress={() => setStartAt(startOfDay(Date.now() + 86_400_000) + 9 * 3600_000)}
+                  >
+                    <Text style={[styles.chipText, { color: colors.textSecondary }]}>明天开始</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.chip, { backgroundColor: colors.accentSoft }]}
+                    onPress={() => {
+                      setPickerTarget('start');
+                      setPickerMode(m => (pickerTarget === 'start' && m === 'date' ? null : 'date'));
+                    }}
+                  >
+                    <Ionicons name="calendar-outline" size={13} color={colors.accent} />
+                    <Text style={[styles.chipText, { color: colors.accent }]}>选日期</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.chip, { backgroundColor: colors.accentSoft }]}
+                    onPress={() => {
+                      setPickerTarget('start');
+                      setPickerMode(m => (pickerTarget === 'start' && m === 'time' ? null : 'time'));
+                    }}
+                  >
+                    <Ionicons name="time-outline" size={13} color={colors.accent} />
+                    <Text style={[styles.chipText, { color: colors.accent }]}>选时间</Text>
+                  </Pressable>
+                  {startAt != null ? (
+                    <Pressable
+                      style={[styles.chip, { backgroundColor: colors.dangerSoft }]}
+                      onPress={() => {
+                        setStartAt(null);
+                        if (pickerTarget === 'start') setPickerMode(null);
+                      }}
+                    >
+                      <Text style={[styles.chipText, { color: colors.danger }]}>清除</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {pickerMode && pickerTarget === 'start' ? (
+                  <View style={styles.pickerWrap}>
+                    <DateTimePicker
+                      value={startAt ? new Date(startAt) : new Date()}
+                      mode={pickerMode}
+                      display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                      onChange={handleDateChange}
+                    />
+                    {Platform.OS === 'ios' ? (
+                      <Pressable style={styles.pickerDone} onPress={() => setPickerMode(null)}>
+                        <Text style={{ color: colors.accent, fontWeight: '600' }}>完成选择</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
                 ) : null}
               </View>
             ) : null}

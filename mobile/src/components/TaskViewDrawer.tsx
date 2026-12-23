@@ -65,6 +65,7 @@ interface TaskViewDrawerProps {
   isOffline: boolean;
   pendingSyncCount: number;
   onSelect: (sel: TaskSelection) => void;
+  onOpenTrash?: () => void;
   onClose: () => void;
 }
 
@@ -82,6 +83,7 @@ export default function TaskViewDrawer({
   isOffline,
   pendingSyncCount,
   onSelect,
+  onOpenTrash,
   onClose,
 }: TaskViewDrawerProps) {
   const { colors } = useTheme();
@@ -629,10 +631,31 @@ export default function TaskViewDrawer({
           </ScrollView>
 
           <View style={[styles.drawerFoot, { borderTopColor: colors.divider }]}>
-            <Ionicons name="swap-horizontal-outline" size={14} color={colors.textMuted} />
-            <Text style={[styles.drawerFootText, { color: colors.textMuted }]}>
-              主界面左右滑动可切换视图，左缘右滑呼出菜单
-            </Text>
+            {onOpenTrash ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.trashBtn,
+                  { backgroundColor: colors.bgSecondary, opacity: pressed ? 0.72 : 1 },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  requestClose();
+                  onOpenTrash();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="打开回收站"
+              >
+                <Ionicons name="trash-outline" size={16} color={colors.textSecondary} />
+                <Text style={[styles.trashBtnText, { color: colors.textPrimary }]}>回收站</Text>
+                <Ionicons name="chevron-forward" size={14} color={colors.textMuted} />
+              </Pressable>
+            ) : null}
+            <View style={styles.drawerHintRow}>
+              <Ionicons name="swap-horizontal-outline" size={13} color={colors.textMuted} />
+              <Text style={[styles.drawerFootText, { color: colors.textMuted }]}>
+                主界面左右滑动切换视图，左缘右滑呼出菜单
+              </Text>
+            </View>
           </View>
         </Animated.View>
       </View>
@@ -785,12 +808,29 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   drawerFoot: {
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    borderTopWidth: 1,
+  },
+  trashBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  trashBtnText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  drawerHintRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    borderTopWidth: 1,
+    paddingHorizontal: 2,
   },
   drawerFootText: {
     flex: 1,

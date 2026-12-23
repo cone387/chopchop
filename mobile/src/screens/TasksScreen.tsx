@@ -75,6 +75,7 @@ export default function TasksScreen() {
     setEditingTask,
     refreshAll,
     loadMoreDone,
+    createTask,
     updateTask,
     completeTask,
     reopenTask,
@@ -164,7 +165,7 @@ export default function TasksScreen() {
         item.key === 'done'
           ? { cards: sorted, counts: new Map<string, number>(), series: new Map<string, TaskRecord[]>() }
           : foldOverdueOccurrences(sorted, tasks, nowTs);
-      const sections = groupTasks(folded.cards, uiPrefs.groupMode, projects, fields, undefined, nowTs);
+      const sections = groupTasks(folded.cards, uiPrefs.groupMode, projects, fields, uiPrefs.groupFieldId, nowTs);
       return {
         key: item.key,
         filtered: folded.cards,
@@ -173,7 +174,7 @@ export default function TasksScreen() {
         overdueSeriesMap: folded.series,
       };
     });
-  }, [tasks, doneTasks, projects, views, fields, uiPrefs.sortMode, uiPrefs.groupMode, uiPrefs.showDoneInLists]);
+  }, [tasks, doneTasks, projects, views, fields, uiPrefs.sortMode, uiPrefs.groupMode, uiPrefs.groupFieldId, uiPrefs.showDoneInLists]);
 
   const customFolded = useMemo(() => {
     if (isBuiltinSelection) {
@@ -218,13 +219,13 @@ export default function TasksScreen() {
   }, [detailSeriesId, detailMembers.length]);
 
   const listSections = useMemo(
-    () => groupTasks(filteredTasks, uiPrefs.groupMode, projects, fields),
-    [filteredTasks, uiPrefs.groupMode, projects, fields]
+    () => groupTasks(filteredTasks, uiPrefs.groupMode, projects, fields, uiPrefs.groupFieldId),
+    [filteredTasks, uiPrefs.groupMode, projects, fields, uiPrefs.groupFieldId]
   );
 
   const boardSections = useMemo(
-    () => groupTasks(filteredTasks, uiPrefs.boardGroupMode, projects, fields),
-    [filteredTasks, uiPrefs.boardGroupMode, projects, fields]
+    () => groupTasks(filteredTasks, uiPrefs.boardGroupMode, projects, fields, uiPrefs.groupFieldId),
+    [filteredTasks, uiPrefs.boardGroupMode, projects, fields, uiPrefs.groupFieldId]
   );
 
   const countForSelection = (sel: TaskSelection) => {
@@ -421,6 +422,33 @@ export default function TasksScreen() {
     showUndoToast(`已设为${PRIORITY_LABELS[priority]}优先级`, () => {
       void updateTask(task.id, { priority: prevPriority });
     });
+  };
+
+  const handleDuplicateTask = (task: TaskRecord) => {
+    void createTask({
+      title: `${task.title}（副本）`,
+      note: task.note || undefined,
+      priority: task.priority,
+      projectId: task.projectId,
+      startAt: task.startAt ?? undefined,
+      dueAt: task.dueAt,
+      recurrence: task.recurrence,
+      repeatRule: task.repeatRule ?? undefined,
+      checklist: task.checklist?.length
+        ? task.checklist.map((item, idx) => ({
+            id: `dup_${Date.now()}_${idx}`,
+            title: item.title,
+            done: false,
+          }))
+        : undefined,
+      customFields: Object.keys(task.customFields ?? {}).length ? { ...task.customFields } : undefined,
+    })
+      .then(() => {
+        showUndoToast(`已复制「${task.title}」`);
+      })
+      .catch(err => {
+        Alert.alert('复制失败', err instanceof Error ? err.message : '请稍后重试');
+      });
   };
 
   const handleConfirmDelete = (task: TaskRecord) => {
@@ -1142,6 +1170,7 @@ export default function TasksScreen() {
         onToggleComplete={handleToggleTask}
         onPostponeTomorrow={handlePostponeTomorrow}
         onSetPriority={handleSetPriority}
+        onDuplicate={handleDuplicateTask}
         onEdit={t => setEditingTask(t)}
         onDelete={handleConfirmDelete}
       />
@@ -1231,14 +1260,43 @@ export default function TasksScreen() {
                     onPress={() => {
                       void Haptics.selectionAsync();
                       if (uiPrefs.viewMode === 'list') {
-                        updateUiPrefs({ groupMode: opt.id as typeof uiPrefs.groupMode });
+                        updateUiPrefs({ groupMode: opt.id as typeof uiPrefs.groupMode, groupFieldId: null });
                       } else {
-                        updateUiPrefs({ boardGroupMode: opt.id as typeof uiPrefs.boardGroupMode });
+                        updateUiPrefs({ boardGroupMode: opt.id as typeof uiPrefs.boardGroupMode, groupFieldId: null });
                       }
                     }}
                   >
                     <Text style={{ color: active ? colors.accent : colors.textPrimary, fontSize: 13 }}>
                       {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              {fields.map(f => {
+                const active =
+                  (uiPrefs.viewMode === 'list' ? uiPrefs.groupMode === 'field' : uiPrefs.boardGroupMode === 'field') &&
+                  uiPrefs.groupFieldId === f.id;
+                return (
+                  <Pressable
+                    key={`field:${f.id}`}
+                    style={[
+                      styles.optionChip,
+                      {
+                        backgroundColor: active ? colors.accentSoft : colors.bgSecondary,
+                        borderColor: active ? colors.accent : 'transparent',
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      if (uiPrefs.viewMode === 'list') {
+                        updateUiPrefs({ groupMode: 'field', groupFieldId: f.id });
+                      } else {
+                        updateUiPrefs({ boardGroupMode: 'field', groupFieldId: f.id });
+                      }
+                    }}
+                  >
+                    <Text style={{ color: active ? colors.accent : colors.textPrimary, fontSize: 13 }}>
+                      字段：{f.name}
                     </Text>
                   </Pressable>
                 );

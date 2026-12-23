@@ -16,6 +16,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
+import * as Updates from 'expo-updates';
+import * as WebBrowser from 'expo-web-browser';
 import { Ionicons } from '@expo/vector-icons';
 import { MOBILE_PALETTES, useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
@@ -57,6 +59,7 @@ export default function SettingsScreen() {
     syncIssues,
     refreshing,
     setSyncIssuesOpen,
+    setTrashOpen,
     setWelcomeGuideOpen,
     pushStatus,
     cloudSettings,
@@ -67,6 +70,7 @@ export default function SettingsScreen() {
     updateCloudSettings,
     refreshPushRegistration,
     logout,
+    deleteAccount,
   } = useApp();
 
   const defaultUrl = getDefaultServerUrl();
@@ -77,6 +81,8 @@ export default function SettingsScreen() {
   const [savingUrl, setSavingUrl] = useState(false);
   const [savingInterval, setSavingInterval] = useState(false);
   const [testingPush, setTestingPush] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   useEffect(() => {
     setUrlDraft(serverUrl);
@@ -183,6 +189,93 @@ export default function SettingsScreen() {
         onPress: () => void logout(),
       },
     ]);
+  };
+
+  const handleCheckOtaUpdate = async () => {
+    if (checkingUpdate) return;
+    if (__DEV__ || !Updates.isEnabled) {
+      Alert.alert('检查更新', '当前为开发模式或未启用 OTA 更新通道。');
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const check = await Updates.checkForUpdateAsync();
+      if (!check.isAvailable) {
+        Alert.alert('已是最新版本', `当前版本 v${version} 已是最新。`);
+        return;
+      }
+      Alert.alert('发现新版本', '已检测到可用的热更新，是否立即下载并重启应用？', [
+        { text: '稍后', style: 'cancel' },
+        {
+          text: '立即更新',
+          onPress: async () => {
+            try {
+              setCheckingUpdate(true);
+              await Updates.fetchUpdateAsync();
+              await Updates.reloadAsync();
+            } catch (err) {
+              Alert.alert('更新失败', err instanceof Error ? err.message : '请稍后重试');
+            } finally {
+              setCheckingUpdate(false);
+            }
+          },
+        },
+      ]);
+    } catch (err) {
+      Alert.alert('检查更新失败', err instanceof Error ? err.message : '请检查网络连接');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleOpenLegal = async (path: '/legal/privacy' | '/legal/terms') => {
+    try {
+      await WebBrowser.openBrowserAsync(`${serverUrl}${path}`);
+    } catch (err) {
+      Alert.alert('打开失败', err instanceof Error ? err.message : '无法打开网页');
+    }
+  };
+
+  const handleDeleteAccount = () => {
+    if (deletingAccount) return;
+    if (isOffline) {
+      Alert.alert('当前离线', '请联网后再执行永久删除账号操作。');
+      return;
+    }
+    Alert.alert(
+      '永久删除账号',
+      '此操作将永久删除你在云端的所有任务、项目、分组、视图、提醒和账号数据，且无法恢复。确定要继续吗？',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '继续删除',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              '最后确认',
+              '删除后所有云端数据将彻底清空，无法找回。确认永久删除账号？',
+              [
+                { text: '我再想想', style: 'cancel' },
+                {
+                  text: '确认永久删除',
+                  style: 'destructive',
+                  onPress: async () => {
+                    setDeletingAccount(true);
+                    try {
+                      await deleteAccount();
+                    } catch (err) {
+                      Alert.alert('删除失败', err instanceof Error ? err.message : '请稍后重试');
+                    } finally {
+                      setDeletingAccount(false);
+                    }
+                  },
+                },
+              ]
+            );
+          },
+        },
+      ]
+    );
   };
 
   const rowPressedBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.04)';
@@ -458,6 +551,50 @@ export default function SettingsScreen() {
           <View style={[styles.groupCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
             <Pressable
               style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => setTrashOpen(true)}
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowIconBox, { backgroundColor: colors.bgSecondary }]}>
+                <Ionicons name="trash-outline" size={17} color={colors.textSecondary} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>回收站</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]} numberOfLines={1}>
+                  查看、恢复或彻底清理已删除的任务
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            <Pressable
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => void handleCheckOtaUpdate()}
+              disabled={checkingUpdate}
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowIconBox, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="cloud-download-outline" size={17} color={colors.accent} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>检查更新</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]} numberOfLines={1}>
+                  立即拉取最新热更新并重载应用
+                </Text>
+              </View>
+              {checkingUpdate ? (
+                <ActivityIndicator size="small" color={colors.accent} />
+              ) : (
+                <Text style={[styles.rowValueMuted, { color: colors.textMuted }]}>v{version}</Text>
+              )}
+              <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+            </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            <Pressable
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
               onPress={() => setWelcomeGuideOpen(true)}
               accessibilityRole="button"
             >
@@ -500,6 +637,38 @@ export default function SettingsScreen() {
 
             <Pressable
               style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => void handleOpenLegal('/legal/privacy')}
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowIconBox, { backgroundColor: colors.bgSecondary }]}>
+                <Ionicons name="shield-checkmark-outline" size={17} color={colors.textSecondary} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>隐私政策</Text>
+              </View>
+              <Ionicons name="open-outline" size={15} color={colors.textMuted} />
+            </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            <Pressable
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
+              onPress={() => void handleOpenLegal('/legal/terms')}
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowIconBox, { backgroundColor: colors.bgSecondary }]}>
+                <Ionicons name="document-text-outline" size={17} color={colors.textSecondary} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>服务条款</Text>
+              </View>
+              <Ionicons name="open-outline" size={15} color={colors.textMuted} />
+            </Pressable>
+
+            <View style={[styles.rowDivider, { backgroundColor: colors.divider }]} />
+
+            <Pressable
+              style={({ pressed }) => [styles.listRow, pressed && { backgroundColor: rowPressedBg }]}
               onPress={() =>
                 Alert.alert(
                   '关于 ChopChop',
@@ -519,7 +688,7 @@ export default function SettingsScreen() {
           </View>
         </View>
 
-        {/* Destructive Sign-out Card */}
+        {/* Destructive Sign-out & Account Deletion */}
         <Pressable
           style={({ pressed }) => [
             styles.logoutCard,
@@ -534,6 +703,28 @@ export default function SettingsScreen() {
         >
           <Ionicons name="log-out-outline" size={18} color={colors.danger} />
           <Text style={[styles.logoutText, { color: colors.danger }]}>退出登录</Text>
+        </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [
+            styles.logoutCard,
+            {
+              backgroundColor: colors.bgCard,
+              borderColor: colors.border,
+              marginTop: 10,
+              opacity: pressed || deletingAccount ? 0.65 : 1,
+            },
+          ]}
+          disabled={deletingAccount}
+          onPress={handleDeleteAccount}
+          accessibilityRole="button"
+        >
+          {deletingAccount ? (
+            <ActivityIndicator size="small" color={colors.danger} />
+          ) : (
+            <Ionicons name="person-remove-outline" size={17} color={colors.danger} />
+          )}
+          <Text style={[styles.logoutText, { color: colors.danger }]}>永久删除账号</Text>
         </Pressable>
       </ScrollView>
 

@@ -485,6 +485,15 @@ export class ChopChopMobileClient {
     return this.request(`/api/trash/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
+  // ---- Account Compliance ----
+
+  async deleteAccount(): Promise<{ ok: boolean }> {
+    return this.request('/api/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm: 'DELETE' }),
+    });
+  }
+
   // ---- Cloud Settings ----
 
   async getCloudSettings(): Promise<UserCloudSettings> {

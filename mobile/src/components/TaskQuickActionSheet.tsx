@@ -13,6 +13,7 @@ interface TaskQuickActionSheetProps {
   onToggleComplete: (task: TaskRecord) => void;
   onPostponeTomorrow: (task: TaskRecord) => void;
   onSetPriority: (task: TaskRecord, priority: TaskPriority) => void;
+  onDuplicate?: (task: TaskRecord) => void;
   onEdit: (task: TaskRecord) => void;
   onDelete: (task: TaskRecord) => void;
 }
@@ -23,6 +24,7 @@ export default function TaskQuickActionSheet({
   onToggleComplete,
   onPostponeTomorrow,
   onSetPriority,
+  onDuplicate,
   onEdit,
   onDelete,
 }: TaskQuickActionSheetProps) {
@@ -146,6 +148,23 @@ export default function TaskQuickActionSheet({
               >
                 <Ionicons name="sunny-outline" size={20} color={colors.warning} />
                 <Text style={[styles.actionText, { color: colors.textPrimary }]}>推迟到明天</Text>
+              </Pressable>
+            ) : null}
+
+            {onDuplicate ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && { backgroundColor: colors.bgSecondary },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  onDuplicate(task);
+                }}
+              >
+                <Ionicons name="copy-outline" size={20} color={colors.textPrimary} />
+                <Text style={[styles.actionText, { color: colors.textPrimary }]}>复制任务</Text>
               </Pressable>
             ) : null}
 

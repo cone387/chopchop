@@ -81,6 +81,8 @@ interface AppContextValue {
   syncIssues: SyncIssue[];
   syncIssuesOpen: boolean;
   setSyncIssuesOpen: (open: boolean) => void;
+  trashOpen: boolean;
+  setTrashOpen: (open: boolean) => void;
   welcomeGuideOpen: boolean;
   setWelcomeGuideOpen: (open: boolean) => void;
   dismissWelcomeGuide: () => void;
@@ -118,6 +120,7 @@ interface AppContextValue {
   loginWithOidc: () => Promise<void>;
   loginWithCode: (code: string) => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
   refreshPushRegistration: () => Promise<PushRegistrationStatus>;
 
   // Data actions
@@ -188,6 +191,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [syncIssues, setSyncIssues] = useState<SyncIssue[]>([]);
   const [syncIssuesOpen, setSyncIssuesOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [welcomeGuideOpen, setWelcomeGuideOpen] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushRegistrationStatus | null>(null);
 
@@ -700,6 +704,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void updateAppBadgeCount(0);
   }, []);
 
+  const deleteAccount = useCallback(async () => {
+    await unregisterPushDeviceAsync();
+    await apiClient.deleteAccount();
+    apiClient.disconnectWs();
+    apiClient.configure(serverUrl, null);
+    await Promise.all([setStoredToken(null), setCachedUser(null), clearOfflineCache()]);
+    setAuthenticated(false);
+    setUser(null);
+    setTasks([]);
+    setDoneTasks([]);
+    setProjects([]);
+    setGroups([]);
+    setViews([]);
+    setFields([]);
+    setReminders([]);
+    setActiveReminderCount(0);
+    setPendingSyncCount(0);
+    setSyncIssues([]);
+    setIsOffline(false);
+    setPushStatus(null);
+    void updateAppBadgeCount(0);
+  }, [serverUrl]);
+
   const updateUiPrefs = useCallback((patch: Partial<MobileUIPreferences>) => {
     setUiPrefs(prev => {
       const next = { ...prev, ...patch };
@@ -1119,6 +1146,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       syncIssues,
       syncIssuesOpen,
       setSyncIssuesOpen,
+      trashOpen,
+      setTrashOpen,
       welcomeGuideOpen,
       setWelcomeGuideOpen,
       dismissWelcomeGuide,
@@ -1150,6 +1179,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loginWithOidc,
       loginWithCode: exchangeAndLogin,
       logout,
+      deleteAccount,
       refreshPushRegistration,
       refreshAll,
       flushOfflineQueue,
@@ -1197,6 +1227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pendingSyncCount,
       syncIssues,
       syncIssuesOpen,
+      trashOpen,
       welcomeGuideOpen,
       dismissWelcomeGuide,
       pushStatus,
@@ -1222,6 +1253,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loginWithOidc,
       exchangeAndLogin,
       logout,
+      deleteAccount,
       refreshPushRegistration,
       refreshAll,
       flushOfflineQueue,

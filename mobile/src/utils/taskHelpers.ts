@@ -357,6 +357,30 @@ export function getOverdueRecurringGroups(tasks: TaskRecord[], now = Date.now())
   return result;
 }
 
+export function formatTaskScheduleLabel(
+  startAt: number | null | undefined,
+  dueAt: number | null,
+  now = Date.now()
+): { text: string; isOverdue: boolean; isToday: boolean } | null {
+  const dueInfo = formatDueLabel(dueAt, now);
+  if (startAt == null) return dueInfo;
+  const startInfo = formatDueLabel(startAt, now);
+  if (!startInfo) return dueInfo;
+  if (!dueInfo) {
+    return { text: `始于 ${startInfo.text}`, isOverdue: false, isToday: startInfo.isToday };
+  }
+  const sameDay = startOfDay(startAt) === startOfDay(dueAt!);
+  if (sameDay) {
+    return dueInfo;
+  }
+  const shortStart = startInfo.text.split(' ')[0];
+  return {
+    text: `${shortStart} → ${dueInfo.text}`,
+    isOverdue: dueInfo.isOverdue,
+    isToday: dueInfo.isToday || (startOfDay(startAt) <= startOfDay(now) && startOfDay(dueAt!) >= startOfDay(now)),
+  };
+}
+
 export function formatDueLabel(dueAt: number | null, now = Date.now()): { text: string; isOverdue: boolean; isToday: boolean } | null {
   if (dueAt == null) return null;
   const d = new Date(dueAt);
