@@ -20,6 +20,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   isOverdue,
   isUnplanned,
+  resolveDefaultTaskKind,
   type AuthUser,
   type TaskGroup,
   type TaskProject,
@@ -267,13 +268,13 @@ export default function TaskViewDrawer({
     for (const t of tasks) {
       for (const item of builtinSelections) {
         if (item.key === 'done') continue;
-        if (matchesSelection(t, item.key, projects, views, nowTs)) {
+        if (matchesSelection(t, item.key, projects, views, nowTs, groups)) {
           selCounts.set(item.key, (selCounts.get(item.key) ?? 0) + 1);
         }
       }
       for (const v of views) {
         const key: TaskSelection = `view:${v.id}`;
-        if (matchesSelection(t, key, projects, views, nowTs)) {
+        if (matchesSelection(t, key, projects, views, nowTs, groups)) {
           selCounts.set(key, (selCounts.get(key) ?? 0) + 1);
         }
       }
@@ -287,12 +288,12 @@ export default function TaskViewDrawer({
         }
         st.open += 1;
         if (isOverdue(t, nowTs)) st.overdue += 1;
-        else if (proj && !proj.excludeFromUnplanned && isUnplanned(t)) st.unplanned += 1;
+        else if (proj && resolveDefaultTaskKind(proj.id, projects, groups) !== 'idea' && isUnplanned(t)) st.unplanned += 1;
       }
     }
 
     return { selectionCounts: selCounts, projectStatsMap: projStats };
-  }, [mounted, tasks, totalDone, projects, views, builtinSelections]);
+  }, [mounted, tasks, totalDone, projects, groups, views, builtinSelections]);
 
   const countForSelection = (sel: TaskSelection) => selectionCounts.get(sel) ?? 0;
 
@@ -352,7 +353,7 @@ export default function TaskViewDrawer({
         </View>
       );
     }
-    const unplanned = p.excludeFromUnplanned ? 0 : stats.unplanned;
+    const unplanned = resolveDefaultTaskKind(p.id, projects, groups) === 'idea' ? 0 : stats.unplanned;
     if (unplanned > 0) {
       return (
         <View style={[styles.statusPill, { backgroundColor: '#f59e0b' }]}>

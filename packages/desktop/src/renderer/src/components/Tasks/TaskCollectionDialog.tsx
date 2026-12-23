@@ -13,6 +13,8 @@ interface Props {
   defaultTaskKind?: TaskKind | null
   onDefaultTaskKindChange?: (kind: TaskKind | null) => void
   inheritedKindLabel?: string
+  onApplyDefaultTaskKind?: () => void
+  applyBusy?: boolean
   icon?: string | null
   color?: string | null
   fallbackIcon?: IconId
@@ -37,6 +39,8 @@ export default function TaskCollectionDialog({
   defaultTaskKind,
   onDefaultTaskKindChange,
   inheritedKindLabel,
+  onApplyDefaultTaskKind,
+  applyBusy,
   icon,
   color,
   fallbackIcon = 'list',
@@ -113,18 +117,31 @@ export default function TaskCollectionDialog({
           {onDefaultTaskKindChange && (
             <div className="tasks-collection-group-field">
               <span>默认任务类型</span>
-              <ThemedSelect
-                ariaLabel="默认任务类型"
-                value={defaultTaskKind ?? ''}
-                options={[
-                  { value: '', label: inheritedKindLabel ? `跟随分组（当前：${inheritedKindLabel}）` : '默认（待办）' },
-                  { value: 'todo', label: `${TASK_KIND_LABELS.todo} — 普通单次任务` },
-                  { value: 'habit', label: `${TASK_KIND_LABELS.habit} — 周期打卡，过期记未完成` },
-                  { value: 'routine', label: `${TASK_KIND_LABELS.routine} — 周期必办，过期保留提醒` },
-                  { value: 'idea', label: `${TASK_KIND_LABELS.idea} — 不排期、不计入待规划` }
-                ]}
-                onChange={val => onDefaultTaskKindChange((val || null) as TaskKind | null)}
-              />
+              <div className="tasks-collection-kind-row">
+                <ThemedSelect
+                  ariaLabel="默认任务类型"
+                  value={defaultTaskKind ?? ''}
+                  options={[
+                    { value: '', label: inheritedKindLabel ? `跟随分组（当前：${inheritedKindLabel}）` : '默认（待办）' },
+                    { value: 'todo', label: `${TASK_KIND_LABELS.todo} — 普通单次任务` },
+                    { value: 'habit', label: `${TASK_KIND_LABELS.habit} — 周期打卡，过期记未完成` },
+                    { value: 'routine', label: `${TASK_KIND_LABELS.routine} — 周期必办，过期保留提醒` },
+                    { value: 'idea', label: `${TASK_KIND_LABELS.idea} — 不排期、不计入待规划` }
+                  ]}
+                  onChange={val => onDefaultTaskKindChange((val || null) as TaskKind | null)}
+                />
+                {editing && onApplyDefaultTaskKind && (
+                  <button
+                    type="button"
+                    className="tasks-collection-apply-btn"
+                    disabled={busy || applyBusy}
+                    title="将此类型一键应用到当前所有未完成任务"
+                    onClick={onApplyDefaultTaskKind}
+                  >
+                    {applyBusy ? '应用中…' : '应用到现有任务'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
           {showAppearance && (

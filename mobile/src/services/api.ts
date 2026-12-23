@@ -389,6 +389,16 @@ export class ChopChopMobileClient {
     });
   }
 
+  async applyProjectTaskKind(
+    id: string,
+    kind: import('@chopchop/shared').TaskKind
+  ): Promise<{ updated: number }> {
+    return this.request(`/api/projects/${encodeURIComponent(id)}/apply-task-kind`, {
+      method: 'POST',
+      body: JSON.stringify({ kind }),
+    });
+  }
+
   async deleteProject(id: string): Promise<{ ok: boolean }> {
     return this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
@@ -418,6 +428,16 @@ export class ChopChopMobileClient {
     return this.request(`/api/groups/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    });
+  }
+
+  async applyGroupTaskKind(
+    id: string,
+    kind: import('@chopchop/shared').TaskKind
+  ): Promise<{ updated: number }> {
+    return this.request(`/api/groups/${encodeURIComponent(id)}/apply-task-kind`, {
+      method: 'POST',
+      body: JSON.stringify({ kind }),
     });
   }
 

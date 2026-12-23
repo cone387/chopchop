@@ -562,7 +562,7 @@ export class LocalGuestTaskStore {
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
       ...(patch.isFavorite !== undefined ? { isFavorite: patch.isFavorite } : {}),
       ...(patch.excludeFromUnplanned !== undefined ? { excludeFromUnplanned: patch.excludeFromUnplanned } : {}),
-      ...(patch.defaultTaskKind !== undefined ? { defaultTaskKind: patch.defaultTaskKind } : {}),
+      ...(patch.defaultTaskKind !== undefined ? { defaultTaskKind: patch.defaultTaskKind, excludeFromUnplanned: patch.defaultTaskKind === 'idea' } : {}),
       ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
       ...(patch.color !== undefined ? { color: patch.color } : {}),
       ...(patch.archived !== undefined ? { archivedAt: patch.archived ? Date.now() : undefined } : {})
@@ -570,6 +570,47 @@ export class LocalGuestTaskStore {
     data.projects[idx] = updated
     this.save(data)
     return updated
+  }
+
+  applyTaskKindToProject(projectId: string, kind: import('@chopchop/shared').TaskKind): { updated: number } {
+    const data = this.load()
+    const now = Date.now()
+    const endDay = (() => { const d = new Date(now); d.setHours(23, 59, 0, 0); return d.getTime() })()
+    let updated = 0
+    data.tasks = data.tasks.map(t => {
+      if (t.status !== 'open' || t.projectId !== projectId) return t
+      updated += 1
+      if (kind === 'idea') {
+        return { ...t, kind: 'idea', startAt: null, dueAt: null, remindAt: null, reminders: [], recurrence: 'none', repeatRule: null, updatedAt: now }
+      }
+      if (kind === 'todo') {
+        return { ...t, kind: 'todo', recurrence: 'none', repeatRule: null, updatedAt: now }
+      }
+      if (kind === 'habit') {
+        const dueAt = t.dueAt ?? endDay
+        const recurrence = t.recurrence === 'none' ? 'daily' : t.recurrence
+        return { ...t, kind: 'habit', startAt: null, dueAt, recurrence, repeatRule: { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' }, updatedAt: now }
+      }
+      const dueAt = t.dueAt ?? endDay
+      const recurrence = t.recurrence === 'none' ? 'weekly' : t.recurrence
+      return { ...t, kind: 'routine', dueAt, recurrence, repeatRule: { frequency: 'weekly', interval: 1, basis: 'scheduled', missPolicy: 'overdue' }, updatedAt: now }
+    })
+    this.save(data)
+    return { updated }
+  }
+
+  applyTaskKindToGroup(groupId: string, kind: import('@chopchop/shared').TaskKind): { updated: number } {
+    const data = this.load()
+    const matchingProjectIds = new Set(
+      data.projects
+        .filter(p => !p.archivedAt && p.groupId === groupId && (!p.defaultTaskKind || p.defaultTaskKind === kind))
+        .map(p => p.id)
+    )
+    let total = 0
+    for (const pid of matchingProjectIds) {
+      total += this.applyTaskKindToProject(pid, kind).updated
+    }
+    return { updated: total }
   }
 
   deleteProject(id: string): void {

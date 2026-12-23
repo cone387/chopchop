@@ -161,6 +161,7 @@ interface AppContextValue {
     }
   ) => Promise<void>;
   deleteProject: (id: string) => Promise<void>;
+  applyProjectTaskKind: (id: string, kind: import('@chopchop/shared').TaskKind) => Promise<{ updated: number }>;
   createGroup: (name: string) => Promise<TaskGroup>;
   updateGroup: (
     id: string,
@@ -171,6 +172,7 @@ interface AppContextValue {
       defaultTaskKind?: import('@chopchop/shared').TaskKind | null;
     }
   ) => Promise<void>;
+  applyGroupTaskKind: (id: string, kind: import('@chopchop/shared').TaskKind) => Promise<{ updated: number }>;
   renameGroup: (id: string, name: string) => Promise<void>;
   deleteGroup: (id: string) => Promise<void>;
   createView: (input: TaskViewInput) => Promise<TaskView>;
@@ -1073,6 +1075,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void refreshAll(true);
   }, [refreshAll]);
 
+  const applyProjectTaskKind = useCallback(
+    async (id: string, kind: import('@chopchop/shared').TaskKind) => {
+      const res = await apiClient.applyProjectTaskKind(id, kind);
+      await refreshAll(true);
+      return res;
+    },
+    [refreshAll]
+  );
+
   const createGroup = useCallback(async (name: string) => {
     const g = await apiClient.createGroup(name);
     setGroups(curr => [...curr, g]);
@@ -1093,6 +1104,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setGroups(curr => curr.map(item => (item.id === id ? g : item)));
     },
     []
+  );
+
+  const applyGroupTaskKind = useCallback(
+    async (id: string, kind: import('@chopchop/shared').TaskKind) => {
+      const res = await apiClient.applyGroupTaskKind(id, kind);
+      await refreshAll(true);
+      return res;
+    },
+    [refreshAll]
   );
 
   const renameGroup = useCallback(
@@ -1217,8 +1237,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createProject,
       updateProject,
       deleteProject,
+      applyProjectTaskKind,
       createGroup,
       updateGroup,
+      applyGroupTaskKind,
       renameGroup,
       deleteGroup,
       createView,
@@ -1291,8 +1313,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       createProject,
       updateProject,
       deleteProject,
+      applyProjectTaskKind,
       createGroup,
       updateGroup,
+      applyGroupTaskKind,
       renameGroup,
       deleteGroup,
       createView,

@@ -469,6 +469,7 @@ export interface TasksAPI {
   renameGroup(id: string, name: string): Promise<TaskGroup>
   setGroupAppearance?(id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskGroup>
   setGroupDefaultTaskKind?(id: string, defaultTaskKind: TaskKind | null): Promise<TaskGroup>
+  applyGroupDefaultTaskKind?(id: string, kind: TaskKind): Promise<{ updated: number }>
   deleteGroup(id: string, deleteContents?: boolean): Promise<void>
   moveProject(id: string, groupId: string | null): Promise<TaskProject>
   createProject(name: string, groupId?: string | null): Promise<TaskProject>
@@ -477,6 +478,7 @@ export interface TasksAPI {
   setProjectExcludeFromUnplanned?(id: string, exclude: boolean): Promise<TaskProject>
   setProjectAppearance?(id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskProject>
   setProjectDefaultTaskKind?(id: string, defaultTaskKind: TaskKind | null): Promise<TaskProject>
+  applyProjectDefaultTaskKind?(id: string, kind: TaskKind): Promise<{ updated: number }>
   archiveProject(id: string, archived: boolean): Promise<TaskProject>
   deleteProject(id: string): Promise<void>
   views(): Promise<TaskView[]>

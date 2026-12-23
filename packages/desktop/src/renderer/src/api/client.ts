@@ -1323,6 +1323,8 @@ export class ChopChopClient {
         this.guestMode ? this.guestStore.patchProject(id, { excludeFromUnplanned: exclude }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ excludeFromUnplanned: exclude }) }),
       setProjectDefaultTaskKind: async (id: string, defaultTaskKind: import('@chopchop/shared').TaskKind | null) =>
         this.guestMode ? this.guestStore.patchProject(id, { defaultTaskKind }) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ defaultTaskKind }) }),
+      applyProjectDefaultTaskKind: async (id: string, kind: import('@chopchop/shared').TaskKind) =>
+        this.guestMode ? this.guestStore.applyTaskKindToProject(id, kind) : this.request<{ updated: number }>(`/api/projects/${encodeURIComponent(id)}/apply-task-kind`, { method: 'POST', body: JSON.stringify({ kind }) }),
       setProjectAppearance: async (id: string, appearance: { icon?: string | null; color?: string | null }) =>
         this.guestMode ? this.guestStore.patchProject(id, appearance) : this.request(`/api/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       archiveProject: async (id: string, archived: boolean) =>
@@ -1344,6 +1346,8 @@ export class ChopChopClient {
         this.guestMode ? this.guestStore.patchGroup(id, appearance) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(appearance) }),
       setGroupDefaultTaskKind: async (id: string, defaultTaskKind: import('@chopchop/shared').TaskKind | null) =>
         this.guestMode ? this.guestStore.patchGroup(id, { defaultTaskKind }) : this.request(`/api/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ defaultTaskKind }) }),
+      applyGroupDefaultTaskKind: async (id: string, kind: import('@chopchop/shared').TaskKind) =>
+        this.guestMode ? this.guestStore.applyTaskKindToGroup(id, kind) : this.request<{ updated: number }>(`/api/groups/${encodeURIComponent(id)}/apply-task-kind`, { method: 'POST', body: JSON.stringify({ kind }) }),
       deleteGroup: async (id: string, deleteContents?: boolean) => {
         if (this.guestMode) {
           this.guestStore.deleteGroup(id, deleteContents)

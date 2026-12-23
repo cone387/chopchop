@@ -412,6 +412,14 @@ export async function createChopChopApp(options: {
     broadcastTasksChanged(req.authUser!.id)
     return project
   })
+  app.post('/api/projects/:id/apply-task-kind', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const { kind } = (req.body ?? {}) as { kind: import('@chopchop/shared').TaskKind }
+    const result = await taskStore.applyTaskKindToProject(req.authUser!.id, id, kind)
+    await broadcastRemindersChanged(req.authUser!.id)
+    broadcastTasksChanged(req.authUser!.id)
+    return result
+  })
   app.delete('/api/projects/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
     await taskStore.deleteProject(req.authUser!.id, id)
@@ -446,6 +454,14 @@ export async function createChopChopApp(options: {
     }
     broadcastTasksChanged(req.authUser!.id)
     return g
+  })
+  app.post('/api/groups/:id/apply-task-kind', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const { kind } = (req.body ?? {}) as { kind: import('@chopchop/shared').TaskKind }
+    const result = await taskStore.applyTaskKindToGroup(req.authUser!.id, id, kind)
+    await broadcastRemindersChanged(req.authUser!.id)
+    broadcastTasksChanged(req.authUser!.id)
+    return result
   })
   app.delete('/api/groups/:id', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }

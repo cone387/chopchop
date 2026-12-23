@@ -19,6 +19,7 @@ import {
   isOverdue,
   isUnplanned,
   PRIORITY_LABELS,
+  resolveDefaultTaskKind,
   TASK_KIND_LABELS,
   type TaskDueRange,
   type TaskGroup,
@@ -58,8 +59,10 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
     createProject,
     updateProject,
     deleteProject,
+    applyProjectTaskKind,
     createGroup,
     updateGroup,
+    applyGroupTaskKind,
     deleteGroup,
     createView,
     updateView,
@@ -172,6 +175,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
 
   const getProjectStats = (proj: TaskProject) => {
     const now = Date.now();
+    const isIdea = resolveDefaultTaskKind(proj.id, projects, groups) === 'idea';
     let open = 0;
     let overdue = 0;
     let unplanned = 0;
@@ -180,7 +184,7 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
       if (!match) continue;
       open += 1;
       if (isOverdue(t, now)) overdue += 1;
-      else if (!proj.excludeFromUnplanned && isUnplanned(t)) unplanned += 1;
+      else if (!isIdea && isUnplanned(t)) unplanned += 1;
     }
     return { open, overdue, unplanned };
   };
@@ -303,9 +307,9 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                       <Text style={[styles.itemTitle, { color: colors.textPrimary }]} numberOfLines={1}>
                         {proj.name}
                       </Text>
-                      {proj.excludeFromUnplanned ? (
+                      {resolveDefaultTaskKind(proj.id, projects, groups) === 'idea' ? (
                         <Text style={[styles.itemSub, { color: colors.textMuted }]}>
-                          不计入「未规划」
+                          愿望模式 · 不计入待规划
                         </Text>
                       ) : null}
                     </View>
@@ -561,7 +565,50 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                   );
                 })}
               </View>
-              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>默认任务类型</Text>
+              <View style={styles.fieldLabelRow}>
+                <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>默认任务类型</Text>
+                {editingProject ? (
+                  <Pressable
+                    style={[styles.applyKindBtn, { borderColor: colors.border, backgroundColor: colors.bgSecondary }]}
+                    onPress={() => {
+                      const parent = projGroupId ? groups.find(g => g.id === projGroupId) : undefined;
+                      const effectiveKind: TaskKind = projDefaultKind ?? parent?.defaultTaskKind ?? 'todo';
+                      const label = TASK_KIND_LABELS[effectiveKind];
+                      const warn =
+                        effectiveKind === 'idea'
+                          ? '转为愿望模式会清空这些任务已有的截止时间、提醒与重复规则。'
+                          : effectiveKind === 'habit'
+                            ? '转为习惯模式会补齐每日打卡周期与今日截止时间。'
+                            : effectiveKind === 'routine'
+                              ? '转为周期必办模式会补齐重复周期与截止时间。'
+                              : '转为待办模式会移除重复规则，保留已有日期与提醒。';
+                      Alert.alert(
+                        `应用「${label}」到现有任务`,
+                        `将清单「${editingProject.name}」下所有未完成任务统一转换为「${label}」？${warn}`,
+                        [
+                          { text: '取消', style: 'cancel' },
+                          {
+                            text: '确认应用',
+                            onPress: async () => {
+                              try {
+                                if (projDefaultKind !== (editingProject.defaultTaskKind ?? null)) {
+                                  await updateProject(editingProject.id, { defaultTaskKind: projDefaultKind });
+                                }
+                                const res = await applyProjectTaskKind(editingProject.id, effectiveKind);
+                                Alert.alert('已完成', `已将 ${res.updated} 条未完成任务转为「${label}」。`);
+                              } catch (err) {
+                                Alert.alert('应用失败', err instanceof Error ? err.message : String(err));
+                              }
+                            },
+                          },
+                        ]
+                      );
+                    }}
+                  >
+                    <Text style={{ color: colors.accent, fontSize: 12, fontWeight: '600' }}>应用到现有任务</Text>
+                  </Pressable>
+                ) : null}
+              </View>
               <View style={styles.chipWrap}>
                 {([
                   {
@@ -614,25 +661,6 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                     <Text style={{ color: colors.textPrimary, flex: 1 }}>
                       {editingProject.isFavorite ? '取消收藏' : '设为收藏项目'}
                     </Text>
-                  </Pressable>
-                  <Pressable
-                    style={styles.toggleRow}
-                    onPress={async () => {
-                      await updateProject(editingProject.id, {
-                        excludeFromUnplanned: !editingProject.excludeFromUnplanned,
-                      });
-                      setEditingProject({
-                        ...editingProject,
-                        excludeFromUnplanned: !editingProject.excludeFromUnplanned,
-                      });
-                    }}
-                  >
-                    <Ionicons
-                      name={editingProject.excludeFromUnplanned ? 'checkbox' : 'square-outline'}
-                      size={18}
-                      color={colors.accent}
-                    />
-                    <Text style={{ color: colors.textPrimary, flex: 1 }}>从「未规划」中排除（心愿单模式）</Text>
                   </Pressable>
                 </View>
               ) : null}
@@ -720,7 +748,49 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
                 onChangeIcon={setGroupIcon}
                 onChangeColor={setGroupColor}
               />
-              <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>默认任务类型</Text>
+              <View style={styles.fieldLabelRow}>
+                <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>默认任务类型</Text>
+                {editingGroup ? (
+                  <Pressable
+                    style={[styles.applyKindBtn, { borderColor: colors.border, backgroundColor: colors.bgSecondary }]}
+                    onPress={() => {
+                      const effectiveKind: TaskKind = groupDefaultKind ?? 'todo';
+                      const label = TASK_KIND_LABELS[effectiveKind];
+                      const warn =
+                        effectiveKind === 'idea'
+                          ? '转为愿望模式会清空这些任务已有的截止时间、提醒与重复规则。'
+                          : effectiveKind === 'habit'
+                            ? '转为习惯模式会补齐每日打卡周期与今日截止时间。'
+                            : effectiveKind === 'routine'
+                              ? '转为周期必办模式会补齐重复周期与截止时间。'
+                              : '转为待办模式会移除重复规则，保留已有日期与提醒。';
+                      Alert.alert(
+                        `应用「${label}」到分组下现有任务`,
+                        `将分组「${editingGroup.name}」下所有跟随分组默认的未完成任务统一转换为「${label}」（单独设置了其他模式的清单不受影响）？${warn}`,
+                        [
+                          { text: '取消', style: 'cancel' },
+                          {
+                            text: '确认应用',
+                            onPress: async () => {
+                              try {
+                                if (groupDefaultKind !== (editingGroup.defaultTaskKind ?? null)) {
+                                  await updateGroup(editingGroup.id, { defaultTaskKind: groupDefaultKind });
+                                }
+                                const res = await applyGroupTaskKind(editingGroup.id, effectiveKind);
+                                Alert.alert('已完成', `已将 ${res.updated} 条未完成任务转为「${label}」。`);
+                              } catch (err) {
+                                Alert.alert('应用失败', err instanceof Error ? err.message : String(err));
+                              }
+                            },
+                          },
+                        ]
+                      );
+                    }}
+                  >
+                    <Text style={{ color: colors.accent, fontSize: 12, fontWeight: '600' }}>应用到现有任务</Text>
+                  </Pressable>
+                ) : null}
+              </View>
               <View style={styles.chipWrap}>
                 {([
                   { id: null as TaskKind | null, label: '默认(待办)' },
@@ -1165,6 +1235,18 @@ const styles = StyleSheet.create({
   fieldLabel: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  fieldLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  applyKindBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 7,
+    borderWidth: 1,
   },
   input: {
     height: 44,

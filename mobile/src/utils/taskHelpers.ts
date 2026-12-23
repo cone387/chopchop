@@ -2,6 +2,7 @@ import {
   isOverdue,
   PRIORITY_LABELS,
   repeatRuleFor,
+  resolveDefaultTaskKind,
   resolveTaskKind,
   TASK_PRIORITY_ORDER,
   type TaskDueRange,
@@ -92,12 +93,15 @@ export function matchesSelection(
   selection: TaskSelection,
   projects: TaskProject[],
   views: TaskView[],
-  now = Date.now()
+  now = Date.now(),
+  groups: import('@chopchop/shared').TaskGroup[] = []
 ): boolean {
   const todayEnd = endOfDay(now);
   const defaultProject = projects.find(p => p.isDefault);
   const excludedProjectIds = new Set(
-    projects.filter(p => p.excludeFromUnplanned || p.archivedAt).map(p => p.id)
+    projects
+      .filter(p => p.archivedAt || resolveDefaultTaskKind(p.id, projects, groups) === 'idea')
+      .map(p => p.id)
   );
 
   if (selection === 'done') {

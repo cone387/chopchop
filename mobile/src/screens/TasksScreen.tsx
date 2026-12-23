@@ -56,6 +56,7 @@ export default function TasksScreen() {
     doneTasks,
     totalDone,
     projects,
+    groups,
     views,
     fields,
     activeReminderCount,
@@ -159,7 +160,7 @@ export default function TasksScreen() {
           : uiPrefs.showDoneInLists
             ? [...tasks, ...doneTasks]
             : tasks;
-      const matched = source.filter(t => matchesSelection(t, item.key, projects, views, nowTs));
+      const matched = source.filter(t => matchesSelection(t, item.key, projects, views, nowTs, groups));
       const sorted = sortTasks(matched, uiPrefs.sortMode);
       const folded =
         item.key === 'done'
@@ -174,7 +175,7 @@ export default function TasksScreen() {
         overdueSeriesMap: folded.series,
       };
     });
-  }, [tasks, doneTasks, projects, views, fields, uiPrefs.sortMode, uiPrefs.groupMode, uiPrefs.groupFieldId, uiPrefs.showDoneInLists]);
+  }, [tasks, doneTasks, projects, groups, views, fields, uiPrefs.sortMode, uiPrefs.groupMode, uiPrefs.groupFieldId, uiPrefs.showDoneInLists]);
 
   const customFolded = useMemo(() => {
     if (isBuiltinSelection) {
@@ -187,7 +188,7 @@ export default function TasksScreen() {
     }
     const nowTs = Date.now();
     const source = uiPrefs.showDoneInLists ? [...tasks, ...doneTasks] : tasks;
-    const matched = source.filter(t => matchesSelection(t, selection, projects, views, nowTs));
+    const matched = source.filter(t => matchesSelection(t, selection, projects, views, nowTs, groups));
     const sorted = sortTasks(matched, uiPrefs.sortMode);
     return foldOverdueOccurrences(sorted, tasks, nowTs);
   }, [
@@ -198,6 +199,7 @@ export default function TasksScreen() {
     doneTasks,
     selection,
     projects,
+    groups,
     views,
     uiPrefs.sortMode,
     uiPrefs.showDoneInLists,
@@ -230,7 +232,7 @@ export default function TasksScreen() {
 
   const countForSelection = (sel: TaskSelection) => {
     if (sel === 'done') return totalDone;
-    return tasks.filter(t => matchesSelection(t, sel, projects, views)).length;
+    return tasks.filter(t => matchesSelection(t, sel, projects, views, Date.now(), groups)).length;
   };
 
   const title = selectionTitle(selection, projects, views);

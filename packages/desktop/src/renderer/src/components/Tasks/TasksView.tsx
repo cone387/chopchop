@@ -294,6 +294,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const [draftIcon, setDraftIcon] = useState<string | null>(null)
   const [draftColor, setDraftColor] = useState<string | null>(null)
   const [draftDefaultTaskKind, setDraftDefaultTaskKind] = useState<TaskKind | null>(null)
+  const [applyKindBusy, setApplyKindBusy] = useState(false)
   const [projectBusy, setProjectBusy] = useState(false)
   const [newProject, setNewProject] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; name: string; original: string; favorite: boolean } | null>(null)
@@ -328,7 +329,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const pushTrayCounts = () => {
       const ts = Date.now()
       const excludedIds = new Set(
-        projects.filter(p => p.archivedAt || p.excludeFromUnplanned).map(p => p.id)
+        projects.filter(p => p.archivedAt || resolveDefaultTaskKind(p.id, projects, groups) === 'idea').map(p => p.id)
       )
       const archivedIds = new Set(projects.filter(p => p.archivedAt).map(p => p.id))
       let overdueCount = 0
@@ -347,7 +348,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     pushTrayCounts()
     const timer = window.setInterval(pushTrayCounts, 30_000)
     return () => window.clearInterval(timer)
-  }, [tasks, projects])
+  }, [tasks, projects, groups])
   const matchesSelection = (task: TaskRecord, target: Selection): boolean => {
     if (target.startsWith('project:')) return task.projectId === target.slice('project:'.length)
     if (target !== 'done' && projects.some(project => project.id === task.projectId && project.archivedAt)) return false
@@ -361,7 +362,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     if (target === 'overdue') return isOverdue(task, now)
     if (target === 'unplanned') {
       if (!isUnplanned(task)) return false
-      if (task.projectId && projects.some(project => project.id === task.projectId && project.excludeFromUnplanned)) return false
+      if (task.projectId && resolveDefaultTaskKind(task.projectId, projects, groups) === 'idea') return false
       return true
     }
     if (target === 'done') return false
@@ -976,17 +977,73 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     } finally { favoritePending.current.delete(project.id); setFavoriteSaving([...favoritePending.current]) }
   }
 
-  const toggleExcludeFromUnplanned = async (project: TaskProject) => {
-    if (!window.electronAPI.tasks.setProjectExcludeFromUnplanned) return
-    const prev = projects
-    const nextVal = !project.excludeFromUnplanned
-    setProjects(current => current.map(item => item.id === project.id ? { ...item, excludeFromUnplanned: nextVal } : item))
-    try {
-      const saved = await window.electronAPI.tasks.setProjectExcludeFromUnplanned(project.id, nextVal)
-      setProjects(current => current.map(item => item.id === saved.id ? saved : item))
-    } catch (reason) {
-      setProjects(prev)
-      setError(`清单设置保存失败：${String(reason)}`)
+  const applyCollectionTaskKind = async () => {
+    if (applyKindBusy) return
+    if (projectEditing) {
+      const parentGroup = projectEditing.groupId ? groups.find(g => g.id === projectEditing.groupId) : undefined
+      const effectiveKind: TaskKind = projectEditing.defaultTaskKind ?? parentGroup?.defaultTaskKind ?? 'todo'
+      const kindLabel = TASK_KIND_LABELS[effectiveKind]
+      const extraWarn = effectiveKind === 'idea'
+        ? '转为愿望模式会清空这些任务已有的截止时间、提醒与重复规则。'
+        : effectiveKind === 'habit'
+          ? '转为习惯模式会补齐每日打卡周期与今日截止时间。'
+          : effectiveKind === 'routine'
+            ? '转为周期必办模式会补齐重复周期与截止时间。'
+            : '转为待办模式会移除重复规则，保留已有日期与提醒。'
+      if (!await confirm({
+        title: `应用「${kindLabel}」到现有任务`,
+        message: `将清单「${projectEditing.name}」下所有未完成任务统一转换为「${kindLabel}」？${extraWarn}`,
+        confirmLabel: '确认应用'
+      })) return
+      setApplyKindBusy(true); setError('')
+      try {
+        const original = projects.find(p => p.id === projectEditing.id)
+        const nextDefaultKind = projectEditing.defaultTaskKind ?? null
+        if (original && nextDefaultKind !== (original.defaultTaskKind ?? null) && window.electronAPI.tasks.setProjectDefaultTaskKind) {
+          const saved = await window.electronAPI.tasks.setProjectDefaultTaskKind(projectEditing.id, nextDefaultKind)
+          setProjects(current => current.map(item => item.id === saved.id ? saved : item))
+        }
+        const res = await window.electronAPI.tasks.applyProjectDefaultTaskKind?.(projectEditing.id, effectiveKind)
+        reloadRef.current()
+        showNotice(`已将 ${res?.updated ?? 0} 条未完成任务转为「${kindLabel}」。`)
+      } catch (reason) {
+        setError(`应用失败：${String(reason)}`)
+      } finally {
+        setApplyKindBusy(false)
+      }
+      return
+    }
+    if (groupRenaming) {
+      const effectiveKind: TaskKind = groupRenaming.defaultTaskKind ?? 'todo'
+      const kindLabel = TASK_KIND_LABELS[effectiveKind]
+      const extraWarn = effectiveKind === 'idea'
+        ? '转为愿望模式会清空这些任务已有的截止时间、提醒与重复规则。'
+        : effectiveKind === 'habit'
+          ? '转为习惯模式会补齐每日打卡周期与今日截止时间。'
+          : effectiveKind === 'routine'
+            ? '转为周期必办模式会补齐重复周期与截止时间。'
+            : '转为待办模式会移除重复规则，保留已有日期与提醒。'
+      if (!await confirm({
+        title: `应用「${kindLabel}」到分组下现有任务`,
+        message: `将分组「${groupRenaming.name}」下所有跟随分组默认的未完成任务统一转换为「${kindLabel}」（单独设置了其他模式的清单不受影响）？${extraWarn}`,
+        confirmLabel: '确认应用'
+      })) return
+      setApplyKindBusy(true); setError('')
+      try {
+        const original = groups.find(g => g.id === groupRenaming.id)
+        const nextDefaultKind = groupRenaming.defaultTaskKind ?? null
+        if (original && nextDefaultKind !== (original.defaultTaskKind ?? null) && window.electronAPI.tasks.setGroupDefaultTaskKind) {
+          const saved = await window.electronAPI.tasks.setGroupDefaultTaskKind(groupRenaming.id, nextDefaultKind)
+          setGroups(current => current.map(item => item.id === saved.id ? saved : item))
+        }
+        const res = await window.electronAPI.tasks.applyGroupDefaultTaskKind?.(groupRenaming.id, effectiveKind)
+        reloadRef.current()
+        showNotice(`已将 ${res?.updated ?? 0} 条未完成任务转为「${kindLabel}」。`)
+      } catch (reason) {
+        setError(`应用失败：${String(reason)}`)
+      } finally {
+        setApplyKindBusy(false)
+      }
     }
   }
 
@@ -1005,7 +1062,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const projectScope = `sidebar:projects:${project.groupId ?? ""}`
     const projectIds = layoutOrder.sort(projectScope, projects.filter(item => !item.archivedAt && item.groupId === project.groupId).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), item => item.id).map(item => item.id)
     const stats = projectStats.get(project.isDefault ? '__inbox__' : project.id) ?? projectStats.get(project.id) ?? { open: 0, overdue: 0, unplanned: 0 }
-    const unplannedCount = project.excludeFromUnplanned ? 0 : stats.unplanned
+    const isIdeaProject = resolveDefaultTaskKind(project.id, projects, groups) === 'idea'
+    const unplannedCount = isIdeaProject ? 0 : stats.unplanned
     const badgeTooltip = (() => {
       const details: string[] = []
       if (stats.overdue > 0) details.push(`${stats.overdue} 条已超时`)
@@ -1028,7 +1086,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
                 : <CollectionIcon icon={project.icon} color={project.color} fallback="list" size={16} />}
               <span className="tasks-nav-label">{project.name}</span>
               <span className="tasks-project-badges">
-                {project.excludeFromUnplanned && <span className="tasks-wishlist-tag" title="愿望清单：未排期任务不计入「待规划」">愿望</span>}
+                {isIdeaProject && <span className="tasks-wishlist-tag" title="愿望模式：未排期任务不计入「待规划」">愿望</span>}
                 {stats.open > 0 && (
                   stats.overdue > 0 ? (
                     <span className="tasks-count-pill tasks-count-pill--overdue" title={badgeTooltip}>
@@ -1051,7 +1109,6 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
               <div className="tasks-item-menu-popover">
                 <button type="button" aria-label={`编辑 ${project.name}`} onClick={() => { setProjectEditing({ ...project }); setGroupRenaming(null); setNewGroup(null); setNewProject(null); setError('') }}><TaskIcon name="edit" />编辑</button>
                 <button type="button" disabled={favoriteSaving.includes(project.id)} aria-label={`${project.isFavorite ? '取消喜欢' : '标记为喜欢'} ${project.name}`} onClick={() => void toggleFavorite(project)}><TaskIcon name="heart" />{project.isFavorite ? '取消喜欢' : '标记为喜欢'}</button>
-                {!project.isDefault && <button type="button" onClick={e => { void toggleExcludeFromUnplanned(project); e.currentTarget.closest('details')?.removeAttribute('open') }}><TaskIcon name="filter" />{project.excludeFromUnplanned ? '计入待规划' : '设为愿望清单'}</button>}
                 {!project.isDefault && <><div className="tasks-move-project-row"><span>移至分组</span><ThemedSelect
                   className="tasks-move-project-select"
                   size="sm"
@@ -1891,6 +1948,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           const inherited = parentGroup?.defaultTaskKind ?? 'todo'
           return TASK_KIND_LABELS[inherited]
         })()}
+        onApplyDefaultTaskKind={(projectEditing || groupRenaming) ? () => void applyCollectionTaskKind() : undefined}
+        applyBusy={applyKindBusy}
         icon={projectEditing ? (projectEditing.icon ?? null) : groupRenaming ? (groupRenaming.icon ?? null) : draftIcon}
         color={projectEditing ? (projectEditing.color ?? null) : groupRenaming ? (groupRenaming.color ?? null) : draftColor}
         fallbackIcon={groupRenaming || newGroup !== null ? 'folder' : 'list'}

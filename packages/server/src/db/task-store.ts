@@ -4,6 +4,7 @@ import {
   TASK_KINDS,
   TASK_RECURRENCES,
   DUE_RANGE_LABELS,
+  resolveDefaultTaskKind,
   resolveTaskKind,
   dashboardDays,
   isOverdue,
@@ -518,8 +519,10 @@ export class PostgresTaskStore {
     )
     const allDone = doneRes.rows.map(rowToTask)
 
-    const [views, projects] = await Promise.all([this.views(userId), this.projects(userId)])
-    const excludedProjectIds = new Set(projects.filter(p => p.excludeFromUnplanned).map(p => p.id))
+    const [views, projects, groups] = await Promise.all([this.views(userId), this.projects(userId), this.groups(userId)])
+    const excludedProjectIds = new Set(
+      projects.filter(p => resolveDefaultTaskKind(p.id, projects, groups) === 'idea').map(p => p.id)
+    )
     const sel = options.doneSelection ?? 'all'
     const activeView = sel.startsWith('view:') ? views.find(v => v.id === sel.slice(5)) : undefined
 
@@ -1444,13 +1447,152 @@ export class PostgresTaskStore {
 
   async setProjectDefaultTaskKind(userId: string, id: string, defaultTaskKind: TaskKind | null): Promise<TaskProject> {
     const kind = assertKind(defaultTaskKind)
+    const exclude = kind === 'idea' ? 1 : 0
     const res = await this.pool.query(
-      `UPDATE task_projects SET default_task_kind = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
-      [userId, id, kind]
+      `UPDATE task_projects SET default_task_kind = $3, exclude_from_unplanned = $4 WHERE user_id = $1 AND id = $2 RETURNING *`,
+      [userId, id, kind, exclude]
     )
     const r = res.rows[0]
     if (!r) throw new Error('清单不存在。')
     return this.rowToProject(r)
+  }
+
+  private async applyTaskKindToRows(
+    client: PoolClient,
+    userId: string,
+    rows: RawTaskRow[],
+    targetKind: TaskKind,
+    now: number
+  ): Promise<number> {
+    if (!rows.length) return 0
+    const clearedReminderTaskIds: string[] = []
+    let updated = 0
+    for (const row of rows) {
+      const task = rowToTask(row)
+      let startAt = task.startAt ?? null
+      let dueAt = task.dueAt
+      let recurrence = task.recurrence
+      let repeatRule = task.repeatRule ?? null
+      let reminders = task.reminders ?? []
+      let seriesId = task.recurrenceSeriesId ?? null
+      let anchorAt = task.recurrenceAnchorAt ?? null
+
+      if (targetKind === 'idea') {
+        startAt = null
+        dueAt = null
+        recurrence = 'none'
+        repeatRule = null
+        reminders = []
+        seriesId = null
+        anchorAt = null
+        clearedReminderTaskIds.push(task.id)
+      } else if (targetKind === 'todo') {
+        recurrence = 'none'
+        repeatRule = null
+        seriesId = null
+      } else if (targetKind === 'habit') {
+        startAt = null
+        if (dueAt == null) dueAt = endOfLocalDay(now)
+        if (recurrence === 'none') recurrence = 'daily'
+        const base = repeatRuleFor(recurrence, repeatRule) ?? { frequency: 'daily', interval: 1, basis: 'scheduled' as const }
+        repeatRule = { ...base, missPolicy: 'expire' }
+        if (!seriesId) seriesId = randomUUID()
+        if (anchorAt == null) anchorAt = dueAt
+      } else if (targetKind === 'routine') {
+        if (dueAt == null) dueAt = endOfLocalDay(now)
+        if (recurrence === 'none') recurrence = 'weekly'
+        const base = repeatRuleFor(recurrence, repeatRule) ?? { frequency: 'weekly', interval: 1, basis: 'scheduled' as const }
+        repeatRule = { ...base, missPolicy: 'overdue' }
+        if (!seriesId) seriesId = randomUUID()
+        if (anchorAt == null) anchorAt = dueAt
+      }
+
+      const remindAt = reminders[0]?.at ?? null
+      const remindFiredAt = remindersFiredSummary(reminders)
+      const nextRemindAt = nextUnfiredReminderAt(reminders, task.checklist ?? [])
+
+      await client.query(
+        `UPDATE tasks
+         SET kind = $3,
+             start_at = $4,
+             due_at = $5,
+             remind_at = $6,
+             remind_fired_at = $7,
+             next_remind_at = $8,
+             recurrence = $9,
+             repeat_rule = $10,
+             recurrence_series_id = $11,
+             recurrence_anchor_at = $12,
+             reminders = $13,
+             updated_at = $14
+         WHERE user_id = $1 AND id = $2`,
+        [
+          userId,
+          task.id,
+          targetKind,
+          startAt,
+          dueAt,
+          remindAt,
+          remindFiredAt,
+          nextRemindAt,
+          recurrence,
+          repeatRule ? JSON.stringify(repeatRule) : null,
+          seriesId,
+          anchorAt,
+          JSON.stringify(reminders),
+          now
+        ]
+      )
+      updated += 1
+    }
+
+    if (clearedReminderTaskIds.length) {
+      await client.query(
+        `UPDATE persistent_reminders
+         SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+         WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+        [userId, clearedReminderTaskIds, now]
+      )
+    }
+    return updated
+  }
+
+  async applyTaskKindToProject(userId: string, projectId: string, kind: TaskKind, now = Date.now()): Promise<{ updated: number }> {
+    const targetKind = assertKind(kind)
+    if (!targetKind) throw new Error('任务类型无效。')
+    return this.withTx(async client => {
+      const projRes = await client.query(`SELECT id FROM task_projects WHERE user_id = $1 AND id = $2`, [userId, projectId])
+      if (!projRes.rows[0]) throw new Error('清单不存在。')
+      const tasksRes = await client.query<RawTaskRow>(
+        `SELECT * FROM tasks WHERE user_id = $1 AND project_id = $2 AND status = 'open' FOR UPDATE`,
+        [userId, projectId]
+      )
+      const updated = await this.applyTaskKindToRows(client, userId, tasksRes.rows, targetKind, now)
+      return { updated }
+    })
+  }
+
+  async applyTaskKindToGroup(userId: string, groupId: string, kind: TaskKind, now = Date.now()): Promise<{ updated: number }> {
+    const targetKind = assertKind(kind)
+    if (!targetKind) throw new Error('任务类型无效。')
+    return this.withTx(async client => {
+      const grpRes = await client.query(`SELECT id FROM task_groups WHERE user_id = $1 AND id = $2`, [userId, groupId])
+      if (!grpRes.rows[0]) throw new Error('分组不存在。')
+      const tasksRes = await client.query<RawTaskRow>(
+        `SELECT t.*
+         FROM tasks t
+         INNER JOIN task_projects p ON p.user_id = t.user_id AND p.id = t.project_id
+         WHERE t.user_id = $1
+           AND t.status = 'open'
+           AND p.group_id = $2
+           AND p.archived_at IS NULL
+           AND (p.default_task_kind IS NULL OR p.default_task_kind = $3)
+         FOR UPDATE OF t`,
+        [userId, groupId, targetKind]
+      )
+      const updated = await this.applyTaskKindToRows(client, userId, tasksRes.rows, targetKind, now)
+      return { updated }
+    })
   }
 
   async setProjectAppearance(userId: string, id: string, appearance: { icon?: string | null; color?: string | null }): Promise<TaskProject> {
