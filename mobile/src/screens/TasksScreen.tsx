@@ -69,6 +69,7 @@ export default function TasksScreen() {
     selection,
     setSelection,
     setDrawerOpen,
+    drawerDragRef,
     uiPrefs,
     updateUiPrefs,
     setReminderModalOpen,
@@ -313,57 +314,45 @@ export default function TasksScreen() {
   const viewModeRef = useRef(uiPrefs.viewMode);
   viewModeRef.current = uiPrefs.viewMode;
 
-  // On Android (where horizontal ScrollView doesn't overscroll negatively past 0),
-  // swiping right on the first built-in tab ("今日") smoothly opens the Side Drawer.
+  // On the first built-in tab ("今日"), swiping right from anywhere drags the Side Drawer open 1:1
   const firstPageDrawerResponder = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          Platform.OS === 'android' &&
           viewModeRef.current === 'list' &&
           activeBuiltinIndexRef.current === 0 &&
-          gesture.dx > 20 &&
-          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+          gesture.dx > 12 &&
+          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.35,
+        onPanResponderMove: (_, gesture) => {
+          drawerDragRef.current?.updateOpenDrag(gesture.dx);
+        },
         onPanResponderRelease: (_, gesture) => {
-          if (gesture.dx > 46 || gesture.vx > 0.4) {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setDrawerOpen(true);
-          }
+          drawerDragRef.current?.finishOpenDrag(gesture.dx, gesture.vx);
+        },
+        onPanResponderTerminate: (_, gesture) => {
+          drawerDragRef.current?.finishOpenDrag(gesture.dx, gesture.vx);
         },
       }),
-    []
+    [drawerDragRef]
   );
 
-  // Left-edge PanResponder to open the side drawer smoothly from the left bezel on ANY view
-  const leftEdgePanResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponder: (_, gesture) =>
-          gesture.dx > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25,
-        onPanResponderRelease: (_, gesture) => {
-          if (gesture.dx > 24 || gesture.vx > 0.35) {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setDrawerOpen(true);
-          }
-        },
-      }),
-    []
-  );
-
-  // When viewing a custom view or project (outside the 6 built-in tabs), swiping right anywhere opens the Drawer
+  // When viewing a custom view or project (outside the 6 built-in tabs), swiping right anywhere drags the Drawer open 1:1
   const customViewSwipeResponder = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, gesture) =>
-          gesture.dx > 16 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+          gesture.dx > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.35,
+        onPanResponderMove: (_, gesture) => {
+          drawerDragRef.current?.updateOpenDrag(gesture.dx);
+        },
         onPanResponderRelease: (_, gesture) => {
-          if (gesture.dx > 52 || gesture.vx > 0.45) {
-            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setDrawerOpen(true);
-          }
+          drawerDragRef.current?.finishOpenDrag(gesture.dx, gesture.vx);
+        },
+        onPanResponderTerminate: (_, gesture) => {
+          drawerDragRef.current?.finishOpenDrag(gesture.dx, gesture.vx);
         },
       }),
-    []
+    [drawerDragRef]
   );
 
   const toggleSectionCollapse = (sectionKey: string) => {
@@ -1020,13 +1009,6 @@ export default function TasksScreen() {
             )}
           </ScrollView>
         )}
-
-        {/* Dedicated left-edge bezel zone to pull open the Side Drawer from any view */}
-        <View
-          {...leftEdgePanResponder.panHandlers}
-          style={styles.leftEdgeZone}
-          pointerEvents="box-only"
-        />
       </View>
 
       {/* Undo Toast Bar */}

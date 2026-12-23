@@ -71,6 +71,7 @@ function MainTabs() {
     clearError,
     drawerOpen,
     setDrawerOpen,
+    drawerDragRef,
     trashOpen,
     setTrashOpen,
     selection,
@@ -174,6 +175,7 @@ function MainTabs() {
         </Tab.Navigator>
 
         <TaskViewDrawer
+          ref={drawerDragRef}
           visible={drawerOpen}
           selection={selection}
           tasks={tasks}
@@ -187,6 +189,7 @@ function MainTabs() {
           pendingSyncCount={pendingSyncCount}
           flattenDefaultGroup={uiPrefs.flattenDefaultGroup}
           onSelect={sel => setSelection(sel)}
+          onOpen={() => setDrawerOpen(true)}
           onOpenTrash={() => setTrashOpen(true)}
           onClose={() => setDrawerOpen(false)}
         />

@@ -107,6 +107,10 @@ interface AppContextValue {
   setSelection: (sel: TaskSelection) => void;
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
+  drawerDragRef: React.MutableRefObject<{
+    updateOpenDrag: (dx: number) => void;
+    finishOpenDrag: (dx: number, vx: number) => void;
+  } | null>;
   uiPrefs: MobileUIPreferences;
   updateUiPrefs: (patch: Partial<MobileUIPreferences>) => void;
   reminderModalOpen: boolean;
@@ -222,6 +226,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [selection, setSelection] = useState<TaskSelection>('today');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerDragRef = useRef<{
+    updateOpenDrag: (dx: number) => void;
+    finishOpenDrag: (dx: number, vx: number) => void;
+  } | null>(null);
   const [uiPrefs, setUiPrefs] = useState<MobileUIPreferences>(DEFAULT_UI_PREFS);
   const [reminderModalOpen, setReminderModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
@@ -1203,6 +1211,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSelection,
       drawerOpen,
       setDrawerOpen,
+      drawerDragRef,
       uiPrefs,
       updateUiPrefs,
       reminderModalOpen,

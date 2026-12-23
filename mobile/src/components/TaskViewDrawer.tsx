@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
@@ -53,6 +53,11 @@ export interface ProjectBadgeStats {
   unplanned: number;
 }
 
+export interface TaskViewDrawerHandle {
+  updateOpenDrag: (dx: number) => void;
+  finishOpenDrag: (dx: number, vx: number) => void;
+}
+
 interface TaskViewDrawerProps {
   visible: boolean;
   selection: TaskSelection;
@@ -67,29 +72,36 @@ interface TaskViewDrawerProps {
   isOffline: boolean;
   pendingSyncCount: number;
   flattenDefaultGroup?: boolean;
+  edgeSwipeEnabled?: boolean;
   onSelect: (sel: TaskSelection) => void;
+  onOpen?: () => void;
   onOpenTrash?: () => void;
   onClose: () => void;
 }
 
-export default function TaskViewDrawer({
-  visible,
-  selection,
-  builtinSelections = BUILTIN_SELECTIONS,
-  tasks,
-  totalDone,
-  views,
-  projects,
-  groups,
-  user,
-  wsConnected,
-  isOffline,
-  pendingSyncCount,
-  flattenDefaultGroup = true,
-  onSelect,
-  onOpenTrash,
-  onClose,
-}: TaskViewDrawerProps) {
+const TaskViewDrawer = forwardRef<TaskViewDrawerHandle, TaskViewDrawerProps>(function TaskViewDrawer(
+  {
+    visible,
+    selection,
+    builtinSelections = BUILTIN_SELECTIONS,
+    tasks,
+    totalDone,
+    views,
+    projects,
+    groups,
+    user,
+    wsConnected,
+    isOffline,
+    pendingSyncCount,
+    flattenDefaultGroup = true,
+    edgeSwipeEnabled = true,
+    onSelect,
+    onOpen,
+    onOpenTrash,
+    onClose,
+  },
+  ref
+) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width: screenWidth } = useWindowDimensions();
@@ -101,8 +113,110 @@ export default function TaskViewDrawer({
   const translateX = useRef(new Animated.Value(visible ? 0 : -drawerWidth)).current;
   const backdropOpacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const closingRef = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const isOpeningDragRef = useRef(false);
+  const openedByDragRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+
+  const updateOpenDrag = useCallback(
+    (dx: number) => {
+      if (visibleRef.current) return;
+      if (!isOpeningDragRef.current) {
+        isOpeningDragRef.current = true;
+        closingRef.current = false;
+        translateX.stopAnimation();
+        backdropOpacity.stopAnimation();
+        setMounted(true);
+      }
+      const clamped = Math.max(-drawerWidth, Math.min(0, -drawerWidth + Math.max(0, dx)));
+      translateX.setValue(clamped);
+      backdropOpacity.setValue(Math.max(0, Math.min(1, 1 + clamped / drawerWidth)));
+    },
+    [drawerWidth, translateX, backdropOpacity]
+  );
+
+  const finishOpenDrag = useCallback(
+    (dx: number, vx: number) => {
+      if (!isOpeningDragRef.current) return;
+      isOpeningDragRef.current = false;
+      const clamped = Math.max(-drawerWidth, Math.min(0, -drawerWidth + Math.max(0, dx)));
+      const shouldOpen = dx > drawerWidth * 0.24 || vx > 0.35;
+      if (shouldOpen) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        openedByDragRef.current = true;
+        const remaining = Math.abs(clamped);
+        const duration = Math.max(85, Math.min(220, Math.round((remaining / drawerWidth) * 220)));
+        onOpenRef.current?.();
+        Animated.parallel([
+          Animated.timing(translateX, {
+            toValue: 0,
+            duration,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(backdropOpacity, {
+            toValue: 1,
+            duration,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+        ]).start();
+      } else {
+        const travelled = drawerWidth + clamped;
+        const duration = Math.max(85, Math.min(190, Math.round((travelled / drawerWidth) * 190)));
+        Animated.parallel([
+          Animated.timing(translateX, {
+            toValue: -drawerWidth,
+            duration,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(backdropOpacity, {
+            toValue: 0,
+            duration,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+        ]).start(({ finished }) => {
+          if (finished && !visibleRef.current && !isOpeningDragRef.current) {
+            setMounted(false);
+          }
+        });
+      }
+    },
+    [drawerWidth, translateX, backdropOpacity]
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      updateOpenDrag,
+      finishOpenDrag,
+    }),
+    [updateOpenDrag, finishOpenDrag]
+  );
+
+  const edgePanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, gesture) =>
+          !visibleRef.current && gesture.dx > 4 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.1,
+        onPanResponderMove: (_, gesture) => {
+          updateOpenDrag(gesture.dx);
+        },
+        onPanResponderRelease: (_, gesture) => {
+          finishOpenDrag(gesture.dx, gesture.vx);
+        },
+        onPanResponderTerminate: (_, gesture) => {
+          finishOpenDrag(gesture.dx, gesture.vx);
+        },
+      }),
+    [updateOpenDrag, finishOpenDrag]
+  );
 
   useEffect(() => {
     let active = true;
@@ -126,10 +240,14 @@ export default function TaskViewDrawer({
 
   // Run open/close transition AFTER the overlay is mounted so frame 0 is never skipped
   useEffect(() => {
-    if (!mounted) return;
+    if (!mounted || isOpeningDragRef.current) return;
     let rafId: number | null = null;
 
     if (visible) {
+      if (openedByDragRef.current) {
+        openedByDragRef.current = false;
+        return;
+      }
       if (reduceMotion) {
         translateX.setValue(0);
         backdropOpacity.setValue(1);
@@ -325,7 +443,7 @@ export default function TaskViewDrawer({
     return result;
   }, [activeProjects, groups]);
 
-  if (!mounted) return null;
+  if (!mounted && !edgeSwipeEnabled) return null;
 
   const displayName = user?.name || user?.preferredUsername || user?.email || 'ChopChop';
   const syncLabel = isOffline
@@ -376,18 +494,19 @@ export default function TaskViewDrawer({
 
   return (
     <View style={styles.overlayRoot} pointerEvents="box-none">
-      <View style={styles.root}>
-        <Animated.View
-          style={[styles.backdrop, { backgroundColor: colors.overlay, opacity: backdropOpacity }]}
-        >
-          <Pressable style={StyleSheet.absoluteFill} onPress={requestClose} accessibilityLabel="关闭侧边菜单" />
-        </Animated.View>
+      {mounted ? (
+        <View style={styles.root}>
+          <Animated.View
+            style={[styles.backdrop, { backgroundColor: colors.overlay, opacity: backdropOpacity }]}
+          >
+            <Pressable style={StyleSheet.absoluteFill} onPress={requestClose} accessibilityLabel="关闭侧边菜单" />
+          </Animated.View>
 
-        <Animated.View
-          {...panResponder.panHandlers}
-          style={[
-            styles.drawer,
-            {
+          <Animated.View
+            {...panResponder.panHandlers}
+            style={[
+              styles.drawer,
+              {
               width: drawerWidth,
               backgroundColor: colors.bgCard,
               borderRightColor: colors.border,
@@ -666,11 +785,21 @@ export default function TaskViewDrawer({
               </Text>
             </View>
           </View>
-        </Animated.View>
-      </View>
+          </Animated.View>
+        </View>
+      ) : null}
+      {edgeSwipeEnabled ? (
+        <View
+          {...edgePanResponder.panHandlers}
+          style={[styles.edgeZone, { top: insets.top + 52, bottom: insets.bottom + 72 }]}
+          pointerEvents={visible ? 'none' : 'box-only'}
+        />
+      ) : null}
     </View>
   );
-}
+});
+
+export default TaskViewDrawer;
 
 const styles = StyleSheet.create({
   overlayRoot: {
@@ -845,5 +974,11 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 11,
     lineHeight: 15,
+  },
+  edgeZone: {
+    position: 'absolute',
+    left: 0,
+    width: 28,
+    zIndex: 999,
   },
 });
