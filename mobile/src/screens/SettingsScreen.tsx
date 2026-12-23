@@ -425,6 +425,31 @@ export default function SettingsScreen() {
                 accessibilityLabel="在今日视图显示完成进度条"
               />
             </View>
+
+            <View style={[styles.insetDivider, { backgroundColor: colors.divider }]} />
+
+            {/* Flatten Default Group */}
+            <View style={styles.listRow}>
+              <View style={[styles.rowIconBox, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="file-tray-outline" size={17} color={colors.accent} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>直接展示默认清单</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                  隐藏默认分组层级，在菜单中直接平铺默认清单
+                </Text>
+              </View>
+              <Switch
+                value={uiPrefs.flattenDefaultGroup}
+                onValueChange={val => {
+                  void Haptics.selectionAsync();
+                  updateUiPrefs({ flattenDefaultGroup: val });
+                }}
+                trackColor={{ false: colors.bgSecondary, true: colors.accent }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="直接展示默认清单并隐藏默认分组层级"
+              />
+            </View>
           </View>
         </View>
 

@@ -84,6 +84,7 @@ function MainTabs() {
     wsConnected,
     isOffline,
     pendingSyncCount,
+    uiPrefs,
   } = useApp();
 
   const navTheme = {
@@ -184,6 +185,7 @@ function MainTabs() {
           wsConnected={wsConnected}
           isOffline={isOffline}
           pendingSyncCount={pendingSyncCount}
+          flattenDefaultGroup={uiPrefs.flattenDefaultGroup}
           onSelect={sel => setSelection(sel)}
           onOpenTrash={() => setTrashOpen(true)}
           onClose={() => setDrawerOpen(false)}

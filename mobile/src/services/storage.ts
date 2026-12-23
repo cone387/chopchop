@@ -25,6 +25,7 @@ export interface MobileUIPreferences {
   groupFieldId: string | null;
   showDoneInLists: boolean;
   showTodayProgress: boolean;
+  flattenDefaultGroup: boolean;
 }
 
 export const DEFAULT_UI_PREFS: MobileUIPreferences = {
@@ -35,6 +36,7 @@ export const DEFAULT_UI_PREFS: MobileUIPreferences = {
   groupFieldId: null,
   showDoneInLists: false,
   showTodayProgress: true,
+  flattenDefaultGroup: true,
 };
 
 export function getDefaultServerUrl(): string {

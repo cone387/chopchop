@@ -21,6 +21,7 @@ import {
   isOverdue,
   isUnplanned,
   resolveDefaultTaskKind,
+  resolveEffectiveGroupId,
   type AuthUser,
   type TaskGroup,
   type TaskProject,
@@ -65,6 +66,7 @@ interface TaskViewDrawerProps {
   wsConnected: boolean;
   isOffline: boolean;
   pendingSyncCount: number;
+  flattenDefaultGroup?: boolean;
   onSelect: (sel: TaskSelection) => void;
   onOpenTrash?: () => void;
   onClose: () => void;
@@ -83,6 +85,7 @@ export default function TaskViewDrawer({
   wsConnected,
   isOffline,
   pendingSyncCount,
+  flattenDefaultGroup = true,
   onSelect,
   onOpenTrash,
   onClose,
@@ -300,19 +303,19 @@ export default function TaskViewDrawer({
   const activeProjects = useMemo(() => projects.filter(p => !p.archivedAt), [projects]);
   const favoriteProjects = useMemo(() => activeProjects.filter(p => p.isFavorite), [activeProjects]);
   const groupedProjects = useMemo(() => {
-    const defaultGroupId = groups.find(g => g.isDefault)?.id ?? null;
     const byGroup = new Map<string, TaskProject[]>();
     for (const p of activeProjects) {
-      const gid = p.groupId ?? defaultGroupId ?? '__ungrouped__';
+      const gid = resolveEffectiveGroupId(p, groups) ?? '__ungrouped__';
       const arr = byGroup.get(gid) ?? [];
       arr.push(p);
       byGroup.set(gid, arr);
     }
-    const result: { id: string; name: string; items: TaskProject[] }[] = [];
+    const result: { id: string; name: string; isDefault?: boolean; items: TaskProject[] }[] = [];
     for (const g of groups) {
       const items = byGroup.get(g.id);
       if (items?.length) {
-        result.push({ id: g.id, name: g.name, items });
+        items.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+        result.push({ id: g.id, name: g.name, isDefault: g.isDefault, items });
         byGroup.delete(g.id);
       }
     }
@@ -586,49 +589,54 @@ export default function TaskViewDrawer({
             ) : null}
 
             {/* Grouped Projects */}
-            {groupedProjects.map(group => (
-              <React.Fragment key={group.id}>
-                <Text style={[styles.groupTitle, { color: colors.textMuted }]}>
-                  {groupedProjects.length === 1 ? '我的清单' : group.name}
-                </Text>
-                <View style={styles.sectionList}>
-                  {group.items.map(p => {
-                    const key: TaskSelection = `project:${p.id}`;
-                    const active = selection === key;
-                    return (
-                      <Pressable
-                        key={p.id}
-                        style={({ pressed }) => [
-                          styles.navRow,
-                          active && { backgroundColor: colors.accentSoft },
-                          pressed && !active && { backgroundColor: colors.bgSecondary },
-                        ]}
-                        onPress={() => handlePick(key)}
-                      >
-                        <IconBadge
-                          icon={p.icon}
-                          color={p.color}
-                          fallbackIcon={p.isDefault ? 'file-tray-outline' : 'folder-outline'}
-                          fallbackColor={active ? colors.accent : colors.textSecondary}
-                          size={17}
-                        />
-                        <Text
-                          style={[
-                            styles.navLabel,
-                            { color: active ? colors.accent : colors.textPrimary },
-                            active && styles.navLabelActive,
+            {groupedProjects.map(group => {
+              const hideHeader = flattenDefaultGroup && Boolean(group.isDefault);
+              return (
+                <React.Fragment key={group.id}>
+                  {!hideHeader ? (
+                    <Text style={[styles.groupTitle, { color: colors.textMuted }]}>
+                      {groupedProjects.length === 1 ? '我的清单' : group.name}
+                    </Text>
+                  ) : null}
+                  <View style={styles.sectionList}>
+                    {group.items.map(p => {
+                      const key: TaskSelection = `project:${p.id}`;
+                      const active = selection === key;
+                      return (
+                        <Pressable
+                          key={p.id}
+                          style={({ pressed }) => [
+                            styles.navRow,
+                            active && { backgroundColor: colors.accentSoft },
+                            pressed && !active && { backgroundColor: colors.bgSecondary },
                           ]}
-                          numberOfLines={1}
+                          onPress={() => handlePick(key)}
                         >
-                          {p.name}
-                        </Text>
-                        {renderProjectBadge(p, active)}
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </React.Fragment>
-            ))}
+                          <IconBadge
+                            icon={p.icon}
+                            color={p.color}
+                            fallbackIcon={p.isDefault ? 'file-tray-outline' : 'folder-outline'}
+                            fallbackColor={active ? colors.accent : colors.textSecondary}
+                            size={17}
+                          />
+                          <Text
+                            style={[
+                              styles.navLabel,
+                              { color: active ? colors.accent : colors.textPrimary },
+                              active && styles.navLabelActive,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {p.name}
+                          </Text>
+                          {renderProjectBadge(p, active)}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </React.Fragment>
+              );
+            })}
           </ScrollView>
 
           <View style={[styles.drawerFoot, { borderTopColor: colors.divider }]}>

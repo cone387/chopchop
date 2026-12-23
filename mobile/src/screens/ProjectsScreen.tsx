@@ -20,6 +20,7 @@ import {
   isUnplanned,
   PRIORITY_LABELS,
   resolveDefaultTaskKind,
+  resolveEffectiveGroupId,
   TASK_KIND_LABELS,
   type TaskDueRange,
   type TaskGroup,
@@ -237,9 +238,9 @@ export default function ProjectsScreen({ onNavigateToTasks }: ProjectsScreenProp
       >
         {/* Groups & Projects */}
         {groups.map(group => {
-          const groupProjects = activeProjects.filter(
-            p => (p.groupId ?? groups.find(g => g.isDefault)?.id) === group.id
-          );
+          const groupProjects = activeProjects
+            .filter(p => resolveEffectiveGroupId(p, groups) === group.id)
+            .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
           return (
             <View key={group.id} style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
               <View style={styles.cardHeader}>

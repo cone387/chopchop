@@ -9,7 +9,7 @@ import TaskFieldEditor, { type EditableTaskField } from './TaskFieldEditor'
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import type { DashboardRange, TaskDueRange, TaskGroup, TaskKind, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
-import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_KIND_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, repeatRuleFor, resolveDefaultTaskKind, sortTasks, taskScheduleBounds } from '@chopchop/shared'
+import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_KIND_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, repeatRuleFor, resolveDefaultTaskKind, resolveEffectiveGroupId, sortTasks, taskScheduleBounds } from '@chopchop/shared'
 import TasksBoard, { groupTasks, type BoardGroupMode } from './TasksBoard'
 import TaskStatsView from './TaskStatsView'
 import { useModalFocusTrap } from '../common/useModalFocusTrap'
@@ -46,7 +46,7 @@ import './Tasks.css'
 
 import type { TaskSelection as Selection, SmartTaskView as SmartView } from './taskData'
 
-export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, viewCommand, createRequest, onOpenSearch, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader, quickAddEnabled = true, onToggleQuickAdd }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; viewCommand?: { id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'overdue' | 'stats' | 'all' }; createRequest?: number; onOpenSearch?: () => void; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean; quickAddEnabled?: boolean; onToggleQuickAdd?: (enabled: boolean) => void }) {
+export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, viewCommand, createRequest, onOpenSearch, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader, quickAddEnabled = true, onToggleQuickAdd, flattenDefaultGroup = true }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; viewCommand?: { id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'overdue' | 'stats' | 'all' }; createRequest?: number; onOpenSearch?: () => void; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean; quickAddEnabled?: boolean; onToggleQuickAdd?: (enabled: boolean) => void; flattenDefaultGroup?: boolean }) {
   const consumedTaskOpen = useRef<number | undefined>(undefined)
   const consumedProjectSelect = useRef<number | undefined>(undefined)
   const consumedViewCommand = useRef<number | undefined>(undefined)
@@ -951,7 +951,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const columnOrderScope = JSON.stringify([selection, boardGroupMode, boardGroupMode === 'field' ? groupFieldId : null])
   const orderedGroups = layoutOrder.sort('sidebar:groups', groups, group => group.id)
   const sidebarGroupIds = orderedGroups.map(group => group.id)
-  const orderedProjects = orderedGroups.flatMap(group => layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => project.groupId === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id))
+  const orderedProjects = orderedGroups.flatMap(group => layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => resolveEffectiveGroupId(project, groups) === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id))
   const groupingProjects = [...orderedProjects, ...projects.filter(project => !orderedProjects.some(item => item.id === project.id))]
   const listColumns = layoutOrder.sort(columnOrderScope, groupTasks(listTasks, groupingProjects, fields, boardGroupMode, groupFieldId, now, customGroups, doneCounts, weekPeriod), column => column.key)
     .filter(column => !hideEmptyGroups || (boardGroupMode === 'custom' && Boolean(column.key)) || column.totalCount > 0 || column.tasks.length > 0)
@@ -1059,8 +1059,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
 
   const renderProject = (project: TaskProject, favorite = false) => {
     const id = `project:${project.id}` as Selection
-    const projectScope = `sidebar:projects:${project.groupId ?? ""}`
-    const projectIds = layoutOrder.sort(projectScope, projects.filter(item => !item.archivedAt && item.groupId === project.groupId).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), item => item.id).map(item => item.id)
+    const effectiveGroupId = resolveEffectiveGroupId(project, groups) ?? ''
+    const projectScope = `sidebar:projects:${effectiveGroupId}`
+    const projectIds = layoutOrder.sort(projectScope, projects.filter(item => !item.archivedAt && (resolveEffectiveGroupId(item, groups) ?? '') === effectiveGroupId).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), item => item.id).map(item => item.id)
     const stats = projectStats.get(project.isDefault ? '__inbox__' : project.id) ?? projectStats.get(project.id) ?? { open: 0, overdue: 0, unplanned: 0 }
     const isIdeaProject = resolveDefaultTaskKind(project.id, projects, groups) === 'idea'
     const unplannedCount = isIdeaProject ? 0 : stats.unplanned
@@ -1500,11 +1501,31 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           <div className="tasks-favorites-label">我喜欢</div>
           <ul role="list" aria-label="我喜欢的清单">{favoriteProjects.map(project => renderProject(project, true))}</ul>
         </section>}
-        {orderedGroups.map(group => <div {...layoutOrder.drop('sidebar:groups', group.id, sidebarGroupIds)} className="tasks-group-shell" key={group.id} data-group-id={group.id} ref={element => { groupRefs.current[group.id] = element }}>
+        {(() => {
+          const defaultGroup = orderedGroups.find(g => g.isDefault) ?? null
+          const flatProjects = flattenDefaultGroup && defaultGroup
+            ? layoutOrder.sort(
+                `sidebar:projects:${defaultGroup.id}`,
+                projects
+                  .filter(project => !project.archivedAt && resolveEffectiveGroupId(project, groups) === defaultGroup.id)
+                  .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))),
+                project => project.id
+              )
+            : []
+          const visibleGroups = flattenDefaultGroup && defaultGroup
+            ? orderedGroups.filter(g => g.id !== defaultGroup.id)
+            : orderedGroups
+          return <>
+            {flatProjects.length > 0 && (
+              <section className="tasks-flat-default" aria-label="默认清单">
+                <ul role="list" className="tasks-flat-default-list">{flatProjects.map(project => renderProject(project))}</ul>
+              </section>
+            )}
+            {visibleGroups.map(group => <div {...layoutOrder.drop('sidebar:groups', group.id, sidebarGroupIds)} className="tasks-group-shell" key={group.id} data-group-id={group.id} ref={element => { groupRefs.current[group.id] = element }}>
           <details className="tasks-project-group" open={!closedSidebarGroups.includes(`group:${group.id}`)}>
             <summary {...layoutOrder.handle('sidebar:groups', group.id, sidebarGroupIds)} onClick={event => { event.preventDefault(); toggleSidebarGroup(`group:${group.id}`) }} aria-label={`折叠或展开分组 ${group.name}`}><span className="tasks-disclosure-icon"><TaskIcon name="disclosure" /></span><CollectionIcon icon={group.icon} color={group.color} fallback="folder" size={14} className="tasks-group-icon" /><span className="tasks-group-name">{group.name}</span></summary>
-            <ul role="list">{layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => !project.archivedAt && project.groupId === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id).map(project => renderProject(project))}</ul>
-            {!projects.some(project => !project.archivedAt && project.groupId === group.id) && <button type="button" className="tasks-empty-group-add" onClick={() => startGroupProject(group)}><TaskIcon name="plus" />添加第一个清单</button>}
+            <ul role="list">{layoutOrder.sort(`sidebar:projects:${group.id}`, projects.filter(project => !project.archivedAt && resolveEffectiveGroupId(project, groups) === group.id).sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))), project => project.id).map(project => renderProject(project))}</ul>
+            {!projects.some(project => !project.archivedAt && resolveEffectiveGroupId(project, groups) === group.id) && <button type="button" className="tasks-empty-group-add" onClick={() => startGroupProject(group)}><TaskIcon name="plus" />添加第一个清单</button>}
           </details>
           <div className="tasks-group-actions">
             <details className="tasks-project-menu">
@@ -1523,6 +1544,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             </details> : <button type="button" className="tasks-group-add" aria-label={`在 ${group.name} 中新建清单`} title="新建清单" onClick={() => startGroupProject(group)}><TaskIcon name="plus" /></button>}
           </div>
         </div>)}
+          </>
+        })()}
         {projects.some(project => project.archivedAt) && <details className="tasks-archived" open={!closedSidebarGroups.includes('archived')}>
           <summary onClick={event => { event.preventDefault(); toggleSidebarGroup('archived') }} title="归档清单保留数据，退出日常视图并暂停提醒；点击名称查看"><span className="tasks-disclosure-icon"><TaskIcon name="disclosure" /></span><span>已归档清单</span></summary>
           <ul role="list">{projects.filter(project => project.archivedAt).map(project => <li key={project.id} className="tasks-nav-row tasks-archived-row">

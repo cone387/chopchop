@@ -741,7 +741,14 @@ export class PostgresTaskStore {
     const id = randomUUID()
     const title = assertTitle(input.title)
     const note = typeof input.note === 'string' ? input.note : ''
-    const projectId = input.projectId ? String(input.projectId) : null
+    let projectId = input.projectId ? String(input.projectId) : null
+    if (!projectId) {
+      const defProjRes = await this.pool.query<{ id: string }>(
+        `SELECT id FROM task_projects WHERE user_id = $1 AND archived_at IS NULL AND name = '默认清单' ORDER BY created_at ASC LIMIT 1`,
+        [userId]
+      )
+      if (defProjRes.rows[0]) projectId = String(defProjRes.rows[0].id)
+    }
     const priority = assertPriority(input.priority)
     const explicitKind = assertKind(input.kind)
     let startAt = assertTimestamp(input.startAt, '开始时间')
@@ -1387,21 +1394,39 @@ export class PostgresTaskStore {
   }
 
   async projects(userId: string): Promise<TaskProject[]> {
-    const res = await this.pool.query(
-      `SELECT * FROM task_projects WHERE user_id = $1 ORDER BY created_at ASC`,
-      [userId]
-    )
-    return res.rows.map(r => this.rowToProject(r))
+    const [res, grpList] = await Promise.all([
+      this.pool.query(`SELECT * FROM task_projects WHERE user_id = $1 ORDER BY created_at ASC`, [userId]),
+      this.groups(userId)
+    ])
+    const defaultGroupId = grpList.find(g => g.isDefault)?.id ?? null
+    const list = res.rows.map(r => this.rowToProject(r))
+    const active = list.filter(p => !p.archivedAt)
+    const defaultProject =
+      active.find(p => p.name === '默认清单') ??
+      (defaultGroupId ? active.find(p => p.groupId === defaultGroupId) : undefined) ??
+      active[0]
+    if (defaultProject) {
+      defaultProject.isDefault = true
+    }
+    return list
   }
 
   async createProject(userId: string, name: string, groupId?: string | null, now = Date.now()): Promise<TaskProject> {
     const cleanName = assertProjectName(name)
+    let resolvedGroupId = groupId || null
+    if (!resolvedGroupId) {
+      const defGrpRes = await this.pool.query<{ id: string }>(
+        `SELECT id FROM task_groups WHERE user_id = $1 AND name IN ('收集箱', '我的清单') ORDER BY created_at ASC LIMIT 1`,
+        [userId]
+      )
+      if (defGrpRes.rows[0]) resolvedGroupId = String(defGrpRes.rows[0].id)
+    }
     const id = randomUUID()
     await this.pool.query(
       `INSERT INTO task_projects (user_id, id, name, group_id, is_favorite, exclude_from_unplanned, archived_at, created_at) VALUES ($1, $2, $3, $4, 0, 0, NULL, $5)`,
-      [userId, id, cleanName, groupId || null, now]
+      [userId, id, cleanName, resolvedGroupId, now]
     )
-    return { id, name: cleanName, groupId: groupId || null, isFavorite: false, excludeFromUnplanned: false, createdAt: now }
+    return { id, name: cleanName, groupId: resolvedGroupId, isFavorite: false, excludeFromUnplanned: false, createdAt: now }
   }
 
   async renameProject(userId: string, id: string, name: string): Promise<TaskProject> {
@@ -1683,7 +1708,10 @@ export class PostgresTaskStore {
 
   async groups(userId: string): Promise<TaskGroup[]> {
     const res = await this.pool.query(`SELECT * FROM task_groups WHERE user_id = $1 ORDER BY created_at ASC`, [userId])
-    return res.rows.map(r => this.rowToGroup(r))
+    const list = res.rows.map(r => this.rowToGroup(r))
+    const defaultGroup = list.find(g => g.name === '收集箱' || g.name === '我的清单') ?? list[0]
+    if (defaultGroup) defaultGroup.isDefault = true
+    return list
   }
 
   async createGroup(userId: string, name: string, now = Date.now()): Promise<TaskGroup> {

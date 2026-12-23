@@ -30,6 +30,7 @@ const FALLBACK_CONFIG: DesktopConfig = {
   closeToTray: true,
   launchAtLogin: false,
   quickAddEnabled: true,
+  flattenDefaultGroup: true,
   defaultSnoozeMinutes: 15,
   shortcuts: { toggleWindow: 'Alt+C', newTask: 'Alt+N' }
 }
@@ -297,7 +298,7 @@ export default function App() {
         next = await window.chopchopDesktop.setConfig(patch)
       } else {
         next = { ...configRef.current, ...patch }
-        try { localStorage.setItem('chopchop:web-config:v1', JSON.stringify({ theme: next.theme, palette: next.palette, soundEnabled: next.soundEnabled, quickAddEnabled: next.quickAddEnabled, defaultSnoozeMinutes: next.defaultSnoozeMinutes })) } catch { /* ignore */ }
+        try { localStorage.setItem('chopchop:web-config:v1', JSON.stringify({ theme: next.theme, palette: next.palette, soundEnabled: next.soundEnabled, quickAddEnabled: next.quickAddEnabled, flattenDefaultGroup: next.flattenDefaultGroup, defaultSnoozeMinutes: next.defaultSnoozeMinutes })) } catch { /* ignore */ }
       }
     } catch (err) {
       setAppNotice({ text: `设置保存失败：${err instanceof Error ? err.message : String(err)}` })
@@ -932,6 +933,7 @@ export default function App() {
               hideSidebarHeader={true}
               quickAddEnabled={config.quickAddEnabled}
               onToggleQuickAdd={enabled => void handleUpdateConfig({ quickAddEnabled: enabled })}
+              flattenDefaultGroup={config.flattenDefaultGroup}
               createRequest={createTaskNonce}
               taskOpenRequest={taskOpenRequest}
               projectSelectRequest={projectSelectRequest}

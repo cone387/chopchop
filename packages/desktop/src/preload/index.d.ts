@@ -49,6 +49,7 @@ export interface DesktopConfig {
   closeToTray: boolean
   launchAtLogin: boolean
   quickAddEnabled: boolean
+  flattenDefaultGroup: boolean
   defaultSnoozeMinutes: number
   shortcuts: DesktopShortcuts
 }

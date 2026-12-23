@@ -17,18 +17,35 @@ export function resolveTaskKind(task: Pick<TaskRecord, 'kind' | 'recurrence' | '
   }
   return 'todo'
 }
+export function resolveEffectiveGroupId(
+  project: Pick<TaskProject, 'groupId'>,
+  groups: Pick<TaskGroup, 'id' | 'isDefault'>[]
+): string | null {
+  if (project.groupId && groups.some(g => g.id === project.groupId)) return project.groupId
+  return (groups.find(g => g.isDefault) ?? groups[0])?.id ?? null
+}
+
+export function resolveEffectiveProjectId(
+  task: Pick<TaskRecord, 'projectId'>,
+  projects: Pick<TaskProject, 'id' | 'isDefault' | 'archivedAt'>[]
+): string | null {
+  if (task.projectId && projects.some(p => p.id === task.projectId)) return task.projectId
+  return (projects.find(p => p.isDefault && !p.archivedAt) ?? projects.find(p => !p.archivedAt))?.id ?? null
+}
+
 export function resolveDefaultTaskKind(
   projectId: string | null | undefined,
   projects: Pick<TaskProject, 'id' | 'groupId' | 'defaultTaskKind' | 'excludeFromUnplanned'>[],
-  groups: Pick<TaskGroup, 'id' | 'defaultTaskKind'>[]
+  groups: Pick<TaskGroup, 'id' | 'defaultTaskKind' | 'isDefault'>[]
 ): TaskKind {
   const project = projectId ? projects.find(p => p.id === projectId) : undefined
   if (project?.defaultTaskKind && TASK_KINDS.includes(project.defaultTaskKind)) {
     return project.defaultTaskKind
   }
   if (project?.excludeFromUnplanned) return 'idea'
-  if (project?.groupId) {
-    const group = groups.find(g => g.id === project.groupId)
+  const effectiveGroupId = project ? resolveEffectiveGroupId(project, groups) : null
+  if (effectiveGroupId) {
+    const group = groups.find(g => g.id === effectiveGroupId)
     if (group?.defaultTaskKind && TASK_KINDS.includes(group.defaultTaskKind)) {
       return group.defaultTaskKind
     }

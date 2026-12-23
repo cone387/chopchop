@@ -395,6 +395,22 @@ export default function SettingsPage({
 
                 <div className="cc-setting-row">
                   <div>
+                    <div className="cc-setting-title">直接展示默认清单（隐藏默认分组层级）</div>
+                    <div className="cc-setting-desc">开启后在左侧栏直接平铺默认分组下的清单，减少一层折叠；关闭后显示默认分组文件夹，方便在其中新建或管理子清单。</div>
+                  </div>
+                  <label className="cc-switch">
+                    <input
+                      type="checkbox"
+                      aria-label="直接展示默认清单（隐藏默认分组层级）"
+                      checked={config.flattenDefaultGroup}
+                      onChange={e => void onUpdateConfig({ flattenDefaultGroup: e.target.checked })}
+                    />
+                    <span className="cc-switch-track" />
+                  </label>
+                </div>
+
+                <div className="cc-setting-row">
+                  <div>
                     <div className="cc-setting-title">任务完成音效</div>
                     <div className="cc-setting-desc">完成任务、取消完成、勾选子项或清空今日待办时播放轻脆的交互提示音。</div>
                   </div>

@@ -28,6 +28,7 @@ export interface DesktopConfig {
   closeToTray: boolean
   launchAtLogin: boolean
   quickAddEnabled: boolean
+  flattenDefaultGroup: boolean
   defaultSnoozeMinutes: number
   shortcuts: DesktopShortcuts
   windowBounds?: WindowBounds
@@ -43,7 +44,8 @@ const BOOLEAN_KEYS = [
   'soundEnabled',
   'closeToTray',
   'launchAtLogin',
-  'quickAddEnabled'
+  'quickAddEnabled',
+  'flattenDefaultGroup'
 ] as const
 
 export function defaultShortcuts(platform: string): DesktopShortcuts {
@@ -65,6 +67,7 @@ export function defaultConfig(platform: string): DesktopConfig {
     closeToTray: true,
     launchAtLogin: false,
     quickAddEnabled: true,
+    flattenDefaultGroup: true,
     defaultSnoozeMinutes: 15,
     shortcuts: defaultShortcuts(platform)
   }
@@ -126,6 +129,7 @@ export function parseStoredConfig(parsed: Record<string, unknown>, platform: str
     closeToTray: defaults.closeToTray,
     launchAtLogin: defaults.launchAtLogin,
     quickAddEnabled: defaults.quickAddEnabled,
+    flattenDefaultGroup: defaults.flattenDefaultGroup,
     defaultSnoozeMinutes: typeof snooze === 'number' && Number.isFinite(snooze) && snooze >= 1 && snooze <= 24 * 60 ? Math.round(snooze) : defaults.defaultSnoozeMinutes,
     shortcuts: {
       toggleWindow: normalizeShortcut(shortcuts.toggleWindow, defaults.shortcuts.toggleWindow),
