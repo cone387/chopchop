@@ -506,3 +506,30 @@ describe('备份恢复中的重复序列', () => {
     expect(await store.generateScheduledOccurrences(u2, at(2026, 12, 21))).toBe(false)
   })
 })
+
+describe('习惯模式（missPolicy: expire）自动归档与统计', () => {
+  it('次日自动生成新期次并将前一日未完成归档为 missed，统计中体现达成率与连胜', async () => {
+    const u = newUserId()
+    const t1 = await store.create(u, {
+      title: '每日必读',
+      dueAt: at(2026, 12, 20, 22),
+      recurrence: 'daily',
+      repeatRule: { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' }
+    })
+    // Day 1 (12/20) completed
+    await store.complete(u, t1.id, at(2026, 12, 20, 21))
+    // Advance to 12/22: generates 12/21 and 12/22; 12/21 is past day -> becomes missed; only 12/22 remains open
+    await store.generateScheduledOccurrences(u, at(2026, 12, 22, 8))
+    expect(await openDues(u)).toEqual(['2026-12-22 22:00'])
+
+    const stats = await store.statistics(u, 7, at(2026, 12, 22, 10))
+    expect(stats.missed).toBe(1)
+    expect(stats.habits).toHaveLength(1)
+    const habit = stats.habits![0]
+    expect(habit.title).toBe('每日必读')
+    expect(habit.completed).toBe(1)
+    expect(habit.missed).toBe(1)
+    expect(habit.total).toBe(2)
+    expect(habit.rate).toBe(50)
+  })
+})

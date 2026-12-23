@@ -673,6 +673,10 @@ function setupTray() {
     showMainWindow()
     if (activeReminderCount > 0) {
       mainWindow?.webContents.send('desktop:open-reminders')
+    } else if (overdueTaskCount > 0) {
+      mainWindow?.webContents.send('desktop:open-view', 'overdue')
+    } else if (unplannedTaskCount > 0) {
+      mainWindow?.webContents.send('desktop:open-view', 'unplanned')
     }
   })
 }

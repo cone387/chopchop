@@ -23,6 +23,8 @@ import {
   validateTaskChecklist,
   validateTaskSource,
   type DashboardRange,
+  type HabitDayStatus,
+  type HabitSeriesStat,
   type TaskChecklistItem,
   type TaskCreateInput,
   type TaskDeleteMode,
@@ -427,11 +429,13 @@ export class PostgresTaskStore {
    * avoiding full-table scans over idle users who have open tasks without reminders or recurrence.
    */
   async listUsersWithDueWork(now = Date.now()): Promise<string[]> {
+    const todayStart = startOfLocalDay(now)
     const res = await this.pool.query<{ user_id: string }>(
       `SELECT DISTINCT user_id FROM tasks
        WHERE (status = 'open' AND next_remind_at IS NOT NULL AND next_remind_at <= $1)
-          OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)`,
-      [now]
+          OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)
+          OR (status = 'open' AND recurrence <> 'none' AND due_at IS NOT NULL AND due_at < $2 AND repeat_rule IS NOT NULL AND (repeat_rule::jsonb ->> 'missPolicy') = 'expire')`,
+      [now, todayStart]
     )
     return res.rows.map(r => r.user_id)
   }
@@ -559,13 +563,42 @@ export class PostgresTaskStore {
     const days = dashboardDays(range, now)
     const from = days[0].from
     const to = days[days.length - 1].to
+    const streakFrom = from - 60 * 86_400_000
 
-    const [openRes, doneRes, completedRes] = await Promise.all([
+    const [openRes, doneRes, completedRes, habitSeriesRes] = await Promise.all([
       this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE user_id = $1 AND status = 'open'`, [userId]),
       this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE user_id = $1 AND status = 'done'`, [userId]),
       this.pool.query<{ completed_at: string }>(
         `SELECT completed_at FROM tasks WHERE user_id = $1 AND status = 'done' AND completed_at >= $2 AND completed_at < $3`,
         [userId, from, to]
+      ),
+      this.pool.query<{
+        recurrence_series_id: string
+        title: string
+        project_id: string | null
+        status: string
+        due_at: string | null
+        completed_at: string | null
+      }>(
+        `SELECT t.recurrence_series_id, t.title, t.project_id, t.status, t.due_at, t.completed_at
+         FROM tasks t
+         WHERE t.user_id = $1
+           AND t.recurrence_series_id IS NOT NULL
+           AND t.recurrence_series_id IN (
+             SELECT DISTINCT recurrence_series_id FROM tasks
+             WHERE user_id = $1
+               AND recurrence_series_id IS NOT NULL
+               AND (
+                 status = 'missed'
+                 OR (repeat_rule IS NOT NULL AND (repeat_rule::jsonb ->> 'missPolicy') = 'expire')
+               )
+           )
+           AND (
+             (t.due_at IS NOT NULL AND t.due_at >= $2 AND t.due_at < $3)
+             OR (t.completed_at IS NOT NULL AND t.completed_at >= $2 AND t.completed_at < $3)
+           )
+         ORDER BY COALESCE(t.due_at, t.completed_at) DESC`,
+        [userId, streakFrom, to]
       )
     ])
 
@@ -576,11 +609,100 @@ export class PostgresTaskStore {
       if (day) counts.set(day.date, (counts.get(day.date) ?? 0) + 1)
     }
 
+    // Aggregate habit series stats (completion rate, streak, daily check-in grid)
+    const todayStart = startOfLocalDay(now)
+    const seriesMap = new Map<string, {
+      title: string
+      projectId: string | null
+      dayStatus: Map<string, HabitDayStatus>
+      allDoneDays: Set<string>
+    }>()
+    let totalMissedInRange = 0
+
+    const dayKeyForTs = (ts: number): string => {
+      const d = new Date(ts)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+
+    for (const row of habitSeriesRes.rows) {
+      const sid = row.recurrence_series_id
+      let entry = seriesMap.get(sid)
+      if (!entry) {
+        entry = {
+          title: row.title,
+          projectId: row.project_id,
+          dayStatus: new Map<string, HabitDayStatus>(),
+          allDoneDays: new Set<string>()
+        }
+        seriesMap.set(sid, entry)
+      }
+      const refTs = row.due_at != null ? Number(row.due_at) : row.completed_at != null ? Number(row.completed_at) : null
+      if (refTs == null) continue
+      const key = dayKeyForTs(refTs)
+      const st = row.status as 'open' | 'done' | 'missed'
+      if (st === 'done') entry.allDoneDays.add(key)
+
+      if (refTs >= from && refTs < to) {
+        const prev = entry.dayStatus.get(key)
+        // Precedence on same day: done > open > missed
+        if (st === 'done') {
+          entry.dayStatus.set(key, 'done')
+        } else if (st === 'open' && prev !== 'done') {
+          entry.dayStatus.set(key, 'open')
+        } else if (st === 'missed' && prev !== 'done' && prev !== 'open') {
+          entry.dayStatus.set(key, 'missed')
+        }
+      }
+    }
+
+    const habits: HabitSeriesStat[] = []
+    for (const [seriesId, entry] of seriesMap.entries()) {
+      let completed = 0
+      let missed = 0
+      const habitDays = days.map(d => {
+        const status: HabitDayStatus = entry.dayStatus.get(d.date) ?? 'none'
+        if (status === 'done') completed += 1
+        else if (status === 'missed') missed += 1
+        return { date: d.date, status }
+      })
+      totalMissedInRange += missed
+      const total = completed + missed
+      const rate = total > 0 ? Math.round((completed / total) * 100) : 0
+
+      // Streak: consecutive done days ending today (or yesterday if today not yet done)
+      let streak = 0
+      const todayKey = dayKeyForTs(todayStart)
+      let cursor = entry.allDoneDays.has(todayKey) ? todayStart : todayStart - 86_400_000
+      for (let i = 0; i < 65; i++) {
+        const k = dayKeyForTs(cursor)
+        if (!entry.allDoneDays.has(k)) break
+        streak += 1
+        cursor -= 86_400_000
+      }
+
+      if (completed > 0 || missed > 0 || habitDays.some(d => d.status === 'open')) {
+        habits.push({
+          seriesId,
+          title: entry.title,
+          projectId: entry.projectId,
+          completed,
+          missed,
+          total,
+          rate,
+          streak,
+          days: habitDays
+        })
+      }
+    }
+    habits.sort((a, b) => b.total - a.total || b.rate - a.rate || a.title.localeCompare(b.title, 'zh-CN'))
+
     return {
       open: Number(openRes.rows[0]?.count ?? 0),
       done: Number(doneRes.rows[0]?.count ?? 0),
       completed: completedRes.rows.length,
-      days: days.map(d => ({ date: d.date, completed: counts.get(d.date) ?? 0 }))
+      missed: totalMissedInRange,
+      days: days.map(d => ({ date: d.date, completed: counts.get(d.date) ?? 0 })),
+      habits
     }
   }
 
@@ -722,6 +844,36 @@ export class PostgresTaskStore {
           JSON.stringify(customFields), now
         ]
       )
+
+      // When enabling habit mode (missPolicy: 'expire'), propagate to open siblings in the series
+      // and archive any past-day overdue open occurrences as 'missed'.
+      if (effectiveRule?.missPolicy === 'expire' && seriesId) {
+        const todayStart = startOfLocalDay(now)
+        const ruleJson = JSON.stringify(effectiveRule)
+        await client.query(
+          `UPDATE tasks
+           SET repeat_rule = $3, updated_at = $4
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND status = 'open' AND id <> $5`,
+          [userId, seriesId, ruleJson, now, id]
+        )
+        const expiredRes = await client.query<{ id: string }>(
+          `UPDATE tasks
+           SET status = 'missed', next_remind_at = NULL, updated_at = $4
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND status = 'open' AND due_at IS NOT NULL AND due_at < $3
+           RETURNING id`,
+          [userId, seriesId, todayStart, now]
+        )
+        if (expiredRes.rows.length > 0) {
+          const expiredIds = expiredRes.rows.map(r => r.id)
+          await client.query(
+            `UPDATE persistent_reminders
+             SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+             WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+            [userId, expiredIds, now]
+          )
+        }
+      }
+
       return rowToTask(updatedRes.rows[0])
     })
   }
@@ -1042,6 +1194,33 @@ export class PostgresTaskStore {
           currentRow = nextRes.rows[0]
         }
       }
+
+      // Auto-archive past-day open occurrences of habit-mode (missPolicy: 'expire') recurring tasks as 'missed'
+      const todayStart = startOfLocalDay(now)
+      const expiredRes = await client.query<{ id: string }>(
+        `UPDATE tasks
+         SET status = 'missed', next_remind_at = NULL, updated_at = $3
+         WHERE user_id = $1
+           AND status = 'open'
+           AND recurrence <> 'none'
+           AND due_at IS NOT NULL
+           AND due_at < $2
+           AND repeat_rule IS NOT NULL
+           AND (repeat_rule::jsonb ->> 'missPolicy') = 'expire'
+         RETURNING id`,
+        [userId, todayStart, now]
+      )
+      if (expiredRes.rows.length > 0) {
+        changed = true
+        const expiredIds = expiredRes.rows.map(r => r.id)
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+          [userId, expiredIds, now]
+        )
+      }
+
       return changed
     })
   }
@@ -1199,13 +1378,25 @@ export class PostgresTaskStore {
   }
 
   async archiveProject(userId: string, id: string, archived: boolean, now = Date.now()): Promise<TaskProject> {
-    const res = await this.pool.query(
-      `UPDATE task_projects SET archived_at = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
-      [userId, id, archived ? now : null]
-    )
-    const r = res.rows[0]
-    if (!r) throw new Error('清单不存在。')
-    return this.rowToProject(r)
+    return this.withTx(async client => {
+      const res = await client.query(
+        `UPDATE task_projects SET archived_at = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
+        [userId, id, archived ? now : null]
+      )
+      const r = res.rows[0]
+      if (!r) throw new Error('清单不存在。')
+      if (archived) {
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1
+             AND status IN ('pending', 'snoozed')
+             AND task_id IN (SELECT id FROM tasks WHERE user_id = $1 AND project_id = $2)`,
+          [userId, id, now]
+        )
+      }
+      return this.rowToProject(r)
+    })
   }
 
   async deleteProject(userId: string, id: string, now = Date.now()): Promise<void> {

@@ -47,6 +47,8 @@ export interface TaskRepeatRule {
   onlyHolidays?: boolean
   /** 'skip' (default) drops occurrences on skipped days; 'postpone' moves them to the next valid day. */
   skipPolicy?: 'skip' | 'postpone'
+  /** 'overdue' (default) keeps missed occurrences overdue; 'expire' auto-marks past-day occurrences as missed (habit mode). */
+  missPolicy?: 'overdue' | 'expire'
   selectedDates?: string[]
   until?: number
   count?: number
@@ -109,6 +111,10 @@ export function validateRepeatRule(input: unknown): TaskRepeatRule | null {
   if (r.skipPolicy !== undefined) {
     if (r.skipPolicy !== 'skip' && r.skipPolicy !== 'postpone') throw new Error('跳过策略无效。')
     if (r.skipPolicy === 'postpone') result.skipPolicy = 'postpone'
+  }
+  if (r.missPolicy !== undefined) {
+    if (r.missPolicy !== 'overdue' && r.missPolicy !== 'expire') throw new Error('过期策略无效。')
+    if (r.missPolicy === 'expire') result.missPolicy = 'expire'
   }
 
   if (r.frequency === 'dates') {
@@ -199,6 +205,10 @@ export function validateRepeatRule(input: unknown): TaskRepeatRule | null {
   return result
 }
 
+export function isExpireOnMiss(recurrence: TaskRecurrence, rule?: TaskRepeatRule | null): boolean {
+  return recurrence !== 'none' && rule?.missPolicy === 'expire'
+}
+
 export function repeatRuleFor(recurrence: TaskRecurrence, input?: TaskRepeatRule | null): TaskRepeatRule | null {
   if (recurrence === 'none') return null
   if (!TASK_RECURRENCES.includes(recurrence)) throw new Error('重复规则无效。')
@@ -207,15 +217,18 @@ export function repeatRuleFor(recurrence: TaskRecurrence, input?: TaskRepeatRule
     if (!rule) throw new Error('请设置自定义重复规则。')
     return rule
   }
+  const missPolicy = input?.missPolicy === 'expire' ? ('expire' as const) : undefined
+  const withPolicy = (base: TaskRepeatRule): TaskRepeatRule =>
+    missPolicy ? { ...base, missPolicy } : base
   switch (recurrence) {
-    case 'weekdays': return { frequency: 'weekly', interval: 1, basis: 'scheduled', weekdays: [1, 2, 3, 4, 5] }
-    case 'weekends': return { frequency: 'weekly', interval: 1, basis: 'scheduled', weekdays: [0, 6] }
-    case 'legalWorkdays': return { frequency: 'daily', interval: 1, basis: 'scheduled', skipWeekends: true, skipHolidays: true }
-    case 'legalHolidays': return { frequency: 'daily', interval: 1, basis: 'scheduled', onlyHolidays: true }
-    case 'lunarMonthly': return { frequency: 'lunarMonthly', interval: 1, basis: 'scheduled' }
-    case 'lunarYearly': return { frequency: 'lunarYearly', interval: 1, basis: 'scheduled' }
-    case 'ebbinghaus': return { frequency: 'ebbinghaus', interval: 1, basis: 'scheduled' }
-    default: return { frequency: recurrence, interval: 1, basis: 'scheduled' }
+    case 'weekdays': return withPolicy({ frequency: 'weekly', interval: 1, basis: 'scheduled', weekdays: [1, 2, 3, 4, 5] })
+    case 'weekends': return withPolicy({ frequency: 'weekly', interval: 1, basis: 'scheduled', weekdays: [0, 6] })
+    case 'legalWorkdays': return withPolicy({ frequency: 'daily', interval: 1, basis: 'scheduled', skipWeekends: true, skipHolidays: true })
+    case 'legalHolidays': return withPolicy({ frequency: 'daily', interval: 1, basis: 'scheduled', onlyHolidays: true })
+    case 'lunarMonthly': return withPolicy({ frequency: 'lunarMonthly', interval: 1, basis: 'scheduled' })
+    case 'lunarYearly': return withPolicy({ frequency: 'lunarYearly', interval: 1, basis: 'scheduled' })
+    case 'ebbinghaus': return withPolicy({ frequency: 'ebbinghaus', interval: 1, basis: 'scheduled' })
+    default: return withPolicy({ frequency: recurrence, interval: 1, basis: 'scheduled' })
   }
 }
 

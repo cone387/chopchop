@@ -400,7 +400,10 @@ export async function createChopChopApp(options: {
     if (body.groupId !== undefined) project = await taskStore.moveProject(req.authUser!.id, id, body.groupId)
     if (body.isFavorite !== undefined) project = await taskStore.favoriteProject(req.authUser!.id, id, body.isFavorite)
     if (body.excludeFromUnplanned !== undefined) project = await taskStore.setProjectExcludeFromUnplanned(req.authUser!.id, id, body.excludeFromUnplanned)
-    if (body.archived !== undefined) project = await taskStore.archiveProject(req.authUser!.id, id, body.archived)
+    if (body.archived !== undefined) {
+      project = await taskStore.archiveProject(req.authUser!.id, id, body.archived)
+      if (body.archived) await broadcastRemindersChanged(req.authUser!.id)
+    }
     if (body.icon !== undefined || body.color !== undefined) {
       project = await taskStore.setProjectAppearance(req.authUser!.id, id, { icon: body.icon, color: body.color })
     }

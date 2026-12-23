@@ -77,7 +77,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [taskOpenRequest, setTaskOpenRequest] = useState<{ id: number; taskId: string } | undefined>()
   const [projectSelectRequest, setProjectSelectRequest] = useState<{ id: number; projectId: string } | undefined>()
-  const [viewCommand, setViewCommand] = useState<{ id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'stats' | 'all' } | undefined>()
+  const [viewCommand, setViewCommand] = useState<{ id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'overdue' | 'stats' | 'all' } | undefined>()
   const [createTaskNonce, setCreateTaskNonce] = useState(0)
   const [completionSoundOn, setCompletionSoundOn] = useState(() => isCompletionSoundEnabled())
 
@@ -225,6 +225,11 @@ export default function App() {
     const unsubOpenReminders = window.chopchopDesktop?.onOpenReminders(() => {
       setReminderDrawerOpen(true)
     })
+    const unsubOpenView = window.chopchopDesktop?.onOpenView?.(view => {
+      setActivePage('tasks')
+      setReminderDrawerOpen(false)
+      setViewCommand({ id: Date.now(), type: 'select-view', view })
+    })
     const unsubNewTask = window.chopchopDesktop?.onNewTask(() => {
       setActivePage('tasks')
       setReminderDrawerOpen(false)
@@ -248,6 +253,7 @@ export default function App() {
       unsubReconnect()
       unsubFocus?.()
       unsubOpenReminders?.()
+      unsubOpenView?.()
       unsubNewTask?.()
       unsubMax?.()
       unsubResume?.()

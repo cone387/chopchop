@@ -61,6 +61,7 @@ export interface ChopChopDesktopBridge {
   onAuthCode(callback: (code: string) => void): () => void
   onFocusTask(callback: (taskId: string) => void): () => void
   onOpenReminders(callback: () => void): () => void
+  onOpenView?(callback: (view: 'overdue' | 'unplanned') => void): () => void
   onNewTask(callback: () => void): () => void
   onResume?(callback: () => void): () => void
   setActiveReminderCount(count: number): void

@@ -45,7 +45,7 @@ import './Tasks.css'
 
 import type { TaskSelection as Selection, SmartTaskView as SmartView } from './taskData'
 
-export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, viewCommand, createRequest, onOpenSearch, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader, quickAddEnabled = true, onToggleQuickAdd }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; viewCommand?: { id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'stats' | 'all' }; createRequest?: number; onOpenSearch?: () => void; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean; quickAddEnabled?: boolean; onToggleQuickAdd?: (enabled: boolean) => void }) {
+export default function TasksView({ active, focusTaskId, searchRequest, conversionRequest, taskOpenRequest, projectSelectRequest, viewCommand, createRequest, onOpenSearch, onRequestConsumed, onOpenChat, sidebarTitle, sidebarFooter, externalQuery, onExternalQueryChange, externalSidebarCollapsed, hideSidebarHeader, quickAddEnabled = true, onToggleQuickAdd }: { active: boolean; focusTaskId?: string; searchRequest?: { id: string; done: boolean; query: string; projectId?: string; nonce: number }; conversionRequest?: { id: number; draft: TaskConversionDraft }; taskOpenRequest?: { id: number; taskId: string }; projectSelectRequest?: { id: number; projectId: string }; viewCommand?: { id: number; type: 'select-view' | 'toggle-mode' | 'open-shortcuts'; view?: 'today' | 'unplanned' | 'overdue' | 'stats' | 'all' }; createRequest?: number; onOpenSearch?: () => void; onRequestConsumed?: () => void; onOpenChat?: (id: string) => Promise<void>; sidebarTitle?: ReactNode; sidebarFooter?: ReactNode; externalQuery?: string; onExternalQueryChange?: (value: string) => void; externalSidebarCollapsed?: boolean; hideSidebarHeader?: boolean; quickAddEnabled?: boolean; onToggleQuickAdd?: (enabled: boolean) => void }) {
   const consumedTaskOpen = useRef<number | undefined>(undefined)
   const consumedProjectSelect = useRef<number | undefined>(undefined)
   const consumedViewCommand = useRef<number | undefined>(undefined)
@@ -791,6 +791,11 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     onRequestConsumed?.()
     if (viewCommand.type === 'select-view' && viewCommand.view) {
       setSelection(viewCommand.view)
+      if (viewCommand.view === 'overdue' || viewCommand.view === 'unplanned') {
+        setQuery('')
+        clearFilters()
+        preferences.update(viewCommand.view, { statusFilter: 'open' })
+      }
     } else if (viewCommand.type === 'toggle-mode') {
       if (selection !== 'done' && selection !== 'stats') {
         setMode(mode === 'list' ? 'board' : 'list')

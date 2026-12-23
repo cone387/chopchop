@@ -30,6 +30,8 @@ const desktopApi = {
   },
   onFocusTask: (callback: (taskId: string) => void) => subscribe<[string]>('desktop:focus-task', callback),
   onOpenReminders: (callback: () => void) => subscribe('desktop:open-reminders', callback),
+  onOpenView: (callback: (view: 'overdue' | 'unplanned') => void) =>
+    subscribe<['overdue' | 'unplanned']>('desktop:open-view', callback),
   onNewTask: (callback: () => void) => subscribe('desktop:new-task', callback),
   onResume: (callback: () => void) => subscribe('desktop:resume', callback),
   setActiveReminderCount: (count: number) => {

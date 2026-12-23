@@ -265,6 +265,55 @@ export default function TaskStatsView({
         </div>
       </section>
 
+      {resolved.habits && resolved.habits.length > 0 && (
+        <section className="tasks-stats-card tasks-stats-habits-card" aria-label="习惯打卡与达成率">
+          <header className="tasks-stats-card-head">
+            <h2>习惯打卡与达成率</h2>
+            <span className="tasks-stats-card-sub">
+              近 {range} 天 · {resolved.habits.length} 项习惯
+              {resolved.missed ? ` · 未完成 ${resolved.missed} 次` : ''}
+            </span>
+          </header>
+          <div className="tasks-stats-habits-list">
+            {resolved.habits.map(habit => (
+              <div key={habit.seriesId} className="tasks-stats-habit-row">
+                <div className="tasks-stats-habit-head">
+                  <span className="tasks-stats-habit-title">{habit.title}</span>
+                  <div className="tasks-stats-habit-meta">
+                    {habit.streak > 0 && (
+                      <span className="tasks-stats-habit-streak">连续 {habit.streak} 天</span>
+                    )}
+                    <span className="tasks-stats-habit-ratio">
+                      {habit.completed}/{habit.total} · <strong>{habit.rate}%</strong>
+                    </span>
+                  </div>
+                </div>
+                <div className="tasks-stats-habit-dots" role="list" aria-label={`${habit.title} 近 ${range} 天打卡记录`}>
+                  {habit.days.map(d => {
+                    const statusText =
+                      d.status === 'done'
+                        ? '已完成'
+                        : d.status === 'missed'
+                          ? '未完成'
+                          : d.status === 'open'
+                            ? '进行中'
+                            : '无安排'
+                    return (
+                      <span
+                        key={d.date}
+                        role="listitem"
+                        className={`tasks-stats-habit-dot is-${d.status}`}
+                        title={`${formatDateWithWeekday(d.date)} · ${statusText}`}
+                      />
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="tasks-stats-grid">
         <section className="tasks-stats-card" aria-label="待办优先级分布">
           <header className="tasks-stats-card-head">

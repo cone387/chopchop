@@ -307,6 +307,73 @@ export default function StatsScreen() {
               </View>
             </View>
 
+            {/* Habit Completion Rate & Daily Grid */}
+            {stats?.habits && stats.habits.length > 0 ? (
+              <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+                <View style={styles.habitCardHead}>
+                  <Text style={[styles.cardTitle, { color: colors.textPrimary, marginBottom: 0 }]}>
+                    习惯打卡与达成率
+                  </Text>
+                  <Text style={[styles.habitCardSub, { color: colors.textMuted }]}>
+                    近 {range} 天{stats.missed ? ` · 未完成 ${stats.missed} 次` : ''}
+                  </Text>
+                </View>
+                <View style={styles.habitList}>
+                  {stats.habits.map(habit => (
+                    <View key={habit.seriesId} style={styles.habitRow}>
+                      <View style={styles.habitRowHead}>
+                        <Text style={[styles.habitTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                          {habit.title}
+                        </Text>
+                        <View style={styles.habitMeta}>
+                          {habit.streak > 0 ? (
+                            <View style={[styles.habitStreakPill, { backgroundColor: colors.successSoft }]}>
+                              <Text style={[styles.habitStreakText, { color: colors.success }]}>
+                                连续 {habit.streak} 天
+                              </Text>
+                            </View>
+                          ) : null}
+                          <Text style={[styles.habitRatio, { color: colors.textSecondary }]}>
+                            {habit.completed}/{habit.total} ·{' '}
+                            <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>
+                              {habit.rate}%
+                            </Text>
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.habitDots}>
+                        {habit.days.map(d => (
+                          <View
+                            key={d.date}
+                            style={[
+                              styles.habitDot,
+                              {
+                                backgroundColor:
+                                  d.status === 'done'
+                                    ? colors.success
+                                    : d.status === 'missed'
+                                      ? colors.dangerSoft
+                                      : d.status === 'open'
+                                        ? colors.accentSoft
+                                        : colors.bgSecondary,
+                                borderColor:
+                                  d.status === 'missed'
+                                    ? colors.danger
+                                    : d.status === 'open'
+                                      ? colors.accent
+                                      : 'transparent',
+                                borderWidth: d.status === 'missed' || d.status === 'open' ? StyleSheet.hairlineWidth : 0,
+                              },
+                            ]}
+                          />
+                        ))}
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
+
             {/* Priority Distribution */}
             <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
               <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>待办优先级分布</Text>
@@ -419,6 +486,58 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 16,
     gap: 12,
+  },
+  habitCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  habitCardSub: {
+    fontSize: 12,
+  },
+  habitList: {
+    gap: 14,
+  },
+  habitRow: {
+    gap: 7,
+  },
+  habitRowHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  habitTitle: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  habitMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  habitStreakPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  habitStreakText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  habitRatio: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  habitDots: {
+    flexDirection: 'row',
+    gap: 3,
+  },
+  habitDot: {
+    flex: 1,
+    height: 10,
+    borderRadius: 3,
   },
   cardHeaderRow: {
     flexDirection: 'row',

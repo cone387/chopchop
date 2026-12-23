@@ -268,7 +268,11 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       const computedRemindAt = reminderTimes[0] ?? null;
       const finalRecurrence: TaskRecurrence = dueAt ? recurrence : 'none';
       const finalRepeatRule: TaskRepeatRule | null =
-        dueAt && finalRecurrence === 'custom' ? ensureCustomRule() : null;
+        dueAt && finalRecurrence === 'custom'
+          ? ensureCustomRule()
+          : dueAt && finalRecurrence !== 'none' && repeatRule?.missPolicy === 'expire'
+            ? repeatRuleFor(finalRecurrence, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' })
+            : null;
       if (task) {
         const input: TaskUpdateInput = {
           title: trimmed,
@@ -799,9 +803,16 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                             setRecurrence(opt);
                             if (opt === 'custom') {
                               if (!repeatRule) setRepeatRule(ensureCustomRule());
-                            } else {
+                            } else if (opt === 'none') {
                               setRepeatRule(null);
                               setExpandedScheduleRow(null);
+                            } else {
+                              const keepExpire = repeatRule?.missPolicy === 'expire';
+                              setRepeatRule(
+                                keepExpire
+                                  ? repeatRuleFor(opt, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' })
+                                  : null
+                              );
                             }
                           }}
                         >
@@ -998,6 +1009,47 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
                         ) : null}
                       </View>
                     </View>
+                  ) : null}
+
+                  {recurrence !== 'none' && (recurrence !== 'custom' || activeCustomRule.basis === 'scheduled') ? (
+                    <Pressable
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        paddingTop: 8,
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: colors.divider,
+                      }}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        const currentlyExpire = repeatRule?.missPolicy === 'expire';
+                        if (recurrence === 'custom') {
+                          patchCustomRule({ missPolicy: currentlyExpire ? undefined : 'expire' });
+                        } else {
+                          setRepeatRule(
+                            currentlyExpire
+                              ? null
+                              : repeatRuleFor(recurrence, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' })
+                          );
+                        }
+                      }}
+                    >
+                      <Ionicons
+                        name={repeatRule?.missPolicy === 'expire' ? 'checkbox' : 'square-outline'}
+                        size={19}
+                        color={repeatRule?.missPolicy === 'expire' ? colors.accent : colors.textMuted}
+                        style={{ marginTop: 1 }}
+                      />
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={{ fontSize: 13, fontWeight: '600', color: colors.textPrimary }}>
+                          仅当期有效（习惯模式）
+                        </Text>
+                        <Text style={{ fontSize: 11, color: colors.textMuted, lineHeight: 15 }}>
+                          过期自动记为未完成，不计入超时提醒，可在统计中查看达成率
+                        </Text>
+                      </View>
+                    </Pressable>
                   ) : null}
                 </View>
               ) : null}

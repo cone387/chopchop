@@ -434,7 +434,11 @@ export default function TaskScheduleSettings({
                   data-tone="repeat"
                   disabled={due === null}
                   aria-pressed={draft.recurrence === preset.id}
-                  onClick={() => onChange({ ...draft, recurrence: preset.id, recurrenceIndex: 1, recurrenceAnchorAt: due, repeatRule: null })}
+                  onClick={() => {
+                    const keepExpire = draft.repeatRule?.missPolicy === 'expire'
+                    const nextRule = keepExpire ? repeatRuleFor(preset.id, { frequency: 'daily', interval: 1, basis: 'scheduled', missPolicy: 'expire' }) : null
+                    onChange({ ...draft, recurrence: preset.id, recurrenceIndex: 1, recurrenceAnchorAt: due, repeatRule: nextRule })
+                  }}
                 >
                   {preset.label}
                 </button>
@@ -780,6 +784,31 @@ export default function TaskScheduleSettings({
                   <span>次后结束</span>
                 </div>
               )}
+            </div>
+          )}
+
+          {due !== null && draft.recurrence !== 'none' && resolvedRule.basis === 'scheduled' && (
+            <div className="tasks-repeat-checks tasks-habit-policy">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={resolvedRule.missPolicy === 'expire'}
+                  onChange={e => {
+                    const expire = e.target.checked
+                    if (draft.recurrence === 'custom') {
+                      changeRule({ missPolicy: expire ? 'expire' : undefined })
+                    } else {
+                      const base = repeatRuleFor(draft.recurrence, null)
+                      onChange({
+                        ...draft,
+                        repeatRule: expire && base ? { ...base, missPolicy: 'expire' } : null
+                      })
+                    }
+                  }}
+                />
+                <span>仅当期有效（习惯模式）</span>
+              </label>
+              <small>过期自动记为未完成，不计入超时提醒，可在「统计」中查看达成率。</small>
             </div>
           )}
 
