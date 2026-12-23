@@ -23,6 +23,7 @@ export interface MobileUIPreferences {
   groupMode: 'none' | 'priority' | 'due' | 'project';
   boardGroupMode: 'priority' | 'due' | 'project';
   showDoneInLists: boolean;
+  showTodayProgress: boolean;
 }
 
 export const DEFAULT_UI_PREFS: MobileUIPreferences = {
@@ -31,6 +32,7 @@ export const DEFAULT_UI_PREFS: MobileUIPreferences = {
   groupMode: 'none',
   boardGroupMode: 'priority',
   showDoneInLists: false,
+  showTodayProgress: true,
 };
 
 export function getDefaultServerUrl(): string {

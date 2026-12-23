@@ -103,6 +103,8 @@ interface AppContextValue {
   // Navigation & UI state
   selection: TaskSelection;
   setSelection: (sel: TaskSelection) => void;
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
   uiPrefs: MobileUIPreferences;
   updateUiPrefs: (patch: Partial<MobileUIPreferences>) => void;
   reminderModalOpen: boolean;
@@ -207,6 +209,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   const [selection, setSelection] = useState<TaskSelection>('today');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [uiPrefs, setUiPrefs] = useState<MobileUIPreferences>(DEFAULT_UI_PREFS);
   const [reminderModalOpen, setReminderModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
@@ -1134,6 +1137,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       error,
       selection,
       setSelection,
+      drawerOpen,
+      setDrawerOpen,
       uiPrefs,
       updateUiPrefs,
       reminderModalOpen,
@@ -1208,6 +1213,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshing,
       error,
       selection,
+      drawerOpen,
       uiPrefs,
       updateUiPrefs,
       reminderModalOpen,

@@ -37,6 +37,8 @@ interface TaskRowProps {
   project?: TaskProject | null;
   fields: TaskSelectField[];
   compact?: boolean;
+  overdueCount?: number;
+  onPressOverdueCount?: () => void;
   onPress: () => void;
   onLongPress?: () => void;
   onToggleComplete: () => void;
@@ -57,6 +59,8 @@ export default function TaskRow({
   project,
   fields,
   compact = false,
+  overdueCount,
+  onPressOverdueCount,
   onPress,
   onLongPress,
   onToggleComplete,
@@ -293,16 +297,39 @@ export default function TaskRow({
           </View>
 
           <View style={styles.content}>
-            <Text
-              style={[
-                styles.title,
-                { color: effectiveDone ? colors.textMuted : colors.textPrimary },
-                effectiveDone && styles.titleDone,
-              ]}
-              numberOfLines={compact ? 2 : 3}
-            >
-              {task.title}
-            </Text>
+            <View style={styles.titleRow}>
+              <Text
+                style={[
+                  styles.title,
+                  { color: effectiveDone ? colors.textMuted : colors.textPrimary },
+                  effectiveDone && styles.titleDone,
+                ]}
+                numberOfLines={compact ? 2 : 3}
+              >
+                {task.title}
+              </Text>
+              {overdueCount != null && overdueCount >= 2 && onPressOverdueCount ? (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.overdueCountPill,
+                    { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
+                    pressed && { opacity: 0.72 },
+                  ]}
+                  onPress={e => {
+                    e.stopPropagation();
+                    void Haptics.selectionAsync();
+                    onPressOverdueCount();
+                  }}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={`查看 ${overdueCount} 次逾期记录`}
+                >
+                  <Text style={[styles.overdueCountText, { color: colors.danger }]}>
+                    ×{overdueCount}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
 
             {!compact && task.note.trim().length > 0 ? (
               <Text style={[styles.note, { color: colors.textMuted }]} numberOfLines={1}>
@@ -532,10 +559,30 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 5,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   title: {
+    flex: 1,
     fontSize: 15,
     fontWeight: '500',
     lineHeight: 21,
+  },
+  overdueCountPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignSelf: 'flex-start',
+    marginTop: 1,
+  },
+  overdueCountText: {
+    fontSize: 11,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   titleDone: {
     textDecorationLine: 'line-through',

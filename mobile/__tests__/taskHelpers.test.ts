@@ -1,6 +1,7 @@
 import type { TaskProject, TaskRecord, TaskView } from '@chopchop/shared';
 import {
   endOfDay,
+  foldOverdueOccurrences,
   formatDueLabel,
   getOverdueRecurringGroups,
   groupTasks,
@@ -118,5 +119,45 @@ describe('taskHelpers', () => {
 
     const overdueRes = formatDueLabel(NOW - 3600_000, NOW);
     expect(overdueRes?.isOverdue).toBe(true);
+  });
+
+  test('foldOverdueOccurrences folds >=2 overdue scheduled recurring tasks onto current or newest host', () => {
+    const yesterday = startOfDay(NOW) - 3600_000;
+    const twoDaysAgo = yesterday - 86_400_000;
+    const todayDue = endOfDay(NOW);
+
+    const o1 = makeTask({
+      id: 'o1',
+      title: '每日打卡',
+      recurrence: 'daily',
+      recurrenceSeriesId: 's-daily',
+      dueAt: twoDaysAgo,
+    });
+    const o2 = makeTask({
+      id: 'o2',
+      title: '每日打卡',
+      recurrence: 'daily',
+      recurrenceSeriesId: 's-daily',
+      dueAt: yesterday,
+    });
+    const current = makeTask({
+      id: 'o3',
+      title: '每日打卡',
+      recurrence: 'daily',
+      recurrenceSeriesId: 's-daily',
+      dueAt: todayDue,
+    });
+    const other = makeTask({ id: 'other', title: '普通任务', dueAt: todayDue });
+
+    // When current non-overdue occurrence is visible, attach ×2 to current and hide overdue ones
+    const withCurrent = foldOverdueOccurrences([o1, o2, current, other], [o1, o2, current, other], NOW);
+    expect(withCurrent.cards.map(t => t.id)).toEqual(['o3', 'other']);
+    expect(withCurrent.counts.get('o3')).toBe(2);
+    expect(withCurrent.series.get('s-daily')?.map(t => t.id)).toEqual(['o1', 'o2']);
+
+    // When only overdue occurrences are visible, attach ×2 to the most recent overdue one
+    const overdueOnly = foldOverdueOccurrences([o1, o2, other], [o1, o2, other], NOW);
+    expect(overdueOnly.cards.map(t => t.id)).toEqual(['o2', 'other']);
+    expect(overdueOnly.counts.get('o2')).toBe(2);
   });
 });

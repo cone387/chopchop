@@ -2,23 +2,32 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
-  Dimensions,
-  Modal,
+  BackHandler,
+  Easing,
   PanResponder,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import type { AuthUser, TaskGroup, TaskProject, TaskView } from '@chopchop/shared';
+import {
+  isOverdue,
+  isUnplanned,
+  type AuthUser,
+  type TaskGroup,
+  type TaskProject,
+  type TaskRecord,
+  type TaskView,
+} from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
-import type { TaskSelection } from '../utils/taskHelpers';
+import { matchesSelection, type TaskSelection } from '../utils/taskHelpers';
 import IconBadge from './IconBadge';
 
 export interface BuiltinSelectionItem {
@@ -26,6 +35,15 @@ export interface BuiltinSelectionItem {
   label: string;
   icon: keyof typeof Ionicons.glyphMap;
 }
+
+export const BUILTIN_SELECTIONS: BuiltinSelectionItem[] = [
+  { key: 'today', label: '今日', icon: 'sunny-outline' },
+  { key: 'inbox', label: '收件箱', icon: 'file-tray-outline' },
+  { key: 'upcoming', label: '即将到来', icon: 'calendar-outline' },
+  { key: 'unplanned', label: '未规划', icon: 'albums-outline' },
+  { key: 'all', label: '全部任务', icon: 'layers-outline' },
+  { key: 'done', label: '已完成', icon: 'checkmark-done-outline' },
+];
 
 export interface ProjectBadgeStats {
   open: number;
@@ -36,7 +54,9 @@ export interface ProjectBadgeStats {
 interface TaskViewDrawerProps {
   visible: boolean;
   selection: TaskSelection;
-  builtinSelections: BuiltinSelectionItem[];
+  builtinSelections?: BuiltinSelectionItem[];
+  tasks: TaskRecord[];
+  totalDone: number;
   views: TaskView[];
   projects: TaskProject[];
   groups: TaskGroup[];
@@ -44,8 +64,6 @@ interface TaskViewDrawerProps {
   wsConnected: boolean;
   isOffline: boolean;
   pendingSyncCount: number;
-  countForSelection: (sel: TaskSelection) => number;
-  getProjectStats?: (project: TaskProject) => ProjectBadgeStats;
   onSelect: (sel: TaskSelection) => void;
   onClose: () => void;
 }
@@ -53,7 +71,9 @@ interface TaskViewDrawerProps {
 export default function TaskViewDrawer({
   visible,
   selection,
-  builtinSelections,
+  builtinSelections = BUILTIN_SELECTIONS,
+  tasks,
+  totalDone,
   views,
   projects,
   groups,
@@ -61,22 +81,22 @@ export default function TaskViewDrawer({
   wsConnected,
   isOffline,
   pendingSyncCount,
-  countForSelection,
-  getProjectStats,
   onSelect,
   onClose,
 }: TaskViewDrawerProps) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const screenWidth = Dimensions.get('window').width;
+  const { width: screenWidth } = useWindowDimensions();
   const drawerWidth = Math.min(312, Math.round(screenWidth * 0.82));
 
   const [mounted, setMounted] = useState(visible);
   const [reduceMotion, setReduceMotion] = useState(false);
 
-  const translateX = useRef(new Animated.Value(-drawerWidth)).current;
-  const backdropOpacity = useRef(new Animated.Value(0)).current;
+  const translateX = useRef(new Animated.Value(visible ? 0 : -drawerWidth)).current;
+  const backdropOpacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const closingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     let active = true;
@@ -90,45 +110,64 @@ export default function TaskViewDrawer({
     };
   }, []);
 
+  // Mount immediately when visible becomes true
   useEffect(() => {
     if (visible) {
       closingRef.current = false;
       setMounted(true);
+    }
+  }, [visible]);
+
+  // Run open/close transition AFTER the overlay is mounted so frame 0 is never skipped
+  useEffect(() => {
+    if (!mounted) return;
+    let rafId: number | null = null;
+
+    if (visible) {
       if (reduceMotion) {
         translateX.setValue(0);
         backdropOpacity.setValue(1);
       } else {
+        translateX.stopAnimation();
+        backdropOpacity.stopAnimation();
         translateX.setValue(-drawerWidth);
         backdropOpacity.setValue(0);
-        Animated.parallel([
-          Animated.spring(translateX, {
-            toValue: 0,
-            friction: 9,
-            tension: 110,
-            useNativeDriver: true,
-          }),
-          Animated.timing(backdropOpacity, {
-            toValue: 1,
-            duration: 210,
-            useNativeDriver: true,
-          }),
-        ]).start();
+        rafId = requestAnimationFrame(() => {
+          Animated.parallel([
+            Animated.timing(translateX, {
+              toValue: 0,
+              duration: 245,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: true,
+            }),
+            Animated.timing(backdropOpacity, {
+              toValue: 1,
+              duration: 220,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }),
+          ]).start();
+        });
       }
-    } else if (mounted) {
+    } else {
       if (reduceMotion) {
         translateX.setValue(-drawerWidth);
         backdropOpacity.setValue(0);
         setMounted(false);
       } else {
+        translateX.stopAnimation();
+        backdropOpacity.stopAnimation();
         Animated.parallel([
           Animated.timing(translateX, {
             toValue: -drawerWidth,
-            duration: 190,
+            duration: 195,
+            easing: Easing.in(Easing.cubic),
             useNativeDriver: true,
           }),
           Animated.timing(backdropOpacity, {
             toValue: 0,
-            duration: 180,
+            duration: 185,
+            easing: Easing.in(Easing.quad),
             useNativeDriver: true,
           }),
         ]).start(({ finished }) => {
@@ -136,7 +175,21 @@ export default function TaskViewDrawer({
         });
       }
     }
-  }, [visible, drawerWidth, reduceMotion]);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [visible, mounted, drawerWidth, reduceMotion, translateX, backdropOpacity]);
+
+  // Close drawer on Android hardware back button
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onCloseRef.current();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible]);
 
   const requestClose = () => {
     if (closingRef.current) return;
@@ -148,39 +201,98 @@ export default function TaskViewDrawer({
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, gesture) =>
-          gesture.dx < -10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
+          gesture.dx < -8 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25,
         onPanResponderMove: (_, gesture) => {
           const clamped = Math.max(-drawerWidth, Math.min(0, gesture.dx));
           translateX.setValue(clamped);
           backdropOpacity.setValue(Math.max(0, 1 + clamped / drawerWidth));
         },
         onPanResponderRelease: (_, gesture) => {
-          if (gesture.dx < -drawerWidth * 0.28 || gesture.vx < -0.5) {
+          if (gesture.dx < -drawerWidth * 0.25 || gesture.vx < -0.45) {
             void Haptics.selectionAsync();
             requestClose();
           } else {
             Animated.parallel([
-              Animated.spring(translateX, {
+              Animated.timing(translateX, {
                 toValue: 0,
-                friction: 8,
-                tension: 120,
+                duration: 180,
+                easing: Easing.out(Easing.cubic),
                 useNativeDriver: true,
               }),
               Animated.timing(backdropOpacity, {
                 toValue: 1,
-                duration: 150,
+                duration: 160,
                 useNativeDriver: true,
               }),
             ]).start();
           }
         },
         onPanResponderTerminate: () => {
-          Animated.spring(translateX, { toValue: 0, friction: 8, useNativeDriver: true }).start();
-          Animated.timing(backdropOpacity, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+          Animated.timing(translateX, {
+            toValue: 0,
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }).start();
+          Animated.timing(backdropOpacity, { toValue: 1, duration: 160, useNativeDriver: true }).start();
         },
       }),
     [drawerWidth, translateX, backdropOpacity]
   );
+
+  // Precompute all counts in a single pass only while mounted so opening never stalls JS frames
+  const { selectionCounts, projectStatsMap } = useMemo(() => {
+    const selCounts = new Map<TaskSelection, number>();
+    const projStats = new Map<string, ProjectBadgeStats>();
+    if (!mounted) {
+      return { selectionCounts: selCounts, projectStatsMap: projStats };
+    }
+    const nowTs = Date.now();
+    const defaultProj = projects.find(p => p.isDefault);
+    const projectById = new Map(projects.map(p => [p.id, p]));
+
+    for (const item of builtinSelections) {
+      if (item.key === 'done') {
+        selCounts.set('done', totalDone);
+      } else {
+        selCounts.set(item.key, 0);
+      }
+    }
+    for (const v of views) {
+      selCounts.set(`view:${v.id}`, 0);
+    }
+
+    for (const t of tasks) {
+      for (const item of builtinSelections) {
+        if (item.key === 'done') continue;
+        if (matchesSelection(t, item.key, projects, views, nowTs)) {
+          selCounts.set(item.key, (selCounts.get(item.key) ?? 0) + 1);
+        }
+      }
+      for (const v of views) {
+        const key: TaskSelection = `view:${v.id}`;
+        if (matchesSelection(t, key, projects, views, nowTs)) {
+          selCounts.set(key, (selCounts.get(key) ?? 0) + 1);
+        }
+      }
+      const targetProjId = t.projectId ?? defaultProj?.id ?? null;
+      if (targetProjId) {
+        const proj = projectById.get(targetProjId);
+        let st = projStats.get(targetProjId);
+        if (!st) {
+          st = { open: 0, overdue: 0, unplanned: 0 };
+          projStats.set(targetProjId, st);
+        }
+        st.open += 1;
+        if (isOverdue(t, nowTs)) st.overdue += 1;
+        else if (proj && !proj.excludeFromUnplanned && isUnplanned(t)) st.unplanned += 1;
+      }
+    }
+
+    return { selectionCounts: selCounts, projectStatsMap: projStats };
+  }, [mounted, tasks, totalDone, projects, views, builtinSelections]);
+
+  const countForSelection = (sel: TaskSelection) => selectionCounts.get(sel) ?? 0;
 
   const activeProjects = useMemo(() => projects.filter(p => !p.archivedAt), [projects]);
   const favoriteProjects = useMemo(() => activeProjects.filter(p => p.isFavorite), [activeProjects]);
@@ -225,8 +337,8 @@ export default function TaskViewDrawer({
     requestClose();
   };
 
-  const renderProjectBadge = (p: TaskProject, active: boolean, fallbackCount: number) => {
-    const stats = getProjectStats ? getProjectStats(p) : { open: fallbackCount, overdue: 0, unplanned: 0 };
+  const renderProjectBadge = (p: TaskProject, active: boolean) => {
+    const stats = projectStatsMap.get(p.id) ?? { open: 0, overdue: 0, unplanned: 0 };
     if (stats.open <= 0) return null;
     if (stats.overdue > 0) {
       return (
@@ -257,7 +369,7 @@ export default function TaskViewDrawer({
   };
 
   return (
-    <Modal visible={mounted} transparent animationType="none" statusBarTranslucent onRequestClose={requestClose}>
+    <View style={styles.overlayRoot} pointerEvents="box-none">
       <View style={styles.root}>
         <Animated.View
           style={[styles.backdrop, { backgroundColor: colors.overlay, opacity: backdropOpacity }]}
@@ -435,7 +547,6 @@ export default function TaskViewDrawer({
                   {favoriteProjects.map(p => {
                     const key: TaskSelection = `project:${p.id}`;
                     const active = selection === key;
-                    const count = countForSelection(key);
                     return (
                       <Pressable
                         key={`fav-${p.id}`}
@@ -463,7 +574,7 @@ export default function TaskViewDrawer({
                         >
                           {p.name}
                         </Text>
-                        {renderProjectBadge(p, active, count)}
+                        {renderProjectBadge(p, active)}
                       </Pressable>
                     );
                   })}
@@ -481,7 +592,6 @@ export default function TaskViewDrawer({
                   {group.items.map(p => {
                     const key: TaskSelection = `project:${p.id}`;
                     const active = selection === key;
-                    const count = countForSelection(key);
                     return (
                       <Pressable
                         key={p.id}
@@ -509,7 +619,7 @@ export default function TaskViewDrawer({
                         >
                           {p.name}
                         </Text>
-                        {renderProjectBadge(p, active, count)}
+                        {renderProjectBadge(p, active)}
                       </Pressable>
                     );
                   })}
@@ -526,11 +636,16 @@ export default function TaskViewDrawer({
           </View>
         </Animated.View>
       </View>
-    </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  overlayRoot: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 100,
+    elevation: 24,
+  },
   root: {
     flex: 1,
     flexDirection: 'row',

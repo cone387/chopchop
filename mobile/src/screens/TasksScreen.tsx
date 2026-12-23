@@ -20,23 +20,23 @@ import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { isOverdue, isUnplanned, PRIORITY_LABELS, type TaskPriority, type TaskRecord } from '@chopchop/shared';
+import { PRIORITY_LABELS, type TaskPriority, type TaskRecord } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import TaskRow from '../components/TaskRow';
 import QuickAddModal from '../components/QuickAddModal';
 import TaskEditorModal, { type TaskEditorSeed } from '../components/TaskEditorModal';
-import OverdueSeriesBanner from '../components/OverdueSeriesBanner';
+import OverdueDetailsModal from '../components/OverdueDetailsModal';
 import SearchModal from '../components/SearchModal';
 import IconBadge from '../components/IconBadge';
 import TodayCelebrationCard from '../components/TodayCelebrationCard';
 import UndoToast, { type UndoToastItem } from '../components/UndoToast';
 import { TaskListSkeleton } from '../components/ShimmerSkeleton';
-import TaskViewDrawer, { type BuiltinSelectionItem } from '../components/TaskViewDrawer';
+import { BUILTIN_SELECTIONS } from '../components/TaskViewDrawer';
 import TaskQuickActionSheet from '../components/TaskQuickActionSheet';
 import {
   endOfDay,
-  getOverdueRecurringGroups,
+  foldOverdueOccurrences,
   groupTasks,
   matchesSelection,
   selectionTitle,
@@ -45,15 +45,6 @@ import {
   type TaskSelection,
 } from '../utils/taskHelpers';
 
-const BUILTIN_SELECTIONS: BuiltinSelectionItem[] = [
-  { key: 'today', label: '今日', icon: 'sunny-outline' },
-  { key: 'inbox', label: '收件箱', icon: 'file-tray-outline' },
-  { key: 'upcoming', label: '即将到来', icon: 'calendar-outline' },
-  { key: 'unplanned', label: '未规划', icon: 'albums-outline' },
-  { key: 'all', label: '全部任务', icon: 'layers-outline' },
-  { key: 'done', label: '已完成', icon: 'checkmark-done-outline' },
-];
-
 export default function TasksScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -61,12 +52,10 @@ export default function TasksScreen() {
   const iosTabBarOffset = Platform.OS === 'ios' ? insets.bottom + 54 : 0;
 
   const {
-    user,
     tasks,
     doneTasks,
     totalDone,
     projects,
-    groups,
     views,
     fields,
     activeReminderCount,
@@ -78,6 +67,7 @@ export default function TasksScreen() {
     refreshing,
     selection,
     setSelection,
+    setDrawerOpen,
     uiPrefs,
     updateUiPrefs,
     setReminderModalOpen,
@@ -95,8 +85,8 @@ export default function TasksScreen() {
   } = useApp();
 
   const [searchOpen, setSearchOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [detailSeriesId, setDetailSeriesId] = useState<string | null>(null);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [quickAddForceToday, setQuickAddForceToday] = useState(false);
   const [fabMenuOpen, setFabMenuOpen] = useState(false);
@@ -158,8 +148,9 @@ export default function TasksScreen() {
   );
   const isBuiltinSelection = activeBuiltinIndex >= 0;
 
-  // Build data for all 6 built-in swipeable pages so adjacent pages preview live during horizontal drag
+  // Build folded data for all 6 built-in swipeable pages (matching desktop ×N folding)
   const builtinPagesData = useMemo(() => {
+    const nowTs = Date.now();
     return BUILTIN_SELECTIONS.map(item => {
       const source =
         item.key === 'done'
@@ -167,21 +158,37 @@ export default function TasksScreen() {
           : uiPrefs.showDoneInLists
             ? [...tasks, ...doneTasks]
             : tasks;
-      const matched = source.filter(t => matchesSelection(t, item.key, projects, views));
+      const matched = source.filter(t => matchesSelection(t, item.key, projects, views, nowTs));
       const sorted = sortTasks(matched, uiPrefs.sortMode);
-      const sections = groupTasks(sorted, uiPrefs.groupMode, projects, fields);
-      const overdue = item.key === 'done' ? [] : getOverdueRecurringGroups(sorted);
-      return { key: item.key, filtered: sorted, sections, overdue };
+      const folded =
+        item.key === 'done'
+          ? { cards: sorted, counts: new Map<string, number>(), series: new Map<string, TaskRecord[]>() }
+          : foldOverdueOccurrences(sorted, tasks, nowTs);
+      const sections = groupTasks(folded.cards, uiPrefs.groupMode, projects, fields, undefined, nowTs);
+      return {
+        key: item.key,
+        filtered: folded.cards,
+        sections,
+        overdueCounts: folded.counts,
+        overdueSeriesMap: folded.series,
+      };
     });
   }, [tasks, doneTasks, projects, views, fields, uiPrefs.sortMode, uiPrefs.groupMode, uiPrefs.showDoneInLists]);
 
-  const filteredTasks = useMemo(() => {
+  const customFolded = useMemo(() => {
     if (isBuiltinSelection) {
-      return builtinPagesData[activeBuiltinIndex]?.filtered ?? [];
+      const page = builtinPagesData[activeBuiltinIndex];
+      return {
+        cards: page?.filtered ?? [],
+        counts: page?.overdueCounts ?? new Map<string, number>(),
+        series: page?.overdueSeriesMap ?? new Map<string, TaskRecord[]>(),
+      };
     }
+    const nowTs = Date.now();
     const source = uiPrefs.showDoneInLists ? [...tasks, ...doneTasks] : tasks;
-    const matched = source.filter(t => matchesSelection(t, selection, projects, views));
-    return sortTasks(matched, uiPrefs.sortMode);
+    const matched = source.filter(t => matchesSelection(t, selection, projects, views, nowTs));
+    const sorted = sortTasks(matched, uiPrefs.sortMode);
+    return foldOverdueOccurrences(sorted, tasks, nowTs);
   }, [
     isBuiltinSelection,
     builtinPagesData,
@@ -195,10 +202,20 @@ export default function TasksScreen() {
     uiPrefs.showDoneInLists,
   ]);
 
-  const overdueSeries = useMemo(
-    () => (selection === 'done' ? [] : getOverdueRecurringGroups(filteredTasks)),
-    [filteredTasks, selection]
+  const filteredTasks = customFolded.cards;
+  const activeOverdueCounts = customFolded.counts;
+  const activeOverdueSeriesMap = customFolded.series;
+
+  const detailMembers = useMemo(
+    () => (detailSeriesId ? activeOverdueSeriesMap.get(detailSeriesId) ?? [] : []),
+    [detailSeriesId, activeOverdueSeriesMap]
   );
+
+  useEffect(() => {
+    if (detailSeriesId && detailMembers.length < 2) {
+      setDetailSeriesId(null);
+    }
+  }, [detailSeriesId, detailMembers.length]);
 
   const listSections = useMemo(
     () => groupTasks(filteredTasks, uiPrefs.groupMode, projects, fields),
@@ -433,7 +450,7 @@ export default function TasksScreen() {
   };
 
   const renderTodayProgressStrip = () => {
-    if (todayTotalCount <= 0) return null;
+    if (!uiPrefs.showTodayProgress || todayTotalCount <= 0) return null;
     return (
       <View
         style={[
@@ -487,7 +504,7 @@ export default function TasksScreen() {
     pageKey: TaskSelection,
     pageFiltered: TaskRecord[],
     pageSections: ReturnType<typeof groupTasks>,
-    pageOverdue: ReturnType<typeof getOverdueRecurringGroups>
+    pageOverdueCounts: Map<string, number>
   ) => (
     <ScrollView
       style={styles.flex}
@@ -502,12 +519,6 @@ export default function TasksScreen() {
       }
     >
       {pageKey === 'today' ? renderTodayProgressStrip() : null}
-
-      <OverdueSeriesBanner
-        groups={pageOverdue}
-        onCompleteSeries={completeOverdueSeries}
-        onDeleteSeries={deleteOverdueSeries}
-      />
 
       {refreshing && pageFiltered.length === 0 ? (
         <TaskListSkeleton count={4} />
@@ -560,20 +571,29 @@ export default function TasksScreen() {
                 </Pressable>
               ) : null}
               {!isCollapsed
-                ? section.tasks.map(task => (
-                    <TaskRow
-                      key={task.id}
-                      task={task}
-                      project={task.projectId ? projectMap.get(task.projectId) : null}
-                      fields={fields}
-                      onPress={() => setEditingTask(task)}
-                      onLongPress={() => setQuickActionTask(task)}
-                      onToggleComplete={() => handleToggleTask(task)}
-                      onToggleChecklistItem={(itemId, done) =>
-                        void toggleChecklistItem(task.id, itemId, done)
-                      }
-                    />
-                  ))
+                ? section.tasks.map(task => {
+                    const overdueCount = pageOverdueCounts.get(task.id);
+                    return (
+                      <TaskRow
+                        key={task.id}
+                        task={task}
+                        project={task.projectId ? projectMap.get(task.projectId) : null}
+                        fields={fields}
+                        overdueCount={overdueCount}
+                        onPressOverdueCount={
+                          overdueCount && task.recurrenceSeriesId
+                            ? () => setDetailSeriesId(task.recurrenceSeriesId!)
+                            : undefined
+                        }
+                        onPress={() => setEditingTask(task)}
+                        onLongPress={() => setQuickActionTask(task)}
+                        onToggleComplete={() => handleToggleTask(task)}
+                        onToggleChecklistItem={(itemId, done) =>
+                          void toggleChecklistItem(task.id, itemId, done)
+                        }
+                      />
+                    );
+                  })
                 : null}
             </View>
           );
@@ -685,71 +705,75 @@ export default function TasksScreen() {
         </View>
       </View>
 
-      {/* Top View Strip: swipeable built-in tabs OR active project/custom-view breadcrumb */}
+      {/* Top View Strip: scrollable built-in tabs OR active project/custom-view breadcrumb */}
       {isBuiltinSelection ? (
-        <ScrollView
-          ref={tabScrollRef}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.quickNavScroll}
-          contentContainerStyle={styles.quickNavContent}
-        >
-          {BUILTIN_SELECTIONS.map((item, idx) => {
-            const active = selection === item.key;
-            const count = countForSelection(item.key);
-            return (
-              <Pressable
-                key={item.key}
-                onLayout={e => {
-                  const { x, width } = e.nativeEvent.layout;
-                  tabLayoutsRef.current[item.key] = { x, width };
-                }}
-                style={[
-                  styles.quickNavChip,
-                  {
-                    backgroundColor: active ? colors.accent : colors.bgCard,
-                    borderColor: active ? colors.accent : colors.border,
-                  },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setSelection(item.key);
-                  if (uiPrefs.viewMode === 'list') {
-                    lastPagedIdxRef.current = idx;
-                    pagerRef.current?.scrollTo({
-                      x: idx * screenWidth,
-                      animated: !reduceMotion,
-                    });
-                  }
-                }}
-              >
-                <Ionicons
-                  name={item.icon}
-                  size={14}
-                  color={active ? colors.onAccent : colors.textSecondary}
-                />
-                <Text
+        <View style={[styles.quickNavBar, { borderBottomColor: colors.divider }]}>
+          <ScrollView
+            ref={tabScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            bounces
+            decelerationRate="fast"
+            style={styles.quickNavScroll}
+            contentContainerStyle={styles.quickNavContent}
+          >
+            {BUILTIN_SELECTIONS.map((item, idx) => {
+              const active = selection === item.key;
+              const count = countForSelection(item.key);
+              return (
+                <Pressable
+                  key={item.key}
+                  onLayout={e => {
+                    const { x, width } = e.nativeEvent.layout;
+                    tabLayoutsRef.current[item.key] = { x, width };
+                  }}
                   style={[
-                    styles.quickNavText,
-                    { color: active ? colors.onAccent : colors.textPrimary },
+                    styles.quickNavChip,
+                    {
+                      backgroundColor: active ? colors.accent : colors.bgCard,
+                      borderColor: active ? colors.accent : colors.border,
+                    },
                   ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setSelection(item.key);
+                    if (uiPrefs.viewMode === 'list') {
+                      lastPagedIdxRef.current = idx;
+                      pagerRef.current?.scrollTo({
+                        x: idx * screenWidth,
+                        animated: !reduceMotion,
+                      });
+                    }
+                  }}
                 >
-                  {item.label}
-                </Text>
-                {count > 0 ? (
+                  <Ionicons
+                    name={item.icon}
+                    size={14}
+                    color={active ? colors.onAccent : colors.textSecondary}
+                  />
                   <Text
                     style={[
-                      styles.quickNavCount,
-                      { color: active ? colors.onAccent : colors.textMuted },
+                      styles.quickNavText,
+                      { color: active ? colors.onAccent : colors.textPrimary },
                     ]}
                   >
-                    {count}
+                    {item.label}
                   </Text>
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                  {count > 0 ? (
+                    <Text
+                      style={[
+                        styles.quickNavCount,
+                        { color: active ? colors.onAccent : colors.textMuted },
+                      ]}
+                    >
+                      {count}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
       ) : (
         <View style={[styles.scopeBar, { borderBottomColor: colors.divider }]}>
           <Pressable
@@ -844,6 +868,8 @@ export default function TasksScreen() {
               pagingEnabled
               directionalLockEnabled
               nestedScrollEnabled
+              decelerationRate="fast"
+              bounces={Platform.OS === 'ios'}
               showsHorizontalScrollIndicator={false}
               scrollEventThrottle={16}
               onScrollBeginDrag={() => {
@@ -856,6 +882,22 @@ export default function TasksScreen() {
                     overscrollDrawerFiredRef.current = true;
                     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     setDrawerOpen(true);
+                  }
+                }
+              }}
+              onScrollEndDrag={e => {
+                const vx = e.nativeEvent.velocity?.x ?? 0;
+                if (Math.abs(vx) < 0.05) {
+                  const offsetX = e.nativeEvent.contentOffset.x;
+                  const idx = Math.max(
+                    0,
+                    Math.min(BUILTIN_SELECTIONS.length - 1, Math.round(offsetX / Math.max(1, screenWidth)))
+                  );
+                  const nextSel = BUILTIN_SELECTIONS[idx].key;
+                  if (nextSel !== selection) {
+                    lastPagedIdxRef.current = idx;
+                    void Haptics.selectionAsync();
+                    setSelection(nextSel);
                   }
                 }
               }}
@@ -874,15 +916,19 @@ export default function TasksScreen() {
               }}
               style={styles.flex}
             >
-              {builtinPagesData.map(page => (
+              {builtinPagesData.map((page, idx) => (
                 <View key={page.key} style={{ width: screenWidth, flex: 1 }}>
-                  {renderTaskListPage(page.key, page.filtered, page.sections, page.overdue)}
+                  {Math.abs(idx - activeBuiltinIndex) <= 1 ? (
+                    renderTaskListPage(page.key, page.filtered, page.sections, page.overdueCounts)
+                  ) : (
+                    <View style={styles.flex} />
+                  )}
                 </View>
               ))}
             </ScrollView>
           ) : (
             <View {...customViewSwipeResponder.panHandlers} style={styles.flex}>
-              {renderTaskListPage(selection, filteredTasks, listSections, overdueSeries)}
+              {renderTaskListPage(selection, filteredTasks, listSections, activeOverdueCounts)}
             </View>
           )
         ) : (
@@ -914,21 +960,30 @@ export default function TasksScreen() {
                     </View>
                   </View>
                   <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.boardColList}>
-                    {col.tasks.map(task => (
-                      <TaskRow
-                        key={task.id}
-                        task={task}
-                        project={task.projectId ? projectMap.get(task.projectId) : null}
-                        fields={fields}
-                        compact
-                        onPress={() => setEditingTask(task)}
-                        onLongPress={() => setQuickActionTask(task)}
-                        onToggleComplete={() => handleToggleTask(task)}
-                        onToggleChecklistItem={(itemId, done) =>
-                          void toggleChecklistItem(task.id, itemId, done)
-                        }
-                      />
-                    ))}
+                    {col.tasks.map(task => {
+                      const overdueCount = activeOverdueCounts.get(task.id);
+                      return (
+                        <TaskRow
+                          key={task.id}
+                          task={task}
+                          project={task.projectId ? projectMap.get(task.projectId) : null}
+                          fields={fields}
+                          compact
+                          overdueCount={overdueCount}
+                          onPressOverdueCount={
+                            overdueCount && task.recurrenceSeriesId
+                              ? () => setDetailSeriesId(task.recurrenceSeriesId!)
+                              : undefined
+                          }
+                          onPress={() => setEditingTask(task)}
+                          onLongPress={() => setQuickActionTask(task)}
+                          onToggleComplete={() => handleToggleTask(task)}
+                          onToggleChecklistItem={(itemId, done) =>
+                            void toggleChecklistItem(task.id, itemId, done)
+                          }
+                        />
+                      );
+                    })}
                   </ScrollView>
                 </View>
               ))
@@ -1067,35 +1122,17 @@ export default function TasksScreen() {
         </Pressable>
       </Animated.View>
 
-      {/* Left Side Drawer Menu */}
-      <TaskViewDrawer
-        visible={drawerOpen}
-        selection={selection}
-        builtinSelections={BUILTIN_SELECTIONS}
-        views={views}
-        projects={projects}
-        groups={groups}
-        user={user}
-        wsConnected={wsConnected}
-        isOffline={isOffline}
-        pendingSyncCount={pendingSyncCount}
-        countForSelection={countForSelection}
-        getProjectStats={project => {
-          const nowTs = Date.now();
-          let open = 0;
-          let overdue = 0;
-          let unplanned = 0;
-          for (const t of tasks) {
-            const match = project.isDefault ? (t.projectId === project.id || t.projectId === null) : t.projectId === project.id;
-            if (!match) continue;
-            open += 1;
-            if (isOverdue(t, nowTs)) overdue += 1;
-            else if (!project.excludeFromUnplanned && isUnplanned(t)) unplanned += 1;
-          }
-          return { open, overdue, unplanned };
-        }}
-        onSelect={sel => setSelection(sel)}
-        onClose={() => setDrawerOpen(false)}
+      {/* Recurring Overdue Details Modal (triggered by ×N badge) */}
+      <OverdueDetailsModal
+        visible={Boolean(detailSeriesId && detailMembers.length >= 2)}
+        seriesId={detailSeriesId}
+        members={detailMembers}
+        onClose={() => setDetailSeriesId(null)}
+        onEdit={t => setEditingTask(t)}
+        onComplete={t => handleToggleTask(t)}
+        onDelete={t => void deleteTask(t.id, 'single')}
+        onCompleteAll={completeOverdueSeries}
+        onDeleteAll={deleteOverdueSeries}
       />
 
       {/* Task Long-Press Quick Action Sheet */}
@@ -1224,6 +1261,23 @@ export default function TasksScreen() {
                 在待办视图中同时显示已完成任务
               </Text>
             </Pressable>
+
+            <Pressable
+              style={[styles.sheetRow, { marginTop: 6 }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                updateUiPrefs({ showTodayProgress: !uiPrefs.showTodayProgress });
+              }}
+            >
+              <Ionicons
+                name={uiPrefs.showTodayProgress ? 'checkbox' : 'square-outline'}
+                size={20}
+                color={uiPrefs.showTodayProgress ? colors.accent : colors.textMuted}
+              />
+              <Text style={[styles.sheetRowText, { color: colors.textPrimary }]}>
+                在今日视图显示完成进度条
+              </Text>
+            </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
@@ -1345,13 +1399,18 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
+  quickNavBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   quickNavScroll: {
-    maxHeight: 48,
+    flexGrow: 0,
+    flexShrink: 0,
   },
   quickNavContent: {
     paddingHorizontal: 14,
     paddingVertical: 8,
     gap: 8,
+    alignItems: 'center',
   },
   quickNavChip: {
     flexDirection: 'row',

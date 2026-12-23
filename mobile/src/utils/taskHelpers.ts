@@ -1,5 +1,7 @@
 import {
+  isOverdue,
   PRIORITY_LABELS,
+  repeatRuleFor,
   TASK_PRIORITY_ORDER,
   type TaskDueRange,
   type TaskProject,
@@ -256,6 +258,82 @@ export function groupTasks(
   }
 
   return [{ key: 'all', title: '', tasks }];
+}
+
+export interface FoldedOverdueResult {
+  cards: TaskRecord[];
+  counts: Map<string, number>;
+  series: Map<string, TaskRecord[]>;
+}
+
+/**
+ * Mirrors desktop `foldOverdueOccurrences`:
+ * For scheduled recurring series with >= 2 overdue open occurrences, fold them
+ * onto a single host card (preferring the current/earliest non-overdue open
+ * occurrence, or the most recent overdue occurrence) and expose the ×N count
+ * plus full overdue members for the detail modal.
+ */
+export function foldOverdueOccurrences(
+  visible: TaskRecord[],
+  open: TaskRecord[],
+  now = Date.now(),
+  focusedId?: string
+): FoldedOverdueResult {
+  const series = new Map<string, TaskRecord[]>();
+  for (const task of open) {
+    const id = task.recurrenceSeriesId;
+    if (
+      !id ||
+      task.status !== 'open' ||
+      !isOverdue(task, now) ||
+      repeatRuleFor(task.recurrence, task.repeatRule)?.basis !== 'scheduled'
+    ) {
+      continue;
+    }
+    const members = series.get(id);
+    if (members) members.push(task);
+    else series.set(id, [task]);
+  }
+
+  const hosts = new Map<string, TaskRecord>();
+  const rank = (task: TaskRecord) =>
+    task.id === focusedId ? 0 : task.status === 'done' ? 3 : isOverdue(task, now) ? 2 : 1;
+
+  for (const task of visible) {
+    const id = task.recurrenceSeriesId;
+    if (
+      !id ||
+      (series.get(id)?.length ?? 0) < 2 ||
+      repeatRuleFor(task.recurrence, task.repeatRule)?.basis !== 'scheduled'
+    ) {
+      continue;
+    }
+    const previous = hosts.get(id);
+    const dateOrder = (task.dueAt ?? 0) - (previous?.dueAt ?? 0);
+    if (
+      !previous ||
+      rank(task) < rank(previous) ||
+      (rank(task) === rank(previous) && (rank(task) === 1 ? dateOrder < 0 : dateOrder > 0))
+    ) {
+      hosts.set(id, task);
+    }
+  }
+
+  const hidden = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const [id, host] of hosts) {
+    const members = series.get(id)!;
+    counts.set(host.id, members.length);
+    for (const member of members) {
+      if (member.id !== host.id) hidden.add(member.id);
+    }
+  }
+
+  return {
+    cards: visible.filter(task => !hidden.has(task.id)),
+    counts,
+    series,
+  };
 }
 
 export function getOverdueRecurringGroups(tasks: TaskRecord[], now = Date.now()): OverdueSeriesGroup[] {

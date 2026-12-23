@@ -19,6 +19,7 @@ import SettingsScreen from './src/screens/SettingsScreen';
 import ReminderModal from './src/components/ReminderModal';
 import SyncIssuesModal from './src/components/SyncIssuesModal';
 import WelcomeGuideModal from './src/components/WelcomeGuideModal';
+import TaskViewDrawer from './src/components/TaskViewDrawer';
 import ErrorBoundary from './src/components/ErrorBoundary';
 
 configureForegroundNotifications();
@@ -63,7 +64,24 @@ function AnimatedTabIcon({
 
 function MainTabs() {
   const { colors, isDark } = useTheme();
-  const { activeReminderCount, error, clearError } = useApp();
+  const {
+    activeReminderCount,
+    error,
+    clearError,
+    drawerOpen,
+    setDrawerOpen,
+    selection,
+    setSelection,
+    tasks,
+    totalDone,
+    views,
+    projects,
+    groups,
+    user,
+    wsConnected,
+    isOffline,
+    pendingSyncCount,
+  } = useApp();
 
   const navTheme = {
     ...(isDark ? DarkTheme : DefaultTheme),
@@ -151,6 +169,21 @@ function MainTabs() {
           <Tab.Screen name="Settings" component={SettingsScreen} options={{ tabBarLabel: '设置' }} />
         </Tab.Navigator>
 
+        <TaskViewDrawer
+          visible={drawerOpen}
+          selection={selection}
+          tasks={tasks}
+          totalDone={totalDone}
+          views={views}
+          projects={projects}
+          groups={groups}
+          user={user}
+          wsConnected={wsConnected}
+          isOffline={isOffline}
+          pendingSyncCount={pendingSyncCount}
+          onSelect={sel => setSelection(sel)}
+          onClose={() => setDrawerOpen(false)}
+        />
         <ReminderModal />
         <SyncIssuesModal />
         <WelcomeGuideModal />

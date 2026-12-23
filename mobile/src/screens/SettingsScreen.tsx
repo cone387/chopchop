@@ -8,6 +8,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -59,6 +60,8 @@ export default function SettingsScreen() {
     setWelcomeGuideOpen,
     pushStatus,
     cloudSettings,
+    uiPrefs,
+    updateUiPrefs,
     refreshAll,
     updateServerUrl,
     updateCloudSettings,
@@ -304,6 +307,30 @@ export default function SettingsScreen() {
                   );
                 })}
               </View>
+            </View>
+
+            <View style={[styles.insetDivider, { backgroundColor: colors.divider }]} />
+
+            <View style={styles.listRow}>
+              <View style={[styles.rowIconBox, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="analytics-outline" size={17} color={colors.accent} />
+              </View>
+              <View style={styles.rowBody}>
+                <Text style={[styles.rowTitle, { color: colors.textPrimary }]}>今日任务进度条</Text>
+                <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                  在「今日」视图顶部展示当日完成进度
+                </Text>
+              </View>
+              <Switch
+                value={uiPrefs.showTodayProgress}
+                onValueChange={val => {
+                  void Haptics.selectionAsync();
+                  updateUiPrefs({ showTodayProgress: val });
+                }}
+                trackColor={{ false: colors.bgSecondary, true: colors.accent }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="在今日视图显示完成进度条"
+              />
             </View>
           </View>
         </View>
