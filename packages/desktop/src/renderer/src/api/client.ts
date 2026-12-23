@@ -296,6 +296,7 @@ export class ChopChopClient {
       clearLocalReminders(GUEST_REMINDER_SCOPE)
     }
     window.chopchopDesktop?.setActiveReminderCount(0)
+    window.chopchopDesktop?.setTrayTaskCounts?.({ overdueCount: 0, unplannedCount: 0 })
   }
 
   /** Non-destructively imports tasks/projects/groups created during local trial into the active cloud account. */

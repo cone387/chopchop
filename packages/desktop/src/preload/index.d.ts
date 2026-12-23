@@ -64,6 +64,7 @@ export interface ChopChopDesktopBridge {
   onNewTask(callback: () => void): () => void
   onResume?(callback: () => void): () => void
   setActiveReminderCount(count: number): void
+  setTrayTaskCounts?(counts: { overdueCount: number; unplannedCount: number }): void
   notifyReminder(payload: { title: string; body: string; taskId?: string }): void
   saveBackupFile(content: string): Promise<string | null>
   saveSafetyBackup?(content: string): Promise<string>

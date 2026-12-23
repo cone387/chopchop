@@ -35,6 +35,9 @@ const desktopApi = {
   setActiveReminderCount: (count: number) => {
     ipcRenderer.send('reminders:setActiveCount', count)
   },
+  setTrayTaskCounts: (counts: { overdueCount: number; unplannedCount: number }) => {
+    ipcRenderer.send('tray:setTaskCounts', counts)
+  },
   notifyReminder: (payload: { title: string; body: string; taskId?: string }) => {
     ipcRenderer.send('reminders:notify', payload)
   },

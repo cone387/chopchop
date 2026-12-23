@@ -56,6 +56,11 @@ let loopbackTimeout: ReturnType<typeof setTimeout> | null = null
 /** Login started from this app is in progress until this timestamp; auth codes arriving outside it are ignored. */
 let loginPendingUntil = 0
 let activeReminderCount = 0
+let overdueTaskCount = 0
+let unplannedTaskCount = 0
+let trayFlashMode: 'none' | 'urgent' | 'unplanned' = 'none'
+let trayMutedUntil = 0
+let trayMuteTimer: ReturnType<typeof setTimeout> | null = null
 let cachedConfig: DesktopConfig | null = null
 
 // ---------------------------------------------------------------------------
@@ -176,10 +181,8 @@ function applyConfigPatch(patch: Partial<DesktopConfig>, strict = false): Deskto
       diagnostics.warn(`setLoginItemSettings failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
-  if (patch.trayFlashEnabled === false) {
-    flasher?.stop()
-  } else if (patch.trayFlashEnabled === true && activeReminderCount > 0) {
-    flasher?.start()
+  if (patch.trayFlashEnabled !== undefined) {
+    syncTrayState()
   }
   if (patch.shortcuts) {
     registerGlobalShortcuts(next.shortcuts)
@@ -301,8 +304,9 @@ function resolveResource(filename: string): string {
 
 function createTrayIcons() {
   const normal = nativeImage.createFromPath(resolveResource('tray-normal.png')).resize({ width: 16, height: 16 })
-  const blank = nativeImage.createFromPath(resolveResource('tray-alert.png')).resize({ width: 16, height: 16 })
-  return { normal, blank }
+  const alert = nativeImage.createFromPath(resolveResource('tray-alert.png')).resize({ width: 16, height: 16 })
+  const blank = nativeImage.createFromBitmap(Buffer.alloc(16 * 16 * 4, 0), { width: 16, height: 16 })
+  return { normal, alert, blank }
 }
 
 function showMainWindow(focusTaskId?: string) {
@@ -531,17 +535,83 @@ function createWindow() {
   }
 }
 
-function setupTray() {
-  const icons = createTrayIcons()
-  tray = new Tray(icons.normal)
-  tray.setToolTip('ChopChop')
-  flasher = new TrayFlasher({
-    showNormal: () => tray?.setImage(icons.normal),
-    showBlank: () => tray?.setImage(icons.blank),
-    intervalMs: 550
-  })
+function formatMuteClock(ts: number): string {
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
-  const menu = Menu.buildFromTemplate([
+function isTrayMuted(now = Date.now()): boolean {
+  return trayMutedUntil > now
+}
+
+function clearTrayMute() {
+  trayMutedUntil = 0
+  if (trayMuteTimer) {
+    clearTimeout(trayMuteTimer)
+    trayMuteTimer = null
+  }
+  rebuildTrayMenu()
+  syncTrayState()
+}
+
+function muteTrayForMs(durationMs: number) {
+  const until = Date.now() + durationMs
+  trayMutedUntil = until
+  if (trayMuteTimer) clearTimeout(trayMuteTimer)
+  trayMuteTimer = setTimeout(() => {
+    trayMutedUntil = 0
+    trayMuteTimer = null
+    rebuildTrayMenu()
+    syncTrayState()
+  }, Math.max(1000, until - Date.now()))
+  rebuildTrayMenu()
+  syncTrayState()
+}
+
+function muteTrayUntilTomorrow() {
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  tomorrow.setHours(0, 0, 0, 0)
+  muteTrayForMs(Math.max(60_000, tomorrow.getTime() - Date.now()))
+}
+
+function syncTrayState() {
+  const cfg = loadDesktopConfig()
+  const now = Date.now()
+  if (trayMutedUntil > 0 && trayMutedUntil <= now) {
+    trayMutedUntil = 0
+    rebuildTrayMenu()
+  }
+
+  const nextMode: 'none' | 'urgent' | 'unplanned' =
+    activeReminderCount > 0 || overdueTaskCount > 0
+      ? 'urgent'
+      : unplannedTaskCount > 0
+        ? 'unplanned'
+        : 'none'
+  trayFlashMode = nextMode
+
+  const muted = isTrayMuted(now)
+  if (!cfg.trayFlashEnabled || muted || nextMode === 'none') {
+    flasher?.stop()
+  } else {
+    if (flasher?.running) flasher.refresh()
+    else flasher?.start()
+  }
+
+  const parts: string[] = []
+  if (activeReminderCount > 0) parts.push(`${activeReminderCount} 条持续提醒`)
+  if (overdueTaskCount > 0) parts.push(`${overdueTaskCount} 项逾期`)
+  if (unplannedTaskCount > 0) parts.push(`${unplannedTaskCount} 项待规划`)
+  const muteSuffix = muted ? `（已静音至 ${formatMuteClock(trayMutedUntil)}）` : ''
+  const tip = parts.length > 0 ? `ChopChop · ${parts.join(' · ')}${muteSuffix}` : `ChopChop${muteSuffix}`
+  tray?.setToolTip(tip)
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return
+  const muted = isTrayMuted()
+  const template: Electron.MenuItemConstructorOptions[] = [
     { label: '打开 ChopChop', click: () => showMainWindow() },
     {
       label: '新建任务',
@@ -551,16 +621,54 @@ function setupTray() {
       }
     },
     { type: 'separator' },
+    ...(muted
+      ? [
+          {
+            label: `已静音至 ${formatMuteClock(trayMutedUntil)}（点击恢复闪烁）`,
+            click: () => clearTrayMute()
+          }
+        ]
+      : []),
+    {
+      label: '静音托盘闪烁',
+      submenu: [
+        { label: '暂停 15 分钟', click: () => muteTrayForMs(15 * 60_000) },
+        { label: '暂停 30 分钟', click: () => muteTrayForMs(30 * 60_000) },
+        { label: '暂停 1 小时', click: () => muteTrayForMs(60 * 60_000) },
+        { label: '暂停 2 小时', click: () => muteTrayForMs(2 * 60 * 60_000) },
+        { type: 'separator' },
+        { label: '今天不再闪烁', click: () => muteTrayUntilTomorrow() },
+        ...(muted
+          ? [{ type: 'separator' as const }, { label: '立即恢复闪烁', click: () => clearTrayMute() }]
+          : [])
+      ]
+    },
+    { type: 'separator' },
     {
       label: '退出',
       click: () => {
         isQuitting = true
+        if (trayMuteTimer) clearTimeout(trayMuteTimer)
         flasher?.dispose()
         app.quit()
       }
     }
-  ])
-  tray.setContextMenu(menu)
+  ]
+  tray.setContextMenu(Menu.buildFromTemplate(template))
+}
+
+function setupTray() {
+  const icons = createTrayIcons()
+  tray = new Tray(icons.normal)
+  tray.setToolTip('ChopChop')
+  flasher = new TrayFlasher({
+    showNormal: () => tray?.setImage(icons.normal),
+    showActive: () => tray?.setImage(trayFlashMode === 'unplanned' ? icons.alert : icons.normal),
+    showBlank: () => tray?.setImage(icons.blank),
+    intervalMs: 550
+  })
+
+  rebuildTrayMenu()
   tray.on('click', () => {
     showMainWindow()
     if (activeReminderCount > 0) {
@@ -692,17 +800,23 @@ if (!gotLock) {
     })
 
     ipcMain.on('reminders:setActiveCount', (_event, count: unknown) => {
-      const cfg = loadDesktopConfig()
       const n = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
       activeReminderCount = n
-      if (n > 0) {
-        if (cfg.trayFlashEnabled) flasher?.start()
-        else flasher?.stop()
-        tray?.setToolTip(`ChopChop · ${n} 条待处理持续提醒`)
-      } else {
-        flasher?.stop()
-        tray?.setToolTip('ChopChop')
-      }
+      syncTrayState()
+    })
+
+    ipcMain.on('tray:setTaskCounts', (_event, payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return
+      const obj = payload as { overdueCount?: unknown; unplannedCount?: unknown }
+      overdueTaskCount =
+        typeof obj.overdueCount === 'number' && Number.isFinite(obj.overdueCount) && obj.overdueCount > 0
+          ? Math.floor(obj.overdueCount)
+          : 0
+      unplannedTaskCount =
+        typeof obj.unplannedCount === 'number' && Number.isFinite(obj.unplannedCount) && obj.unplannedCount > 0
+          ? Math.floor(obj.unplannedCount)
+          : 0
+      syncTrayState()
     })
 
     ipcMain.on('reminders:notify', (_event, payload: unknown) => {

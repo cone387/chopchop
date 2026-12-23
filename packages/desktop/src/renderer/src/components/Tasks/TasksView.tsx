@@ -322,6 +322,30 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   }, [active, focusTaskId, tasks, doneTasks, selection, searchRequest])
 
   const now = Date.now()
+  useEffect(() => {
+    const pushTrayCounts = () => {
+      const ts = Date.now()
+      const excludedIds = new Set(
+        projects.filter(p => p.archivedAt || p.excludeFromUnplanned).map(p => p.id)
+      )
+      const archivedIds = new Set(projects.filter(p => p.archivedAt).map(p => p.id))
+      let overdueCount = 0
+      let unplannedCount = 0
+      for (const t of tasks) {
+        if (t.status !== 'open') continue
+        if (t.projectId && archivedIds.has(t.projectId)) continue
+        if (isOverdue(t, ts)) {
+          overdueCount += 1
+        } else if (isUnplanned(t) && (!t.projectId || !excludedIds.has(t.projectId))) {
+          unplannedCount += 1
+        }
+      }
+      window.chopchopDesktop?.setTrayTaskCounts?.({ overdueCount, unplannedCount })
+    }
+    pushTrayCounts()
+    const timer = window.setInterval(pushTrayCounts, 30_000)
+    return () => window.clearInterval(timer)
+  }, [tasks, projects])
   const matchesSelection = (task: TaskRecord, target: Selection): boolean => {
     if (target.startsWith('project:')) return task.projectId === target.slice('project:'.length)
     if (target !== 'done' && projects.some(project => project.id === task.projectId && project.archivedAt)) return false
