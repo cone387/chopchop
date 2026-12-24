@@ -31,7 +31,7 @@ describe('offlineCache', () => {
 
   test('saves and loads snapshots scoped by serverUrl and userId', async () => {
     await saveOfflineSnapshot({
-      serverUrl: 'https://chop.cone387.top',
+      serverUrl: 'https://gochopchop.com',
       userId: 'u1',
       cachedAt: 123456,
       tasks: [],
@@ -46,10 +46,10 @@ describe('offlineCache', () => {
       cloudSettings: { defaultReminderIntervalMinutes: 5 },
     });
 
-    const hit = await loadOfflineSnapshot('https://chop.cone387.top', 'u1');
+    const hit = await loadOfflineSnapshot('https://gochopchop.com', 'u1');
     expect(hit?.cachedAt).toBe(123456);
 
-    const missUser = await loadOfflineSnapshot('https://chop.cone387.top', 'u2');
+    const missUser = await loadOfflineSnapshot('https://gochopchop.com', 'u2');
     expect(missUser).toBeNull();
 
     const missServer = await loadOfflineSnapshot('https://other.example.com', 'u1');

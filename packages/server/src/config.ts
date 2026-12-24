@@ -32,7 +32,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     Math.min(1440, Number(env.REMINDER_DEFAULT_INTERVAL_MINUTES || 5) || 5)
   )
   const aiTimeoutMs = Math.max(2000, Math.min(30000, Number(env.AI_TIMEOUT_MS || 8000) || 8000))
-  const appOrigin = (env.APP_ORIGIN || 'https://chop.cone387.top').replace(/\/+$/, '')
+  const appOrigin = (env.APP_ORIGIN || 'https://gochopchop.com').replace(/\/+$/, '')
   const extraOrigins = (env.CORS_ORIGINS || '')
     .split(',')
     .map(s => s.trim().replace(/\/+$/, ''))
@@ -46,7 +46,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: env.HOST || '0.0.0.0',
     appOrigin,
     corsOrigins,
-    supportEmail: env.SUPPORT_EMAIL?.trim() || 'support@cone387.top',
+    supportEmail: env.SUPPORT_EMAIL?.trim() || 'support@gochopchop.com',
     databaseUrl: env.DATABASE_URL || 'postgresql://chopchop:chopchop@100.75.14.59:5432/chopchop',
     redisUrl: env.REDIS_URL?.trim() || null,
     redisPrefix: env.REDIS_PREFIX || 'chopchop:',

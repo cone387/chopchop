@@ -20,7 +20,7 @@ import './App.css'
 installElectronTasksShim()
 
 const FALLBACK_CONFIG: DesktopConfig = {
-  serverUrl: 'https://chop.cone387.top',
+  serverUrl: 'https://gochopchop.com',
   deviceToken: null,
   theme: 'system',
   palette: 'red',

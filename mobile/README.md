@@ -6,7 +6,7 @@ ChopChop iOS / Android 移动端客户端，直接复用 `../packages/shared/src
 
 - **Bundle ID / Package**: `top.cone387.chopchop`
 - **Deep Link Scheme**: `chopchop://auth/callback`
-- **默认服务器**: `https://chop.cone387.top`
+- **默认服务器**: `https://gochopchop.com`
 - **iOS 特殊权限**: 已声明 `com.apple.developer.usernotifications.time-sensitive` 与 `remote-notification` 后台模式。
 
 ## 本地开发

@@ -34,7 +34,7 @@ export interface DesktopConfig {
   windowBounds?: WindowBounds
 }
 
-export const OFFICIAL_SERVER_URL = 'https://chop.cone387.top'
+export const OFFICIAL_SERVER_URL = 'https://gochopchop.com'
 
 const PALETTES: readonly PaletteMode[] = ['default', 'red', 'blue', 'green', 'orange', 'pink', 'purple']
 const THEMES: readonly DesktopConfig['theme'][] = ['light', 'dark', 'system']

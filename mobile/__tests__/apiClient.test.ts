@@ -10,9 +10,9 @@ describe('ChopChopMobileClient', () => {
 
   test('normalizes trailing slashes and builds mobile login URL', () => {
     const client = new ChopChopMobileClient();
-    client.configure('https://chop.cone387.top///', 'cc_test_token');
-    expect(client.getServerUrl()).toBe('https://chop.cone387.top');
-    expect(client.getMobileLoginUrl()).toBe('https://chop.cone387.top/auth/login?client=mobile');
+    client.configure('https://gochopchop.com///', 'cc_test_token');
+    expect(client.getServerUrl()).toBe('https://gochopchop.com');
+    expect(client.getMobileLoginUrl()).toBe('https://gochopchop.com/auth/login?client=mobile');
   });
 
   test('attaches Bearer token header on authenticated API calls', async () => {
@@ -24,12 +24,12 @@ describe('ChopChopMobileClient', () => {
     global.fetch = mockFetch as unknown as typeof fetch;
 
     const client = new ChopChopMobileClient();
-    client.configure('https://chop.cone387.top', 'cc_secret_123');
+    client.configure('https://gochopchop.com', 'cc_secret_123');
     const res = await client.todayCount();
 
     expect(res).toEqual({ count: 3 });
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://chop.cone387.top/api/tasks/today-count',
+      'https://gochopchop.com/api/tasks/today-count',
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: 'Bearer cc_secret_123',
@@ -46,7 +46,7 @@ describe('ChopChopMobileClient', () => {
     }) as unknown as typeof fetch;
 
     const client = new ChopChopMobileClient();
-    client.configure('https://chop.cone387.top', null);
+    client.configure('https://gochopchop.com', null);
 
     await expect(client.listProjects()).rejects.toMatchObject({
       message: '未登录或登录已过期。',
@@ -63,12 +63,12 @@ describe('ChopChopMobileClient', () => {
     global.fetch = mockFetch as unknown as typeof fetch;
 
     const client = new ChopChopMobileClient();
-    client.configure('https://chop.cone387.top', 'cc_secret_123');
+    client.configure('https://gochopchop.com', 'cc_secret_123');
 
     const ticketRes = await client.issueWsTicket();
     expect(ticketRes.ticket).toBe('ws_t_123');
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://chop.cone387.top/api/ws-ticket',
+      'https://gochopchop.com/api/ws-ticket',
       expect.objectContaining({ method: 'POST' })
     );
 
@@ -88,7 +88,7 @@ describe('ChopChopMobileClient', () => {
     const history = await client.listReminderHistory(30);
     expect(history).toEqual({ reminders: [] });
     expect(mockFetch).toHaveBeenLastCalledWith(
-      'https://chop.cone387.top/api/reminders/history?limit=30',
+      'https://gochopchop.com/api/reminders/history?limit=30',
       expect.anything()
     );
 

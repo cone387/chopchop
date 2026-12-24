@@ -4,8 +4,8 @@
 
 ## 1. 统一的包标识
 - 桌面端 & 移动端统一 Bundle / App ID：`top.cone387.chopchop`
-- 隐私政策地址：`https://chop.cone387.top/legal/privacy`（可在服务端通过 `SUPPORT_EMAIL` 配置联系邮箱）
-- 服务条款地址：`https://chop.cone387.top/legal/terms`
+- 隐私政策地址：`https://gochopchop.com/legal/privacy`（可在服务端通过 `SUPPORT_EMAIL` 配置联系邮箱）
+- 服务条款地址：`https://gochopchop.com/legal/terms`
 - 商店版构建自动将 `CHOPCHOP_DISTRIBUTION=store` 注入主进程，**自动禁用 `electron-updater` 自更新**（满足两大商店审核要求）。
 
 ## 2. Microsoft Store（Windows Partner Center）

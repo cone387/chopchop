@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import ChopChopLogo from './ChopChopLogo'
 
-const OFFICIAL_SERVER_URL = 'https://chop.cone387.top'
+const OFFICIAL_SERVER_URL = 'https://gochopchop.com'
 
 interface Props {
   serverUrl: string

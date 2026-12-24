@@ -41,7 +41,7 @@ export const DEFAULT_UI_PREFS: MobileUIPreferences = {
 
 export function getDefaultServerUrl(): string {
   const extra = Constants.expoConfig?.extra as { apiBaseUrl?: string } | undefined;
-  return (extra?.apiBaseUrl || 'https://chop.cone387.top').replace(/\/+$/, '');
+  return (extra?.apiBaseUrl || 'https://gochopchop.com').replace(/\/+$/, '');
 }
 
 export async function getStoredToken(): Promise<string | null> {

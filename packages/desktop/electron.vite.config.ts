@@ -3,7 +3,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { cspPlugin } from './csp'
 
-const proxyTarget = process.env.CHOPCHOP_PROXY_TARGET || 'https://chop.cone387.top'
+const proxyTarget = process.env.CHOPCHOP_PROXY_TARGET || 'https://gochopchop.com'
 const storeBuildFlag = process.env.CHOPCHOP_DISTRIBUTION === 'store' ? '1' : '0'
 
 export default defineConfig({
