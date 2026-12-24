@@ -53,9 +53,36 @@ jobs:
             gh release create "$TAG" --draft --title "ChopChop Desktop Store v${VER} (Draft)" --notes "Automated Microsoft Store (.appx) and Mac App Store (.pkg) submission packages."
           fi
 
+  prepare-direct-release:
+    needs: verify
+    if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.prep.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/desktop-v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            VER=$(node -p "require('./packages/desktop/package.json').version")
+            TAG="desktop-v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --target "${GITHUB_SHA}" --title "ChopChop Desktop ${TAG}" --generate-notes
+          fi
+
   build-windows:
-    needs: [verify, prepare-store-draft]
-    if: always() && needs.verify.result == 'success' && (needs.prepare-store-draft.result == 'success' || needs.prepare-store-draft.result == 'skipped')
+    needs: [verify, prepare-store-draft, prepare-direct-release]
+    if: >-
+      always()
+      && needs.verify.result == 'success'
+      && (needs.prepare-store-draft.result == 'success' || needs.prepare-store-draft.result == 'skipped')
+      && (needs.prepare-direct-release.result == 'success' || needs.prepare-direct-release.result == 'skipped')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +98,23 @@ jobs:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: npm run package:win -w @chopchop/desktop
+      - name: Upload Windows Direct to Release
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIRECT_TAG: ${{ needs.prepare-direct-release.outputs.tag }}
+        shell: pwsh
+        run: |
+          $patterns = @('*.exe', '*.blockmap', 'latest.yml')
+          $files = foreach ($p in $patterns) {
+            Get-ChildItem -Path packages/desktop/dist -Filter $p -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -notlike '*__uninstaller*' }
+          }
+          if (-not $files) { throw "No Windows direct release files produced!" }
+          foreach ($f in $files) {
+            Write-Output "Uploading $($f.FullName) ($($f.Length) bytes)"
+            gh release upload $env:DIRECT_TAG $f.FullName --clobber
+          }
       - name: Package Windows Store (APPX / MSIX)
         if: inputs.distribution == 'store' || inputs.distribution == 'all'
         env:
@@ -91,19 +135,14 @@ jobs:
             Write-Output "Uploading $($f.FullName) ($($f.Length) bytes)"
             gh release upload $env:STORE_TAG $f.FullName --clobber
           }
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
-        with:
-          name: chopchop-desktop-windows-direct
-          retention-days: 7
-          path: |
-            packages/desktop/dist/*.exe
-            packages/desktop/dist/*.blockmap
-            packages/desktop/dist/latest.yml
 
   build-macos:
-    needs: [verify, prepare-store-draft]
-    if: always() && needs.verify.result == 'success' && (needs.prepare-store-draft.result == 'success' || needs.prepare-store-draft.result == 'skipped')
+    needs: [verify, prepare-store-draft, prepare-direct-release]
+    if: >-
+      always()
+      && needs.verify.result == 'success'
+      && (needs.prepare-store-draft.result == 'success' || needs.prepare-store-draft.result == 'skipped')
+      && (needs.prepare-direct-release.result == 'success' || needs.prepare-direct-release.result == 'skipped')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -122,6 +161,30 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npm run package:mac -w @chopchop/desktop
+      - name: Upload macOS Direct to Release
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIRECT_TAG: ${{ needs.prepare-direct-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(
+            packages/desktop/dist/*.dmg
+            packages/desktop/dist/*.zip
+            packages/desktop/dist/*.blockmap
+            packages/desktop/dist/latest-mac.yml
+          )
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No macOS direct release files produced!"
+            ls -la packages/desktop/dist || true
+            exit 1
+          fi
+          for f in "${FILES[@]}"; do
+            echo "Uploading $f"
+            gh release upload "$DIRECT_TAG" "$f" --clobber
+          done
       - name: Decode Mac App Store Provisioning Profile
         if: inputs.distribution == 'store' || inputs.distribution == 'all'
         env:
@@ -158,33 +221,16 @@ jobs:
             echo "Uploading $pkg"
             gh release upload "$STORE_TAG" "$pkg" --clobber
           done <<< "$PKGS"
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
-        with:
-          name: chopchop-desktop-macos-direct
-          retention-days: 7
-          path: |
-            packages/desktop/dist/*.dmg
-            packages/desktop/dist/*.zip
-            packages/desktop/dist/*.blockmap
-            packages/desktop/dist/latest-mac.yml
 
   publish-github-release:
-    needs: [build-windows, build-macos]
+    needs: [prepare-direct-release, build-windows, build-macos]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/desktop-v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIRECT_TAG: ${{ needs.prepare-direct-release.outputs.tag }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-          else
-            gh release create "$TAG" release-assets/* --title "ChopChop Desktop $TAG" --generate-notes
-          fi
+          gh release edit "$DIRECT_TAG" --draft=false
