@@ -1,7 +1,42 @@
 import { nextTaskOccurrence, validateReminders, type TaskRecurrence, type TaskRepeatRule, type TaskReminder } from './taskScheduling.js'
 export type { TaskRecurrence, TaskRepeatRule, TaskReminder } from './taskScheduling.js'
 export type TaskPriority = 'high' | 'medium' | 'low'
-export type TaskStatus = 'open' | 'done'
+export type TaskActiveStatus = 'open' | 'in_progress' | 'waiting'
+export type TaskClosedStatus = 'done' | 'abandoned' | 'cancelled'
+export type TaskStatus = TaskActiveStatus | TaskClosedStatus
+export const TASK_ACTIVE_STATUSES: readonly TaskActiveStatus[] = ['open', 'in_progress', 'waiting'] as const
+export const TASK_CLOSED_STATUSES: readonly TaskClosedStatus[] = ['done', 'abandoned', 'cancelled'] as const
+export const TASK_STATUSES: readonly TaskStatus[] = [...TASK_ACTIVE_STATUSES, ...TASK_CLOSED_STATUSES] as const
+export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  open: '待办',
+  in_progress: '进行中',
+  waiting: '等待中',
+  done: '已完成',
+  abandoned: '已放弃',
+  cancelled: '已取消'
+}
+export function isTaskActiveStatus(status: string): status is TaskActiveStatus {
+  return status === 'open' || status === 'in_progress' || status === 'waiting'
+}
+export function isTaskClosedStatus(status: string): status is TaskClosedStatus {
+  return status === 'done' || status === 'abandoned' || status === 'cancelled'
+}
+export function isTaskActive(task: Pick<TaskRecord, 'status'>): boolean {
+  return isTaskActiveStatus(task.status)
+}
+export function isTaskClosed(task: Pick<TaskRecord, 'status'>): boolean {
+  return isTaskClosedStatus(task.status)
+}
+export function normalizeTaskStatus(status: unknown): TaskStatus {
+  if (typeof status === 'string' && (isTaskActiveStatus(status) || isTaskClosedStatus(status))) {
+    return status
+  }
+  return 'open'
+}
+export type TaskStatusScope = 'single' | 'series'
+export interface TaskStatusChangeOptions {
+  scope?: TaskStatusScope
+}
 export type TaskKind = 'todo' | 'habit' | 'routine' | 'idea'
 export const TASK_KINDS: readonly TaskKind[] = ['todo', 'habit', 'routine', 'idea'] as const
 export const TASK_KIND_LABELS: Record<TaskKind, string> = {
@@ -139,6 +174,7 @@ export interface TaskCreateInput {
   note?: string
   projectId?: string | null
   priority?: TaskPriority
+  status?: TaskActiveStatus
   startAt?: number | null
   dueAt?: number | null
   remindAt?: number | null
@@ -156,6 +192,7 @@ export interface TaskUpdateInput {
   note?: string | null
   projectId?: string | null
   priority?: TaskPriority
+  status?: TaskActiveStatus
   startAt?: number | null
   dueAt?: number | null
   remindAt?: number | null
@@ -339,7 +376,7 @@ function addDays(at: number, days: number): number {
 }
 
 export function isOverdue(task: TaskRecord, now: number): boolean {
-  return task.status === 'open' && task.dueAt !== null && task.dueAt < startOfDay(now)
+  return isTaskActive(task) && task.dueAt !== null && task.dueAt < startOfDay(now)
 }
 
 export function isDueToday(task: TaskRecord, now: number): boolean {
@@ -369,10 +406,10 @@ export function taskScheduleBounds(period: TaskSchedulePeriod, now: number): [nu
   return [start, addDays(start, 1)]
 }
 
-/** Open tasks use their execution interval; completed tasks use their completion date. */
+/** Active tasks use their execution interval; closed tasks use their closed/completed date. */
 export function matchesTaskSchedule(task: TaskRecord, period: TaskSchedulePeriod, now: number): boolean {
   const [start, end] = taskScheduleBounds(period, now)
-  if (task.status === 'done') {
+  if (isTaskClosed(task)) {
     return task.completedAt != null && task.completedAt >= start && task.completedAt < end
   }
   const effectiveStart = task.startAt ?? task.dueAt
@@ -479,6 +516,7 @@ export interface TasksAPI {
   deleteOverdue(seriesId: string, ids: string[]): Promise<void>
   complete(id: string): Promise<TaskRecord>
   reopen(id: string): Promise<TaskRecord>
+  setStatus(id: string, status: TaskStatus, options?: TaskStatusChangeOptions): Promise<TaskRecord>
   remove(id: string, options?: { mode?: TaskDeleteMode }): Promise<void>
   projects(): Promise<TaskProject[]>
   groups(): Promise<TaskGroup[]>
@@ -514,7 +552,7 @@ export interface TasksAPI {
 
 export function isUnplanned(task: TaskRecord): boolean {
   if (resolveTaskKind(task) === 'idea') return false
-  return task.status === 'open' && task.startAt == null && task.dueAt == null
+  return isTaskActive(task) && task.startAt == null && task.dueAt == null
 }
 
 export function matchesTaskKeyword(task: Pick<TaskRecord, 'title' | 'note' | 'checklist'>, query: string): boolean {

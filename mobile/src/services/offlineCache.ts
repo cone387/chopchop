@@ -1,15 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type {
-  PersistentReminder,
-  PersistentReminderActionInput,
-  TaskCreateInput,
-  TaskGroup,
-  TaskProject,
-  TaskRecord,
-  TaskSelectField,
-  TaskUpdateInput,
-  TaskView,
-  UserCloudSettings,
+import {
+  TASK_STATUS_LABELS,
+  type PersistentReminder,
+  type PersistentReminderActionInput,
+  type TaskCreateInput,
+  type TaskGroup,
+  type TaskProject,
+  type TaskRecord,
+  type TaskSelectField,
+  type TaskStatus,
+  type TaskStatusScope,
+  type TaskUpdateInput,
+  type TaskView,
+  type UserCloudSettings,
 } from '@chopchop/shared';
 
 const SNAPSHOT_KEY = 'chopchop_offline_snapshot_v1';
@@ -38,6 +41,7 @@ export type OfflineMutation =
   | { id: string; createdAt: number; type: 'updateTask'; taskId: string; input: TaskUpdateInput }
   | { id: string; createdAt: number; type: 'completeTask'; taskId: string }
   | { id: string; createdAt: number; type: 'reopenTask'; taskId: string }
+  | { id: string; createdAt: number; type: 'setTaskStatus'; taskId: string; status: TaskStatus; scope?: TaskStatusScope }
   | { id: string; createdAt: number; type: 'deleteTask'; taskId: string }
   | { id: string; createdAt: number; type: 'toggleChecklist'; taskId: string; itemId: string; done: boolean }
   | { id: string; createdAt: number; type: 'actOnReminder'; reminderId: string; input: PersistentReminderActionInput }
@@ -62,6 +66,8 @@ export function describeMutation(m: OfflineMutation): string {
       return '完成任务';
     case 'reopenTask':
       return '重新打开任务';
+    case 'setTaskStatus':
+      return `将任务改为${TASK_STATUS_LABELS[m.status]}`;
     case 'deleteTask':
       return '删除任务';
     case 'toggleChecklist':

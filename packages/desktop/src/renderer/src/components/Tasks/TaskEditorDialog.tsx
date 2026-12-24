@@ -1,7 +1,17 @@
 import TaskScheduleSettings from './TaskScheduleSettings'
 import TaskCollectionDialog from './TaskCollectionDialog'
 import { draftDueAt, draftReminderTimes } from './taskDraftScheduling'
-import { repeatRuleFor, resolveDefaultTaskKind, resolveTaskKind, TASK_KIND_LABELS, type TaskKind } from '@chopchop/shared'
+import {
+  repeatRuleFor,
+  resolveDefaultTaskKind,
+  resolveTaskKind,
+  TASK_ACTIVE_STATUSES,
+  TASK_KIND_LABELS,
+  TASK_STATUS_LABELS,
+  TASK_STATUSES,
+  type TaskKind,
+  type TaskStatus
+} from '@chopchop/shared'
 import TaskDateTimePicker from '../common/DateTimePicker'
 import ThemedSelect from '../common/ThemedSelect'
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type RefObject } from 'react'
@@ -60,6 +70,8 @@ export interface TaskDraft {
   note: string
   projectId: string
   priority: TaskPriority
+  status?: TaskStatus
+  originalStatus?: TaskStatus
   startDate: string
   startTime: string
   dueDate: string
@@ -463,6 +475,18 @@ export default function TaskEditorDialog({ active = true, draft, projects, group
               </div>
             </div>
           )}
+          <div className="tasks-composer-prop-row">
+            <span className="tasks-composer-prop-label">状态</span>
+            <div className="tasks-composer-prop-controls" role="group" aria-label="任务状态">
+              {(draft.id ? TASK_STATUSES : TASK_ACTIVE_STATUSES).map(st => (
+                <button key={st} type="button" className="tasks-inline-option tasks-status-block" disabled={busy}
+                  data-status={st} aria-pressed={(draft.status ?? 'open') === st}
+                  onClick={() => onChange({ ...draft, status: st })}>
+                  {TASK_STATUS_LABELS[st]}
+                </button>
+              ))}
+            </div>
+          </div>
           {activeKind !== 'idea' && (
             <>
               <div className="tasks-composer-prop-row">

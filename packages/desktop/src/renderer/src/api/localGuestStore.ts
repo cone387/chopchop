@@ -1,9 +1,13 @@
 import {
   dashboardDays,
   isDueToday,
+  isTaskActive,
+  isTaskActiveStatus,
+  isTaskClosed,
   matchesTaskKeyword,
   matchesTaskView,
   nextTaskOccurrence,
+  normalizeTaskStatus,
   repeatRuleFor,
   validateReminders,
   validateTaskChecklist,
@@ -20,6 +24,8 @@ import {
   type TaskSelectFieldInput,
   type TaskSelectFieldUpdateInput,
   type TaskStatistics,
+  type TaskStatus,
+  type TaskStatusChangeOptions,
   type TaskTrashEntry,
   type TaskUISettings,
   type TaskUpdateInput,
@@ -240,7 +246,7 @@ export class LocalGuestTaskStore {
   getOpenTasks(): TaskRecord[] {
     const data = this.load()
     const archivedIds = new Set(data.projects.filter(p => p.archivedAt).map(p => p.id))
-    return data.tasks.filter(t => t.status === 'open' && (!t.projectId || !archivedIds.has(t.projectId)))
+    return data.tasks.filter(t => isTaskActive(t) && (!t.projectId || !archivedIds.has(t.projectId)))
   }
 
   list(options: TaskListOptions = {}): TaskListResult {
@@ -251,11 +257,11 @@ export class LocalGuestTaskStore {
     const visible = (t: TaskRecord) => includeArchived || !t.projectId || !archivedIds.has(t.projectId)
 
     const open = data.tasks
-      .filter(t => t.status === 'open' && visible(t))
+      .filter(t => isTaskActive(t) && visible(t))
       .sort((a, b) => b.createdAt - a.createdAt)
 
     const allDone = data.tasks
-      .filter(t => t.status === 'done' && visible(t))
+      .filter(t => isTaskClosed(t) && visible(t))
       .sort((a, b) => (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt))
 
     let doneFiltered = allDone
@@ -296,15 +302,21 @@ export class LocalGuestTaskStore {
   statistics(range: DashboardRange): TaskStatistics {
     const data = this.load()
     const buckets = dashboardDays(range)
+    const from = buckets[0].from
+    const to = buckets[buckets.length - 1].to
     const doneTasks = data.tasks.filter(t => t.status === 'done')
     const days = buckets.map(b => ({
       date: b.date,
       completed: doneTasks.filter(t => t.completedAt != null && t.completedAt >= b.from && t.completedAt < b.to).length
     }))
     return {
-      open: data.tasks.filter(t => t.status === 'open').length,
+      open: data.tasks.filter(t => isTaskActive(t)).length,
+      inProgress: data.tasks.filter(t => t.status === 'in_progress').length,
+      waiting: data.tasks.filter(t => t.status === 'waiting').length,
       done: doneTasks.length,
       completed: days.reduce((sum, d) => sum + d.completed, 0),
+      abandoned: data.tasks.filter(t => t.status === 'abandoned' && t.completedAt != null && t.completedAt >= from && t.completedAt < to).length,
+      cancelled: data.tasks.filter(t => t.status === 'cancelled' && t.completedAt != null && t.completedAt >= from && t.completedAt < to).length,
       days
     }
   }
@@ -334,7 +346,7 @@ export class LocalGuestTaskStore {
       note: input.note ?? '',
       projectId: input.projectId === undefined ? defaultProjectId : input.projectId,
       priority: input.priority ?? 'medium',
-      status: 'open',
+      status: input.status && isTaskActiveStatus(input.status) ? input.status : 'open',
       startAt: input.startAt ?? null,
       dueAt: input.dueAt ?? null,
       remindAt: reminders[0]?.at ?? null,
@@ -419,17 +431,41 @@ export class LocalGuestTaskStore {
     return updated
   }
 
-  complete(id: string): TaskRecord {
+  setStatus(id: string, status: TaskStatus, options?: TaskStatusChangeOptions): TaskRecord {
     const data = this.load()
     const idx = data.tasks.findIndex(t => t.id === id)
     if (idx === -1) throw new Error('任务不存在。')
     const cur = data.tasks[idx]
     const now = Date.now()
-    const completed: TaskRecord = { ...cur, status: 'done', completedAt: now, updatedAt: now }
-    data.tasks[idx] = completed
+    const wasActive = isTaskActive(cur)
+    const targetActive = isTaskActiveStatus(status)
+    const scope = options?.scope === 'series' ? 'series' : 'single'
 
-    // Spawn next recurrence occurrence when applicable
-    if (cur.recurrence !== 'none' && cur.dueAt != null) {
+    if (targetActive) {
+      const updated: TaskRecord = { ...cur, status, completedAt: null, updatedAt: now }
+      data.tasks[idx] = updated
+      this.save(data)
+      return updated
+    }
+
+    const isSeriesStop = scope === 'series' && (status === 'abandoned' || status === 'cancelled') && cur.recurrence !== 'none'
+    if (isSeriesStop) {
+      const seriesId = cur.recurrenceSeriesId
+      data.tasks = data.tasks.map(t => {
+        if (t.id === id || (seriesId && t.recurrenceSeriesId === seriesId && isTaskActive(t))) {
+          return { ...t, status, completedAt: t.completedAt ?? now, updatedAt: now }
+        }
+        return t
+      })
+      this.save(data)
+      return data.tasks.find(t => t.id === id)!
+    }
+
+    const closed: TaskRecord = { ...cur, status, completedAt: wasActive ? now : (cur.completedAt ?? now), updatedAt: now }
+    data.tasks[idx] = closed
+
+    // Spawn next recurrence occurrence when closing a single active occurrence
+    if (wasActive && cur.recurrence !== 'none' && cur.dueAt != null) {
       const rule = repeatRuleFor(cur.recurrence, cur.repeatRule ?? null)
       const anchor = cur.recurrenceAnchorAt ?? cur.dueAt
       const base = rule?.basis === 'completed' ? now : cur.dueAt
@@ -465,17 +501,15 @@ export class LocalGuestTaskStore {
     }
 
     this.save(data)
-    return completed
+    return closed
+  }
+
+  complete(id: string): TaskRecord {
+    return this.setStatus(id, 'done', { scope: 'single' })
   }
 
   reopen(id: string): TaskRecord {
-    const data = this.load()
-    const idx = data.tasks.findIndex(t => t.id === id)
-    if (idx === -1) throw new Error('任务不存在。')
-    const updated: TaskRecord = { ...data.tasks[idx], status: 'open', completedAt: null, updatedAt: Date.now() }
-    data.tasks[idx] = updated
-    this.save(data)
-    return updated
+    return this.setStatus(id, 'open', { scope: 'single' })
   }
 
   remove(id: string, options?: { mode?: TaskDeleteMode }): void {
@@ -484,7 +518,7 @@ export class LocalGuestTaskStore {
     if (!target) return
     const now = Date.now()
     if (options?.mode === 'series' && target.recurrenceSeriesId) {
-      const seriesTasks = data.tasks.filter(t => t.recurrenceSeriesId === target.recurrenceSeriesId && t.status === 'open')
+      const seriesTasks = data.tasks.filter(t => t.recurrenceSeriesId === target.recurrenceSeriesId && (isTaskActive(t) || t.id === id))
       const ids = new Set(seriesTasks.map(t => t.id))
       data.tasks = data.tasks.filter(t => !ids.has(t.id))
       for (const task of seriesTasks) {
@@ -578,7 +612,7 @@ export class LocalGuestTaskStore {
     const endDay = (() => { const d = new Date(now); d.setHours(23, 59, 0, 0); return d.getTime() })()
     let updated = 0
     data.tasks = data.tasks.map(t => {
-      if (t.status !== 'open' || t.projectId !== projectId) return t
+      if (!isTaskActive(t) || t.projectId !== projectId) return t
       updated += 1
       if (kind === 'idea') {
         return { ...t, kind: 'idea', startAt: null, dueAt: null, remindAt: null, reminders: [], recurrence: 'none', repeatRule: null, updatedAt: now }
@@ -907,7 +941,7 @@ export class LocalGuestTaskStore {
         note: String(t.note ?? ''),
         projectId: t.project_id != null ? String(t.project_id) : null,
         priority: (t.priority === 'high' || t.priority === 'low' ? t.priority : 'medium'),
-        status: t.status === 'done' ? 'done' : 'open',
+        status: normalizeTaskStatus(t.status),
         startAt: t.start_at != null ? Number(t.start_at) : null,
         dueAt: t.due_at != null ? Number(t.due_at) : null,
         remindAt: t.remind_at != null ? Number(t.remind_at) : null,

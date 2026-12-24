@@ -1,9 +1,9 @@
-import type { TaskRecord, TaskSelectField, TasksAPI, RemindChoiceId } from '@chopchop/shared'
-import { REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
+import type { TaskRecord, TaskSelectField, TasksAPI, RemindChoiceId, TaskStatusScope } from '@chopchop/shared'
+import { isTaskActiveStatus, REMIND_CHOICES, remindAtFromChoice } from '@chopchop/shared'
 import { repeatRuleFor, resolveTaskKind, validateReminderTimes } from '@chopchop/shared'
 import { draftDueAt, draftReminderTimes, draftScheduleFromTask } from './taskDraftScheduling'
 import type { TaskDraft as Draft } from './TaskEditorDialog'
-export const emptyDraft: Draft = { id: '', kind: 'todo', title: '', note: '', projectId: '', priority: 'medium', startDate: '', startTime: '09:00', dueDate: '', dueTime: '09:00', remind: 'due', recurrence: 'none', customFields: {} }
+export const emptyDraft: Draft = { id: '', kind: 'todo', title: '', note: '', projectId: '', priority: 'medium', status: 'open', startDate: '', startTime: '09:00', dueDate: '', dueTime: '09:00', remind: 'due', recurrence: 'none', customFields: {} }
 export const toInputDate = (at: number): string => {
   const date = new Date(at)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -24,6 +24,8 @@ export const draftFromTask = (task: TaskRecord): Draft => ({
   note: task.note,
   projectId: task.projectId ?? '',
   priority: task.priority,
+  status: task.status,
+  originalStatus: task.status,
   startDate: task.startAt != null ? toInputDate(task.startAt) : '',
   startTime: task.startAt != null ? new Date(task.startAt).toTimeString().slice(0, 5) : '09:00',
   dueDate: task.dueAt ? toInputDate(task.dueAt) : '',
@@ -31,7 +33,12 @@ export const draftFromTask = (task: TaskRecord): Draft => ({
   remind: remindChoiceFromTask(task), recurrence: task.recurrence, customFields: { ...task.customFields }, checklist: task.checklist ?? [], source: task.source
 })
 
-export async function saveTaskDraft(draft: Draft, fields: TaskSelectField[], api: Pick<TasksAPI, 'create' | 'update'>): Promise<TaskRecord> {
+export async function saveTaskDraft(
+  draft: Draft,
+  fields: TaskSelectField[],
+  api: Pick<TasksAPI, 'create' | 'update' | 'setStatus'>,
+  statusScope: TaskStatusScope = 'single'
+): Promise<TaskRecord> {
     const title = draft.title.trim()
     if (!title) throw new Error('任务标题不能为空。')
     if (!draft.projectId) throw new Error('请先选择或创建所属清单。')
@@ -55,6 +62,7 @@ export async function saveTaskDraft(draft: Draft, fields: TaskSelectField[], api
     note: draft.note,
     projectId: draft.projectId || null,
     priority: draft.priority,
+    ...(!draft.id && draft.status && isTaskActiveStatus(draft.status) ? { status: draft.status } : {}),
     startAt,
     dueAt,
     remindAt,
@@ -67,5 +75,9 @@ export async function saveTaskDraft(draft: Draft, fields: TaskSelectField[], api
     ...(draft.preserveAnchor ? { preserveAnchor: true } : {}),
     ...(draft.id && draft.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: draft.expectedUpdatedAt } : {})
   }
-  return draft.id ? api.update(draft.id, input) : api.create(input)
+  const saved = draft.id ? await api.update(draft.id, input) : await api.create(input)
+  if (draft.id && draft.status && draft.originalStatus && draft.status !== draft.originalStatus) {
+    return api.setStatus(saved.id, draft.status, { scope: statusScope })
+  }
+  return saved
 }

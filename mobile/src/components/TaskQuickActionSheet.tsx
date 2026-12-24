@@ -3,7 +3,15 @@ import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { PRIORITY_LABELS, type TaskPriority, type TaskRecord } from '@chopchop/shared';
+import {
+  isTaskClosed,
+  PRIORITY_LABELS,
+  TASK_ACTIVE_STATUSES,
+  TASK_STATUS_LABELS,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
+} from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { formatDueLabel } from '../utils/taskHelpers';
 
@@ -11,6 +19,7 @@ interface TaskQuickActionSheetProps {
   task: TaskRecord | null;
   onClose: () => void;
   onToggleComplete: (task: TaskRecord) => void;
+  onSetStatus?: (task: TaskRecord, status: TaskStatus) => void;
   onPostponeTomorrow: (task: TaskRecord) => void;
   onSetPriority: (task: TaskRecord, priority: TaskPriority) => void;
   onDuplicate?: (task: TaskRecord) => void;
@@ -22,6 +31,7 @@ export default function TaskQuickActionSheet({
   task,
   onClose,
   onToggleComplete,
+  onSetStatus,
   onPostponeTomorrow,
   onSetPriority,
   onDuplicate,
@@ -33,7 +43,7 @@ export default function TaskQuickActionSheet({
 
   if (!task) return null;
 
-  const isDone = task.status === 'done';
+  const isClosed = isTaskClosed(task);
   const dueInfo = formatDueLabel(task.dueAt);
 
   return (
@@ -60,7 +70,7 @@ export default function TaskQuickActionSheet({
               <Text
                 style={[
                   styles.taskMeta,
-                  { color: dueInfo.isOverdue && !isDone ? colors.danger : colors.textMuted },
+                  { color: dueInfo.isOverdue && !isClosed ? colors.danger : colors.textMuted },
                 ]}
               >
                 截止：{dueInfo.text}
@@ -112,6 +122,55 @@ export default function TaskQuickActionSheet({
             </View>
           </View>
 
+          {/* Inline Active Status Switcher */}
+          {onSetStatus ? (
+            <View style={styles.priorityBlock}>
+              <Text style={[styles.priorityLabel, { color: colors.textMuted }]}>推进状态</Text>
+              <View style={styles.priorityRow}>
+                {TASK_ACTIVE_STATUSES.map(st => {
+                  const active = task.status === st;
+                  const toneColor =
+                    st === 'in_progress'
+                      ? colors.accent
+                      : st === 'waiting'
+                        ? colors.warning
+                        : colors.textSecondary;
+                  return (
+                    <Pressable
+                      key={st}
+                      style={[
+                        styles.priorityPill,
+                        {
+                          backgroundColor: active
+                            ? st === 'waiting'
+                              ? colors.warningSoft
+                              : colors.accentSoft
+                            : colors.bgSecondary,
+                          borderColor: active ? toneColor : 'transparent',
+                        },
+                      ]}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        onClose();
+                        onSetStatus(task, st);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.priorityText,
+                          { color: active ? toneColor : colors.textPrimary },
+                          active && styles.bold,
+                        ]}
+                      >
+                        {TASK_STATUS_LABELS[st]}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
           <View style={styles.actionsList}>
             <Pressable
               style={({ pressed }) => [
@@ -125,16 +184,67 @@ export default function TaskQuickActionSheet({
               }}
             >
               <Ionicons
-                name={isDone ? 'arrow-undo-outline' : 'checkmark-circle-outline'}
+                name={isClosed ? 'arrow-undo-outline' : 'checkmark-circle-outline'}
                 size={20}
                 color={colors.success}
               />
               <Text style={[styles.actionText, { color: colors.textPrimary }]}>
-                {isDone ? '重新打开任务' : '标记为已完成'}
+                {isClosed ? '恢复为待办' : '标记为已完成'}
               </Text>
             </Pressable>
 
-            {!isDone ? (
+            {onSetStatus && task.status !== 'abandoned' ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && { backgroundColor: colors.bgSecondary },
+                ]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onClose();
+                  onSetStatus(task, 'abandoned');
+                }}
+              >
+                <Ionicons name="close-circle-outline" size={20} color={colors.danger} />
+                <Text style={[styles.actionText, { color: colors.textPrimary }]}>放弃任务（不想做）</Text>
+              </Pressable>
+            ) : null}
+
+            {onSetStatus && task.status !== 'cancelled' ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && { backgroundColor: colors.bgSecondary },
+                ]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onClose();
+                  onSetStatus(task, 'cancelled');
+                }}
+              >
+                <Ionicons name="remove-circle-outline" size={20} color={colors.textSecondary} />
+                <Text style={[styles.actionText, { color: colors.textPrimary }]}>取消任务（不需要）</Text>
+              </Pressable>
+            ) : null}
+
+            {onSetStatus && isClosed && task.status !== 'done' ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.actionRow,
+                  pressed && { backgroundColor: colors.bgSecondary },
+                ]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onClose();
+                  onSetStatus(task, 'done');
+                }}
+              >
+                <Ionicons name="checkmark-circle-outline" size={20} color={colors.success} />
+                <Text style={[styles.actionText, { color: colors.textPrimary }]}>改为已完成</Text>
+              </Pressable>
+            ) : null}
+
+            {!isClosed ? (
               <Pressable
                 style={({ pressed }) => [
                   styles.actionRow,

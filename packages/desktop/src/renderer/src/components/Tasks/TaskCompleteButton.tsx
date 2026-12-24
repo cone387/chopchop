@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react'
+import { isTaskClosedStatus, type TaskStatus } from '@chopchop/shared'
 
 interface TaskCompleteButtonProps {
   done: boolean
+  status?: TaskStatus
   completing?: boolean
   reopening?: boolean
   disabled?: boolean
@@ -19,9 +21,10 @@ const BURST_PARTICLES: { tx: string; ty: string; color: string; delay: string; s
   { tx: '-14px', ty: '-8px', color: 'var(--brand-coral)', delay: '25ms', size: '3.5px' }
 ]
 
-/** Priority-ring completion button with animated SVG checkmark, ripple, and brand-color burst particles. */
+/** Priority-ring status button with animated SVG checkmark (done), cross (abandoned), dash (cancelled), or active indicator. */
 export default function TaskCompleteButton({
   done,
+  status,
   completing = false,
   reopening = false,
   disabled = false,
@@ -29,13 +32,15 @@ export default function TaskCompleteButton({
   ariaLabel,
   onClick
 }: TaskCompleteButtonProps) {
-  const checked = (done && !reopening) || completing
+  const effectiveStatus: TaskStatus = completing ? 'done' : reopening ? 'open' : (status ?? (done ? 'done' : 'open'))
+  const checked = (isTaskClosedStatus(effectiveStatus) && !reopening) || completing
   return (
     <button
       type="button"
       className="tasks-complete"
       disabled={disabled || completing || reopening}
       data-done={checked || undefined}
+      data-status={effectiveStatus}
       data-completing={completing || undefined}
       data-reopening={reopening || undefined}
       title={title}
@@ -43,9 +48,19 @@ export default function TaskCompleteButton({
       onClick={onClick}
     >
       <span className="tasks-complete-circle" aria-hidden="true">
-        <svg className="tasks-complete-check" viewBox="0 0 12 12" fill="none">
-          <path d="M2.6 6.2L5.0 8.6L9.5 3.6" />
-        </svg>
+        {effectiveStatus === 'abandoned' ? (
+          <svg className="tasks-complete-check tasks-complete-glyph" viewBox="0 0 12 12" fill="none">
+            <path d="M3.2 3.2L8.8 8.8M8.8 3.2L3.2 8.8" />
+          </svg>
+        ) : effectiveStatus === 'cancelled' ? (
+          <svg className="tasks-complete-check tasks-complete-glyph" viewBox="0 0 12 12" fill="none">
+            <path d="M2.8 6H9.2" />
+          </svg>
+        ) : (
+          <svg className="tasks-complete-check" viewBox="0 0 12 12" fill="none">
+            <path d="M2.6 6.2L5.0 8.6L9.5 3.6" />
+          </svg>
+        )}
       </span>
       {completing && (
         <span className="tasks-complete-burst" aria-hidden="true">

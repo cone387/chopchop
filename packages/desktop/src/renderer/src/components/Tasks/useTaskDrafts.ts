@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
-import type { TaskRecord, TaskSelectField } from '@chopchop/shared'
+import { isTaskActive, isTaskActiveStatus, TASK_STATUS_LABELS, type TaskRecord, type TaskSelectField, type TaskStatusScope } from '@chopchop/shared'
+import type { useConfirm } from '../common/ConfirmProvider'
 import type { TaskDraft as Draft } from './TaskEditorDialog'
 import type useTaskViewPreferences from './useTaskViewPreferences'
 import { assignTaskToGroup } from './taskViewPreferences'
@@ -18,9 +19,10 @@ interface Options {
   reload(): void
   onError(message: string): void
   onNotice(message: string): void
+  confirm?: ReturnType<typeof useConfirm>
 }
 export function useTaskDrafts({ active, preferences, menusRef, fields, projectBusy, selection, effectiveStatus,
-  matchesKeywordAndFilter, matchesSelection, reload, onError, onNotice }: Options) {
+  matchesKeywordAndFilter, matchesSelection, reload, onError, onNotice, confirm }: Options) {
   const customGroups = preferences.value.customGroups
   const [draft, updateDraft] = useState<Draft | null>(null)
   const draftRevision = useRef(0)
@@ -64,22 +66,50 @@ export function useTaskDrafts({ active, preferences, menusRef, fields, projectBu
   const submitDraft = (event: FormEvent) => {
     event.preventDefault()
     if (!draft || busy || projectBusy) return
-    setBusy(true); onError('')
     const revision = draftRevision.current
     const savingDraft = draft
-    void saveTaskDraft(savingDraft, fields, window.electronAPI.tasks)
-      .then(saved => {
-        if (draft.displayGroupId !== undefined) preferences.update(selection, current => ({ ...current, customGroups: assignTaskToGroup(current.customGroups, saved.id, draft.displayGroupId!) }))
+    const run = async () => {
+      let statusScope: TaskStatusScope = 'single'
+      const changingToAbandonOrCancel =
+        Boolean(savingDraft.id) &&
+        savingDraft.recurrence !== 'none' &&
+        (savingDraft.status === 'abandoned' || savingDraft.status === 'cancelled') &&
+        savingDraft.originalStatus !== savingDraft.status &&
+        (!savingDraft.originalStatus || isTaskActiveStatus(savingDraft.originalStatus))
+      if (changingToAbandonOrCancel && confirm) {
+        const actionLabel = savingDraft.status === 'abandoned' ? '放弃' : '取消'
+        let onlyThis = true
+        const ok = await confirm({
+          title: `${actionLabel}重复任务`,
+          message: `将任务标记为「${TASK_STATUS_LABELS[savingDraft.status!]}」？`,
+          confirmLabel: `确认${actionLabel}`,
+          checkbox: {
+            label: `仅${actionLabel}这一次（后续重复照常继续）`,
+            defaultChecked: true,
+            onChange: checked => { onlyThis = checked }
+          }
+        })
+        if (!ok) return
+        statusScope = onlyThis ? 'single' : 'series'
+      }
+      setBusy(true); onError('')
+      try {
+        const saved = await saveTaskDraft(savingDraft, fields, window.electronAPI.tasks, statusScope)
+        if (savingDraft.displayGroupId !== undefined) preferences.update(selection, current => ({ ...current, customGroups: assignTaskToGroup(current.customGroups, saved.id, savingDraft.displayGroupId!) }))
         if (revision !== draftRevision.current) { reload(); return }
         setDraft(null)
-        const hidden = !matchesKeywordAndFilter(saved) || (saved.status === 'open'
+        const hidden = !matchesKeywordAndFilter(saved) || (isTaskActive(saved)
           ? effectiveStatus === 'done' || selection === 'done' || !matchesSelection(saved, selection)
           : effectiveStatus === 'open' || (selection !== 'done' && !matchesSelection(saved, selection)))
         onNotice(hidden ? '该任务不符合当前视图或筛选条件，暂不在此显示。' : '')
         reload()
-      })
-      .catch(reason => { if (revision === draftRevision.current) onError(String(reason)) })
-      .finally(() => setBusy(false))
+      } catch (reason) {
+        if (revision === draftRevision.current) onError(String(reason))
+      } finally {
+        setBusy(false)
+      }
+    }
+    void run()
   }
 
   return { draft, setDraft, busy, setBusy, taskDialogRef, submitDraft }

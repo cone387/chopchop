@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import type { TaskRecord } from '@chopchop/shared';
+import { isTaskClosed, type TaskRecord } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { formatDueLabel, matchesKeyword, type TaskSelection } from '../utils/taskHelpers';
@@ -114,8 +114,8 @@ export default function SearchModal({
           {(
             [
               { id: 'all', label: `全部 (${tasks.length + doneTasks.length})` },
-              { id: 'open', label: `待办 (${tasks.length})` },
-              { id: 'done', label: `已完成 (${doneTasks.length})` },
+              { id: 'open', label: `未结束 (${tasks.length})` },
+              { id: 'done', label: `已结束 (${doneTasks.length})` },
             ] as const
           ).map(item => {
             const active = statusFilter === item.id;
@@ -201,7 +201,7 @@ export default function SearchModal({
               </View>
             ) : (
               matchedTasks.map(task => {
-                const isDone = task.status === 'done';
+                const isClosed = isTaskClosed(task);
                 const due = formatDueLabel(task.dueAt);
                 const proj = task.projectId ? projectMap.get(task.projectId) : null;
                 return (
@@ -209,7 +209,7 @@ export default function SearchModal({
                     key={task.id}
                     style={[
                       styles.taskItem,
-                      { backgroundColor: colors.bgCard, borderColor: colors.border, opacity: isDone ? 0.65 : 1 },
+                      { backgroundColor: colors.bgCard, borderColor: colors.border, opacity: isClosed ? 0.65 : 1 },
                     ]}
                     onPress={() => {
                       handleClose();
@@ -217,16 +217,36 @@ export default function SearchModal({
                     }}
                   >
                     <Ionicons
-                      name={isDone ? 'checkmark-circle' : 'ellipse-outline'}
+                      name={
+                        task.status === 'done'
+                          ? 'checkmark-circle'
+                          : task.status === 'abandoned'
+                            ? 'close-circle'
+                            : task.status === 'cancelled'
+                              ? 'remove-circle'
+                              : task.status === 'in_progress'
+                                ? 'play-circle-outline'
+                                : task.status === 'waiting'
+                                  ? 'time-outline'
+                                  : 'ellipse-outline'
+                      }
                       size={18}
                       color={
-                        isDone
+                        task.status === 'done'
                           ? colors.success
-                          : task.priority === 'high'
-                            ? colors.priorityHigh
-                            : task.priority === 'medium'
-                              ? colors.priorityMedium
-                              : colors.priorityLow
+                          : task.status === 'abandoned'
+                            ? colors.danger
+                            : task.status === 'cancelled'
+                              ? colors.textMuted
+                              : task.status === 'in_progress'
+                                ? colors.accent
+                                : task.status === 'waiting'
+                                  ? colors.warning
+                                  : task.priority === 'high'
+                                    ? colors.priorityHigh
+                                    : task.priority === 'medium'
+                                      ? colors.priorityMedium
+                                      : colors.priorityLow
                       }
                     />
                     <View style={styles.taskBody}>
@@ -234,7 +254,7 @@ export default function SearchModal({
                         style={[
                           styles.taskTitle,
                           { color: colors.textPrimary },
-                          isDone && styles.strike,
+                          isClosed && styles.strike,
                         ]}
                         numberOfLines={2}
                       >
@@ -245,7 +265,7 @@ export default function SearchModal({
                           <Text
                             style={[
                               styles.metaText,
-                              { color: due.isOverdue && !isDone ? colors.danger : colors.textMuted },
+                              { color: due.isOverdue && !isClosed ? colors.danger : colors.textMuted },
                             ]}
                           >
                             {due.text}

@@ -17,6 +17,9 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
   formatLunarDay,
+  isTaskActive,
+  isTaskActiveStatus,
+  isTaskClosed,
   lunarDateAt,
   PRIORITY_LABELS,
   RECURRENCE_LABELS,
@@ -24,6 +27,9 @@ import {
   repeatRuleFor,
   resolveDefaultTaskKind,
   resolveTaskKind,
+  TASK_ACTIVE_STATUSES,
+  TASK_STATUS_LABELS,
+  TASK_STATUSES,
   type RepeatFrequency,
   type TaskChecklistItem,
   type TaskCreateInput,
@@ -32,6 +38,7 @@ import {
   type TaskRecord,
   type TaskRecurrence,
   type TaskRepeatRule,
+  type TaskStatus,
   type TaskUpdateInput,
 } from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
@@ -124,13 +131,14 @@ function formatRemindSummary(offsets: number[]): string {
 export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEditorModalProps) {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { projects, groups, fields, createTask, updateTask, completeTask, reopenTask, deleteTask } = useApp();
+  const { projects, groups, fields, createTask, updateTask, completeTask, reopenTask, setTaskStatus, deleteTask } = useApp();
   const kindTouchedRef = useRef(false);
 
   const [kind, setKind] = useState<TaskKind>('todo');
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('medium');
+  const [status, setStatus] = useState<TaskStatus>('open');
   const [projectId, setProjectId] = useState<string | null>(null);
   const [startAt, setStartAt] = useState<number | null>(null);
   const [dueAt, setDueAt] = useState<number | null>(null);
@@ -155,6 +163,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setTitle(task.title);
       setNote(task.note);
       setPriority(task.priority);
+      setStatus(task.status);
       setProjectId(task.projectId);
       setStartAt(task.startAt ?? null);
       setDueAt(task.dueAt);
@@ -179,6 +188,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
       setTitle(seed?.title ?? '');
       setNote(seed?.note ?? '');
       setPriority(seed?.priority ?? 'medium');
+      setStatus('open');
       setProjectId(seedProjectId);
       if (initialKind === 'idea') {
         setStartAt(null);
@@ -382,12 +392,43 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
           customFields,
         };
         await updateTask(task.id, input);
+        if (status !== task.status) {
+          const isRecurringStop =
+            task.recurrence !== 'none' &&
+            isTaskActive(task) &&
+            (status === 'abandoned' || status === 'cancelled');
+          if (isRecurringStop) {
+            const actionLabel = status === 'abandoned' ? '放弃' : '取消';
+            setSaving(false);
+            Alert.alert(`${actionLabel}重复任务`, `请选择${actionLabel}「${trimmed}」的方式`, [
+              { text: '取消操作', style: 'cancel' },
+              {
+                text: `仅${actionLabel}这一次`,
+                onPress: async () => {
+                  await setTaskStatus(task.id, status, 'single');
+                  onClose();
+                },
+              },
+              {
+                text: `${actionLabel}整个系列`,
+                style: 'destructive',
+                onPress: async () => {
+                  await setTaskStatus(task.id, status, 'series');
+                  onClose();
+                },
+              },
+            ]);
+            return;
+          }
+          await setTaskStatus(task.id, status, 'single');
+        }
       } else {
         const input: TaskCreateInput = {
           kind,
           title: trimmed,
           note: note || undefined,
           priority,
+          ...(isTaskActiveStatus(status) ? { status } : {}),
           projectId,
           startAt: effectiveStartAt ?? undefined,
           dueAt: effectiveDueAt,
@@ -410,7 +451,7 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
 
   const handleDelete = () => {
     if (!task) return;
-    if (task.recurrence !== 'none' && task.status === 'open') {
+    if (task.recurrence !== 'none' && isTaskActive(task)) {
       Alert.alert('删除重复任务', `请选择删除「${task.title}」的方式`, [
         { text: '取消', style: 'cancel' },
         {
@@ -603,6 +644,57 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
             </View>
           </View>
           ) : null}
+
+          {/* Status */}
+          <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
+            <Text style={[styles.label, { color: colors.textMuted }]}>状态</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalChips}
+            >
+              {(task ? TASK_STATUSES : TASK_ACTIVE_STATUSES).map(st => {
+                const active = status === st;
+                const toneColor =
+                  st === 'done'
+                    ? colors.success
+                    : st === 'abandoned'
+                      ? colors.danger
+                      : st === 'in_progress'
+                        ? colors.accent
+                        : st === 'waiting'
+                          ? colors.warning
+                          : colors.textSecondary;
+                return (
+                  <Pressable
+                    key={st}
+                    style={({ pressed }) => [
+                      styles.chip,
+                      {
+                        backgroundColor: active ? `${toneColor}1E` : colors.bgSecondary,
+                        borderColor: active ? toneColor : 'transparent',
+                        opacity: pressed ? 0.78 : 1,
+                      },
+                    ]}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setStatus(st);
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: active ? toneColor : colors.textSecondary },
+                        active && { fontWeight: '700' },
+                      ]}
+                    >
+                      {TASK_STATUS_LABELS[st]}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
 
           {/* Project (compact single-row horizontal scroll) */}
           <View style={[styles.section, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
@@ -1337,18 +1429,18 @@ export default function TaskEditorModal({ visible, task, seed, onClose }: TaskEd
               <Pressable
                 style={[styles.actionBtn, { backgroundColor: colors.successSoft }]}
                 onPress={async () => {
-                  if (task.status === 'done') await reopenTask(task.id);
+                  if (isTaskClosed(task)) await reopenTask(task.id);
                   else await completeTask(task.id);
                   onClose();
                 }}
               >
                 <Ionicons
-                  name={task.status === 'done' ? 'refresh-outline' : 'checkmark-circle-outline'}
+                  name={isTaskClosed(task) ? 'refresh-outline' : 'checkmark-circle-outline'}
                   size={18}
                   color={colors.success}
                 />
                 <Text style={[styles.actionBtnText, { color: colors.success }]}>
-                  {task.status === 'done' ? '重新打开' : '标记完成'}
+                  {isTaskClosed(task) ? '重新打开' : '标记完成'}
                 </Text>
               </Pressable>
 

@@ -250,3 +250,85 @@ describe('回收站', () => {
     expect((await store.projects(u)).find(x => x.id === p.id)?.groupId).toBe(g.id)
   })
 })
+
+describe('6 态任务状态流转（待办/进行中/等待中/已完成/已放弃/已取消）', () => {
+  it('支持活跃态切换、归入已结束列表与统计分母隔离', async () => {
+    const u = newUserId()
+    const now = at(2026, 12, 21, 10)
+    const t1 = await store.create(u, { title: '进行中任务', status: 'in_progress' })
+    const t2 = await store.create(u, { title: '等待回复' })
+    await store.setStatus(u, t2.id, 'waiting', undefined, now)
+    const t3 = await store.create(u, { title: '放弃任务' })
+    await store.setStatus(u, t3.id, 'abandoned', undefined, now)
+    const t4 = await store.create(u, { title: '取消任务' })
+    await store.setStatus(u, t4.id, 'cancelled', undefined, now)
+    const t5 = await store.create(u, { title: '完成任务' })
+    await store.setStatus(u, t5.id, 'done', undefined, now)
+
+    const listed = await store.list(u, { includeDone: true }, now)
+    expect(listed.open.map(t => `${t.title}:${t.status}`).sort()).toEqual(['等待回复:waiting', '进行中任务:in_progress'].sort())
+    expect(listed.done.map(t => `${t.title}:${t.status}`).sort()).toEqual(['取消任务:cancelled', '完成任务:done', '放弃任务:abandoned'].sort())
+    expect(listed.totalDone).toBe(3)
+
+    const stats = await store.statistics(u, 7, now)
+    expect(stats).toMatchObject({
+      open: 2,
+      inProgress: 1,
+      waiting: 1,
+      done: 1,
+      completed: 1,
+      abandoned: 1,
+      cancelled: 1
+    })
+
+    // 恢复已放弃任务回到进行中
+    const reopened = await store.setStatus(u, t3.id, 'in_progress', undefined, now + 1000)
+    expect(reopened.task.status).toBe('in_progress')
+    expect(reopened.task.completedAt).toBeNull()
+  })
+
+  it('重复任务放弃/取消支持区分 single（仅本次）与 series（终止整个系列）', async () => {
+    const u = newUserId()
+    const day1 = at(2026, 12, 20, 9)
+    const day2 = at(2026, 12, 21, 9)
+    const day3 = at(2026, 12, 22, 9)
+
+    // 1) single 仅取消当天，不影响下一天生成
+    const s1 = await store.create(u, { title: '每天背单词', dueAt: day1, recurrence: 'daily' }, day1)
+    await store.setStatus(u, s1.id, 'cancelled', { scope: 'single' }, day1 + 1000)
+    await store.generateScheduledOccurrences(u, day2)
+    const listAfterSingle = await store.list(u, { includeDone: true }, day2)
+    expect(listAfterSingle.open.filter(t => t.title === '每天背单词')).toHaveLength(1)
+
+    // 2) series 终止整个系列，后续日期不再生成新实例
+    const activeDay2 = listAfterSingle.open.find(t => t.title === '每天背单词')!
+    await store.setStatus(u, activeDay2.id, 'abandoned', { scope: 'series' }, day2 + 1000)
+    await store.generateScheduledOccurrences(u, day3)
+    const listAfterSeries = await store.list(u, { includeDone: true }, day3)
+    expect(listAfterSeries.open.filter(t => t.title === '每天背单词')).toHaveLength(0)
+  })
+
+  it('习惯打卡：取消不计入分母且不打断连击，放弃计入分母', async () => {
+    const u = newUserId()
+    const d1 = at(2026, 12, 19, 9)
+    const d2 = at(2026, 12, 20, 9)
+    const d3 = at(2026, 12, 21, 9)
+    const h = await store.create(u, { title: '晨跑', kind: 'habit', dueAt: d1, recurrence: 'daily' }, d1)
+    await store.complete(u, h.id, d1 + 1000)
+    await store.generateScheduledOccurrences(u, d2)
+    const d2Task = (await store.list(u, {}, d2)).open.find(t => t.title === '晨跑')!
+    await store.setStatus(u, d2Task.id, 'cancelled', { scope: 'single' }, d2 + 1000)
+    await store.generateScheduledOccurrences(u, d3)
+    const d3Task = (await store.list(u, {}, d3)).open.find(t => t.title === '晨跑')!
+    await store.complete(u, d3Task.id, d3 + 1000)
+
+    const stats = await store.statistics(u, 7, d3 + 2000)
+    const habit = stats.habits?.find(item => item.title === '晨跑')
+    expect(habit).toBeDefined()
+    expect(habit!.completed).toBe(2)
+    expect(habit!.cancelled).toBe(1)
+    expect(habit!.total).toBe(2)
+    expect(habit!.rate).toBe(100)
+    expect(habit!.streak).toBe(2)
+  })
+})

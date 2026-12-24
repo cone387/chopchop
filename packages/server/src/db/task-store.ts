@@ -4,6 +4,9 @@ import {
   TASK_KINDS,
   TASK_RECURRENCES,
   DUE_RANGE_LABELS,
+  isTaskActiveStatus,
+  isTaskClosedStatus,
+  normalizeTaskStatus,
   resolveDefaultTaskKind,
   resolveTaskKind,
   dashboardDays,
@@ -28,6 +31,7 @@ import {
   type DashboardRange,
   type HabitDayStatus,
   type HabitSeriesStat,
+  type TaskActiveStatus,
   type TaskChecklistItem,
   type TaskCreateInput,
   type TaskDeleteMode,
@@ -48,6 +52,9 @@ import {
   type TaskSelectFieldInput,
   type TaskSelectFieldUpdateInput,
   type TaskStatistics,
+  type TaskStatus,
+  type TaskStatusChangeOptions,
+  type TaskStatusScope,
   type TaskTrashEntry,
   type TaskUISettings,
   type TaskUpdateInput,
@@ -83,6 +90,21 @@ const PRIORITIES: TaskPriority[] = ['high', 'medium', 'low']
 const RECURRENCES: TaskRecurrence[] = TASK_RECURRENCES
 const DUE_RANGES = Object.keys(DUE_RANGE_LABELS) as TaskDueRange[]
 const MAX_OCCURRENCES_PER_PASS = 30
+const ACTIVE_STATUS_SQL = `('open', 'in_progress', 'waiting')`
+const CLOSED_STATUS_SQL = `('done', 'abandoned', 'cancelled')`
+
+const assertStatus = (status: unknown): TaskStatus => {
+  if (typeof status === 'string' && (isTaskActiveStatus(status) || isTaskClosedStatus(status))) {
+    return status
+  }
+  throw new Error('任务状态无效。')
+}
+
+const assertActiveStatus = (status: unknown): TaskActiveStatus => {
+  if (status === undefined || status === null) return 'open'
+  if (typeof status === 'string' && isTaskActiveStatus(status)) return status
+  throw new Error('任务初始状态无效。')
+}
 
 const toNum = (v: unknown): number | null => {
   if (v === null || v === undefined) return null
@@ -233,7 +255,7 @@ function rowToTask(row: RawTaskRow): TaskRecord {
     note: row.note ?? '',
     projectId: row.project_id,
     priority: row.priority as TaskPriority,
-    status: row.status as 'open' | 'done',
+    status: normalizeTaskStatus(row.status),
     startAt: toNum(row.start_at),
     dueAt: toNum(row.due_at),
     remindAt: toNum(row.remind_at),
@@ -289,7 +311,7 @@ function computeDoneGroupKey(task: TaskRecord, grouping: TaskGroupingQuery, now:
   switch (grouping.mode) {
     case 'priority': return task.priority
     case 'project': return task.projectId ?? ''
-    case 'status': return 'done'
+    case 'status': return task.status
     case 'overdue': return 'other'
     case 'field': return grouping.fieldId ? (task.customFields[grouping.fieldId] ?? '') : ''
     case 'custom': {
@@ -436,10 +458,10 @@ export class PostgresTaskStore {
   }
 
   async listActiveUsers(): Promise<string[]> {
-    // Users with open work, plus users whose recurring series head is waiting to roll forward (it may already be done).
+    // Users with active work, plus users whose recurring series head is waiting to roll forward (it may already be done).
     const res = await this.pool.query<{ user_id: string }>(
       `SELECT DISTINCT user_id FROM tasks
-       WHERE status = 'open'
+       WHERE status IN ${ACTIVE_STATUS_SQL}
           OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)`
     )
     return res.rows.map(r => r.user_id)
@@ -453,9 +475,9 @@ export class PostgresTaskStore {
     const todayStart = startOfLocalDay(now)
     const res = await this.pool.query<{ user_id: string }>(
       `SELECT DISTINCT user_id FROM tasks
-       WHERE (status = 'open' AND next_remind_at IS NOT NULL AND next_remind_at <= $1)
+       WHERE (status IN ${ACTIVE_STATUS_SQL} AND next_remind_at IS NOT NULL AND next_remind_at <= $1)
           OR (recurrence <> 'none' AND recurrence_generated_at IS NULL AND due_at IS NOT NULL)
-          OR (status = 'open' AND recurrence <> 'none' AND due_at IS NOT NULL AND due_at < $2 AND repeat_rule IS NOT NULL AND (repeat_rule::jsonb ->> 'missPolicy') = 'expire')`,
+          OR (status IN ${ACTIVE_STATUS_SQL} AND recurrence <> 'none' AND due_at IS NOT NULL AND due_at < $2 AND repeat_rule IS NOT NULL AND (repeat_rule::jsonb ->> 'missPolicy') = 'expire')`,
       [now, todayStart]
     )
     return res.rows.map(r => r.user_id)
@@ -490,13 +512,13 @@ export class PostgresTaskStore {
       : `AND (t.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM task_projects p WHERE p.user_id = t.user_id AND p.id = t.project_id AND p.archived_at IS NOT NULL))`
 
     const openRes = await this.pool.query<RawTaskRow>(
-      `SELECT t.* FROM tasks t WHERE t.user_id = $1 AND t.status = 'open' ${archivedClause} ORDER BY t.created_at DESC`,
+      `SELECT t.* FROM tasks t WHERE t.user_id = $1 AND t.status IN ${ACTIVE_STATUS_SQL} ${archivedClause} ORDER BY t.created_at DESC`,
       [userId]
     )
     const open = openRes.rows.map(rowToTask)
 
     const totalDoneRes = await this.pool.query<{ count: string }>(
-      `SELECT COUNT(*)::text AS count FROM tasks t WHERE t.user_id = $1 AND t.status = 'done' ${archivedClause}`,
+      `SELECT COUNT(*)::text AS count FROM tasks t WHERE t.user_id = $1 AND t.status IN ${CLOSED_STATUS_SQL} ${archivedClause}`,
       [userId]
     )
     const totalDone = Number(totalDoneRes.rows[0]?.count ?? 0)
@@ -514,7 +536,7 @@ export class PostgresTaskStore {
     }
 
     const doneRes = await this.pool.query<RawTaskRow>(
-      `SELECT t.* FROM tasks t WHERE t.user_id = $1 AND t.status = 'done' ${archivedClause} ORDER BY t.completed_at DESC NULLS LAST, t.updated_at DESC`,
+      `SELECT t.* FROM tasks t WHERE t.user_id = $1 AND t.status IN ${CLOSED_STATUS_SQL} ${archivedClause} ORDER BY t.completed_at DESC NULLS LAST, t.updated_at DESC`,
       [userId]
     )
     const allDone = doneRes.rows.map(rowToTask)
@@ -588,11 +610,19 @@ export class PostgresTaskStore {
     const to = days[days.length - 1].to
     const streakFrom = from - 60 * 86_400_000
 
-    const [openRes, doneRes, completedRes, habitSeriesRes] = await Promise.all([
-      this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE user_id = $1 AND status = 'open'`, [userId]),
-      this.pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM tasks WHERE user_id = $1 AND status = 'done'`, [userId]),
+    const [statusCountsRes, completedRes, closedInRangeRes, habitSeriesRes] = await Promise.all([
+      this.pool.query<{ status: string; count: string }>(
+        `SELECT status, COUNT(*)::text AS count FROM tasks WHERE user_id = $1 GROUP BY status`,
+        [userId]
+      ),
       this.pool.query<{ completed_at: string }>(
         `SELECT completed_at FROM tasks WHERE user_id = $1 AND status = 'done' AND completed_at >= $2 AND completed_at < $3`,
+        [userId, from, to]
+      ),
+      this.pool.query<{ status: string; count: string }>(
+        `SELECT status, COUNT(*)::text AS count FROM tasks
+         WHERE user_id = $1 AND status IN ('abandoned', 'cancelled') AND completed_at >= $2 AND completed_at < $3
+         GROUP BY status`,
         [userId, from, to]
       ),
       this.pool.query<{
@@ -625,6 +655,20 @@ export class PostgresTaskStore {
       )
     ])
 
+    const statusCounts = new Map<string, number>()
+    for (const r of statusCountsRes.rows) statusCounts.set(r.status, Number(r.count ?? 0))
+    const openTotal = (statusCounts.get('open') ?? 0) + (statusCounts.get('in_progress') ?? 0) + (statusCounts.get('waiting') ?? 0)
+    const inProgressTotal = statusCounts.get('in_progress') ?? 0
+    const waitingTotal = statusCounts.get('waiting') ?? 0
+    const doneTotal = statusCounts.get('done') ?? 0
+
+    let abandonedInRange = 0
+    let cancelledInRange = 0
+    for (const r of closedInRangeRes.rows) {
+      if (r.status === 'abandoned') abandonedInRange = Number(r.count ?? 0)
+      else if (r.status === 'cancelled') cancelledInRange = Number(r.count ?? 0)
+    }
+
     const counts = new Map<string, number>(days.map(d => [d.date, 0]))
     for (const row of completedRes.rows) {
       const ts = Number(row.completed_at)
@@ -639,12 +683,22 @@ export class PostgresTaskStore {
       projectId: string | null
       dayStatus: Map<string, HabitDayStatus>
       allDoneDays: Set<string>
+      allCancelledDays: Set<string>
     }>()
     let totalMissedInRange = 0
 
     const dayKeyForTs = (ts: number): string => {
       const d = new Date(ts)
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+
+    const habitStatusRank: Record<HabitDayStatus, number> = {
+      none: 0,
+      missed: 1,
+      abandoned: 2,
+      cancelled: 3,
+      open: 4,
+      done: 5
     }
 
     for (const row of habitSeriesRes.rows) {
@@ -655,25 +709,28 @@ export class PostgresTaskStore {
           title: row.title,
           projectId: row.project_id,
           dayStatus: new Map<string, HabitDayStatus>(),
-          allDoneDays: new Set<string>()
+          allDoneDays: new Set<string>(),
+          allCancelledDays: new Set<string>()
         }
         seriesMap.set(sid, entry)
       }
       const refTs = row.due_at != null ? Number(row.due_at) : row.completed_at != null ? Number(row.completed_at) : null
       if (refTs == null) continue
       const key = dayKeyForTs(refTs)
-      const st = row.status as 'open' | 'done' | 'missed'
-      if (st === 'done') entry.allDoneDays.add(key)
+      const mappedStatus: HabitDayStatus =
+        row.status === 'done' ? 'done'
+          : row.status === 'cancelled' ? 'cancelled'
+            : row.status === 'abandoned' ? 'abandoned'
+              : row.status === 'missed' ? 'missed'
+                : isTaskActiveStatus(row.status) ? 'open' : 'none'
 
-      if (refTs >= from && refTs < to) {
-        const prev = entry.dayStatus.get(key)
-        // Precedence on same day: done > open > missed
-        if (st === 'done') {
-          entry.dayStatus.set(key, 'done')
-        } else if (st === 'open' && prev !== 'done') {
-          entry.dayStatus.set(key, 'open')
-        } else if (st === 'missed' && prev !== 'done' && prev !== 'open') {
-          entry.dayStatus.set(key, 'missed')
+      if (mappedStatus === 'done') entry.allDoneDays.add(key)
+      else if (mappedStatus === 'cancelled') entry.allCancelledDays.add(key)
+
+      if (refTs >= from && refTs < to && mappedStatus !== 'none') {
+        const prev = entry.dayStatus.get(key) ?? 'none'
+        if (habitStatusRank[mappedStatus] > habitStatusRank[prev]) {
+          entry.dayStatus.set(key, mappedStatus)
         }
       }
     }
@@ -682,34 +739,47 @@ export class PostgresTaskStore {
     for (const [seriesId, entry] of seriesMap.entries()) {
       let completed = 0
       let missed = 0
+      let abandoned = 0
+      let cancelled = 0
       const habitDays = days.map(d => {
         const status: HabitDayStatus = entry.dayStatus.get(d.date) ?? 'none'
         if (status === 'done') completed += 1
         else if (status === 'missed') missed += 1
+        else if (status === 'abandoned') abandoned += 1
+        else if (status === 'cancelled') cancelled += 1
         return { date: d.date, status }
       })
       totalMissedInRange += missed
-      const total = completed + missed
+      // Cancelled occurrences (e.g. rest/leave day) are excluded from the completion-rate denominator.
+      const total = completed + missed + abandoned
       const rate = total > 0 ? Math.round((completed / total) * 100) : 0
 
-      // Streak: consecutive done days ending today (or yesterday if today not yet done)
+      // Streak: consecutive done days ending today (or yesterday if today not yet done);
+      // cancelled days act as neutral rest days and do not break the streak.
       let streak = 0
       const todayKey = dayKeyForTs(todayStart)
-      let cursor = entry.allDoneDays.has(todayKey) ? todayStart : todayStart - 86_400_000
+      let cursor = (entry.allDoneDays.has(todayKey) || entry.allCancelledDays.has(todayKey))
+        ? todayStart
+        : todayStart - 86_400_000
       for (let i = 0; i < 65; i++) {
         const k = dayKeyForTs(cursor)
-        if (!entry.allDoneDays.has(k)) break
-        streak += 1
+        if (entry.allDoneDays.has(k)) {
+          streak += 1
+        } else if (!entry.allCancelledDays.has(k)) {
+          break
+        }
         cursor -= 86_400_000
       }
 
-      if (completed > 0 || missed > 0 || habitDays.some(d => d.status === 'open')) {
+      if (completed > 0 || missed > 0 || abandoned > 0 || cancelled > 0 || habitDays.some(d => d.status === 'open')) {
         habits.push({
           seriesId,
           title: entry.title,
           projectId: entry.projectId,
           completed,
           missed,
+          ...(abandoned > 0 ? { abandoned } : {}),
+          ...(cancelled > 0 ? { cancelled } : {}),
           total,
           rate,
           streak,
@@ -720,9 +790,13 @@ export class PostgresTaskStore {
     habits.sort((a, b) => b.total - a.total || b.rate - a.rate || a.title.localeCompare(b.title, 'zh-CN'))
 
     return {
-      open: Number(openRes.rows[0]?.count ?? 0),
-      done: Number(doneRes.rows[0]?.count ?? 0),
+      open: openTotal,
+      inProgress: inProgressTotal,
+      waiting: waitingTotal,
+      done: doneTotal,
       completed: completedRes.rows.length,
+      abandoned: abandonedInRange,
+      cancelled: cancelledInRange,
       missed: totalMissedInRange,
       days: days.map(d => ({ date: d.date, completed: counts.get(d.date) ?? 0 })),
       habits
@@ -750,6 +824,7 @@ export class PostgresTaskStore {
       if (defProjRes.rows[0]) projectId = String(defProjRes.rows[0].id)
     }
     const priority = assertPriority(input.priority)
+    const status = assertActiveStatus(input.status)
     const explicitKind = assertKind(input.kind)
     let startAt = assertTimestamp(input.startAt, '开始时间')
     let dueAt = assertTimestamp(input.dueAt, '截止时间')
@@ -830,7 +905,7 @@ export class PostgresTaskStore {
         recurrence, repeat_rule, recurrence_series_id, recurrence_index, recurrence_anchor_at,
         reminders, checklist, source, custom_fields, created_at, updated_at, completed_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, 'open',
+        $1, $2, $3, $4, $5, $6, $7, $22,
         $8, $9, $10, $11, $12,
         $13, $14, $15, 1, $16,
         $17, $18, $19, $20, $21, $21, NULL
@@ -840,7 +915,7 @@ export class PostgresTaskStore {
         startAt, dueAt, remindAt, remindFiredAt, nextRemindAt,
         recurrence, repeatRule ? JSON.stringify(repeatRule) : null, seriesId, dueAt,
         JSON.stringify(reminders), JSON.stringify(checklist), source ? JSON.stringify(source) : null,
-        JSON.stringify(customFields), now
+        JSON.stringify(customFields), now, status
       ]
     )
     return rowToTask(res.rows[0])
@@ -905,7 +980,7 @@ export class PostgresTaskStore {
 
       const remindAt = reminders[0]?.at ?? null
       const remindFiredAt = remindersFiredSummary(reminders)
-      const nextRemindAt = current.status === 'open' ? nextUnfiredReminderAt(reminders, checklist) : null
+      const nextRemindAt = isTaskActiveStatus(current.status) ? nextUnfiredReminderAt(reminders, checklist) : null
       const seriesId = effectiveRule ? (current.recurrenceSeriesId ?? randomUUID()) : current.recurrenceSeriesId ?? null
       const anchorAt = dueAt != null && (
         (!patch.preserveAnchor && patch.dueAt !== undefined) ||
@@ -950,13 +1025,13 @@ export class PostgresTaskStore {
         await client.query(
           `UPDATE tasks
            SET kind = 'habit', repeat_rule = $3, updated_at = $4
-           WHERE user_id = $1 AND recurrence_series_id = $2 AND status = 'open' AND id <> $5`,
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND status IN ${ACTIVE_STATUS_SQL} AND id <> $5`,
           [userId, seriesId, ruleJson, now, id]
         )
         const expiredRes = await client.query<{ id: string }>(
           `UPDATE tasks
            SET status = 'missed', next_remind_at = NULL, updated_at = $4
-           WHERE user_id = $1 AND recurrence_series_id = $2 AND status = 'open' AND due_at IS NOT NULL AND due_at < $3
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND status IN ${ACTIVE_STATUS_SQL} AND due_at IS NOT NULL AND due_at < $3
            RETURNING id`,
           [userId, seriesId, todayStart, now]
         )
@@ -988,7 +1063,7 @@ export class PostgresTaskStore {
       const index = checklist.findIndex(item => item.id === itemId)
       if (index === -1) throw new Error('任务子项不存在。')
       checklist[index] = { ...checklist[index], done: Boolean(done) }
-      const nextRemindAt = current.status === 'open' ? nextUnfiredReminderAt(current.reminders ?? [], checklist) : null
+      const nextRemindAt = isTaskActiveStatus(current.status) ? nextUnfiredReminderAt(current.reminders ?? [], checklist) : null
       const updatedRes = await client.query<RawTaskRow>(
         `UPDATE tasks SET checklist = $3, next_remind_at = $4, updated_at = $5 WHERE user_id = $1 AND id = $2 RETURNING *`,
         [userId, taskId, JSON.stringify(checklist), nextRemindAt, now]
@@ -1053,7 +1128,16 @@ export class PostgresTaskStore {
     return rowToTask(inserted.rows[0])
   }
 
-  async complete(userId: string, id: string, now = Date.now()): Promise<{ completed: TaskRecord; next?: TaskRecord }> {
+  async setStatus(
+    userId: string,
+    id: string,
+    nextStatusInput: TaskStatus,
+    options?: TaskStatusChangeOptions,
+    now = Date.now()
+  ): Promise<{ task: TaskRecord; next?: TaskRecord; affectedIds: string[] }> {
+    const nextStatus = assertStatus(nextStatusInput)
+    const scope: TaskStatusScope = options?.scope === 'series' ? 'series' : 'single'
+
     return this.withTx(async client => {
       const res = await client.query<RawTaskRow>(
         `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
@@ -1061,68 +1145,147 @@ export class PostgresTaskStore {
       )
       const row = res.rows[0]
       if (!row) throw new Error('任务不存在。')
+      const current = rowToTask(row)
+      const wasActive = isTaskActiveStatus(current.status)
+      const targetActive = isTaskActiveStatus(nextStatus)
+
+      // 1) Active -> Active (open <-> in_progress <-> waiting)
+      if (wasActive && targetActive) {
+        const updated = await client.query<RawTaskRow>(
+          `UPDATE tasks SET status = $3, updated_at = $4 WHERE user_id = $1 AND id = $2 RETURNING *`,
+          [userId, id, nextStatus, now]
+        )
+        return { task: rowToTask(updated.rows[0]), affectedIds: [id] }
+      }
+
+      // 2) Closed -> Active (reopen into open / in_progress / waiting)
+      if (!wasActive && targetActive) {
+        let clearGenerated = false
+        const rule = repeatRuleFor(current.recurrence, current.repeatRule ?? null)
+        // Undo of a completion-based repeat removes its immediately spawned (unedited, still active) successor so no duplicate remains.
+        if (rule?.basis === 'completed' && row.recurrence_generated_at != null && current.recurrenceSeriesId) {
+          const genAt = Number(row.recurrence_generated_at)
+          const nextIndex = (current.recurrenceIndex ?? 1) + 1
+          const succRes = await client.query<RawTaskRow>(
+            `SELECT * FROM tasks
+             WHERE user_id = $1 AND recurrence_series_id = $2 AND recurrence_index = $3
+               AND status IN ${ACTIVE_STATUS_SQL} AND updated_at = $4
+             FOR UPDATE`,
+            [userId, current.recurrenceSeriesId, nextIndex, genAt]
+          )
+          if (succRes.rows[0]) {
+            await client.query(
+              `UPDATE persistent_reminders
+               SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+               WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
+              [userId, succRes.rows[0].id, now]
+            )
+            await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = $2`, [userId, succRes.rows[0].id])
+            clearGenerated = true
+          }
+        }
+        const nextRemindAt = nextUnfiredReminderAt(current.reminders ?? [], current.checklist ?? [])
+        const updated = await client.query<RawTaskRow>(
+          `UPDATE tasks
+           SET status = $3,
+               completed_at = NULL,
+               next_remind_at = $4,
+               updated_at = $5,
+               recurrence_generated_at = CASE WHEN $6::boolean THEN NULL ELSE recurrence_generated_at END
+           WHERE user_id = $1 AND id = $2
+           RETURNING *`,
+          [userId, id, nextStatus, nextRemindAt, now, clearGenerated]
+        )
+        return { task: rowToTask(updated.rows[0]), affectedIds: [id] }
+      }
+
+      // 3) Target is closed (done | abandoned | cancelled)
+      const isSeriesStop = scope === 'series' && (nextStatus === 'abandoned' || nextStatus === 'cancelled') && current.recurrence !== 'none'
+      if (isSeriesStop) {
+        let affectedIds = [id]
+        if (row.recurrence_series_id) {
+          const siblingsRes = await client.query<RawTaskRow>(
+            `SELECT * FROM tasks
+             WHERE user_id = $1 AND recurrence_series_id = $2 AND (status IN ${ACTIVE_STATUS_SQL} OR id = $3)
+             FOR UPDATE`,
+            [userId, row.recurrence_series_id, id]
+          )
+          affectedIds = siblingsRes.rows.map(r => r.id)
+          if (!affectedIds.includes(id)) affectedIds.push(id)
+
+          await client.query(
+            `UPDATE tasks
+             SET status = $3,
+                 completed_at = COALESCE(completed_at, $4),
+                 next_remind_at = NULL,
+                 updated_at = $4
+             WHERE user_id = $1 AND id = ANY($2::text[])`,
+            [userId, affectedIds, nextStatus, now]
+          )
+          // Stop future scheduled generation for the entire series
+          await client.query(
+            `UPDATE tasks
+             SET recurrence_generated_at = COALESCE(recurrence_generated_at, $3)
+             WHERE user_id = $1 AND recurrence_series_id = $2 AND recurrence_generated_at IS NULL`,
+            [userId, row.recurrence_series_id, now]
+          )
+        } else {
+          await client.query(
+            `UPDATE tasks
+             SET status = $3,
+                 completed_at = COALESCE(completed_at, $4),
+                 next_remind_at = NULL,
+                 recurrence_generated_at = COALESCE(recurrence_generated_at, $4),
+                 updated_at = $4
+             WHERE user_id = $1 AND id = $2`,
+            [userId, id, nextStatus, now]
+          )
+        }
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
+          [userId, affectedIds, now]
+        )
+        const refreshed = await client.query<RawTaskRow>(
+          `SELECT * FROM tasks WHERE user_id = $1 AND id = $2`,
+          [userId, id]
+        )
+        return { task: rowToTask(refreshed.rows[0]), affectedIds }
+      }
+
+      // Single-occurrence close (Active -> Closed, or Closed -> Closed)
+      const closedAt = wasActive ? now : (current.completedAt ?? now)
       const updated = await client.query<RawTaskRow>(
-        `UPDATE tasks SET status = 'done', completed_at = $3, next_remind_at = NULL, updated_at = $3 WHERE user_id = $1 AND id = $2 RETURNING *`,
-        [userId, id, now]
+        `UPDATE tasks SET status = $3, completed_at = $4, next_remind_at = NULL, updated_at = $5 WHERE user_id = $1 AND id = $2 RETURNING *`,
+        [userId, id, nextStatus, closedAt, now]
       )
-      const completed = rowToTask(updated.rows[0])
+      const closedTask = rowToTask(updated.rows[0])
+      const reminderResolution = nextStatus === 'done' ? 'done' : 'obsolete'
+      await client.query(
+        `UPDATE persistent_reminders
+         SET status = $3, resolved_at = $4, updated_at = $4, revision = revision + 1
+         WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
+        [userId, id, reminderResolution, now]
+      )
       let next: TaskRecord | undefined
-      const rule = repeatRuleFor(completed.recurrence, completed.repeatRule ?? null)
-      if (rule?.basis === 'completed' && row.recurrence_generated_at == null) {
+      const rule = repeatRuleFor(closedTask.recurrence, closedTask.repeatRule ?? null)
+      if (wasActive && rule?.basis === 'completed' && row.recurrence_generated_at == null) {
         const spawned = await this.spawnNextOccurrence(client, userId, row, now, now)
         if (spawned) next = spawned
       }
-      return { completed, ...(next ? { next } : {}) }
+      return { task: closedTask, ...(next ? { next } : {}), affectedIds: [id] }
     })
   }
 
+  async complete(userId: string, id: string, now = Date.now()): Promise<{ completed: TaskRecord; next?: TaskRecord }> {
+    const res = await this.setStatus(userId, id, 'done', { scope: 'single' }, now)
+    return { completed: res.task, ...(res.next ? { next: res.next } : {}) }
+  }
+
   async reopen(userId: string, id: string, now = Date.now()): Promise<TaskRecord> {
-    return this.withTx(async client => {
-      const res = await client.query<RawTaskRow>(
-        `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
-        [userId, id]
-      )
-      const row = res.rows[0]
-      if (!row) throw new Error('任务不存在。')
-      const task = rowToTask(row)
-      let clearGenerated = false
-      const rule = repeatRuleFor(task.recurrence, task.repeatRule ?? null)
-      // Undo of a completion-based repeat removes its immediately spawned (unedited, still open) successor so no duplicate remains.
-      if (rule?.basis === 'completed' && row.recurrence_generated_at != null && task.recurrenceSeriesId) {
-        const genAt = Number(row.recurrence_generated_at)
-        const nextIndex = (task.recurrenceIndex ?? 1) + 1
-        const succRes = await client.query<RawTaskRow>(
-          `SELECT * FROM tasks
-           WHERE user_id = $1 AND recurrence_series_id = $2 AND recurrence_index = $3
-             AND status = 'open' AND updated_at = $4
-           FOR UPDATE`,
-          [userId, task.recurrenceSeriesId, nextIndex, genAt]
-        )
-        if (succRes.rows[0]) {
-          await client.query(
-            `UPDATE persistent_reminders
-             SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
-             WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
-            [userId, succRes.rows[0].id, now]
-          )
-          await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = $2`, [userId, succRes.rows[0].id])
-          clearGenerated = true
-        }
-      }
-      const nextRemindAt = nextUnfiredReminderAt(task.reminders ?? [], task.checklist ?? [])
-      const updated = await client.query<RawTaskRow>(
-        `UPDATE tasks
-         SET status = 'open',
-             completed_at = NULL,
-             next_remind_at = $3,
-             updated_at = $4,
-             recurrence_generated_at = CASE WHEN $5::boolean THEN NULL ELSE recurrence_generated_at END
-         WHERE user_id = $1 AND id = $2
-         RETURNING *`,
-        [userId, id, nextRemindAt, now, clearGenerated]
-      )
-      return rowToTask(updated.rows[0])
-    })
+    const res = await this.setStatus(userId, id, 'open', { scope: 'single' }, now)
+    return res.task
   }
 
   async remove(userId: string, id: string, options?: { mode?: TaskDeleteMode }, now = Date.now()): Promise<void> {
@@ -1138,7 +1301,7 @@ export class PostgresTaskStore {
       if (mode === 'series' && row.recurrence_series_id) {
         const seriesRes = await client.query<RawTaskRow>(
           `SELECT * FROM tasks
-           WHERE user_id = $1 AND recurrence_series_id = $2 AND (status = 'open' OR id = $3)
+           WHERE user_id = $1 AND recurrence_series_id = $2 AND (status IN ${ACTIVE_STATUS_SQL} OR id = $3)
            FOR UPDATE`,
           [userId, row.recurrence_series_id, id]
         )
@@ -1192,7 +1355,7 @@ export class PostgresTaskStore {
     if (!ids.length) return 0
     const res = await this.pool.query(
       `UPDATE tasks SET status = 'done', completed_at = $3, next_remind_at = NULL, updated_at = $3
-       WHERE user_id = $1 AND recurrence_series_id = $2 AND id = ANY($4::text[]) AND status = 'open'`,
+       WHERE user_id = $1 AND recurrence_series_id = $2 AND id = ANY($4::text[]) AND status IN ${ACTIVE_STATUS_SQL}`,
       [userId, seriesId, now, ids]
     )
     return res.rowCount ?? 0
@@ -1202,7 +1365,7 @@ export class PostgresTaskStore {
     if (!ids.length) return 0
     return this.withTx(async client => {
       const rowsRes = await client.query<RawTaskRow>(
-        `SELECT * FROM tasks WHERE user_id = $1 AND recurrence_series_id = $2 AND id = ANY($3::text[]) AND status = 'open' FOR UPDATE`,
+        `SELECT * FROM tasks WHERE user_id = $1 AND recurrence_series_id = $2 AND id = ANY($3::text[]) AND status IN ${ACTIVE_STATUS_SQL} FOR UPDATE`,
         [userId, seriesId, ids]
       )
       if (!rowsRes.rows.length) return 0
@@ -1292,13 +1455,13 @@ export class PostgresTaskStore {
         }
       }
 
-      // Auto-archive past-day open occurrences of habit-mode (missPolicy: 'expire') recurring tasks as 'missed'
+      // Auto-archive past-day active occurrences of habit-mode (missPolicy: 'expire') recurring tasks as 'missed'
       const todayStart = startOfLocalDay(now)
       const expiredRes = await client.query<{ id: string }>(
         `UPDATE tasks
          SET status = 'missed', next_remind_at = NULL, updated_at = $3
          WHERE user_id = $1
-           AND status = 'open'
+           AND status IN ${ACTIVE_STATUS_SQL}
            AND recurrence <> 'none'
            AND due_at IS NOT NULL
            AND due_at < $2
@@ -1327,7 +1490,7 @@ export class PostgresTaskStore {
       const res = await client.query<RawTaskRow>(
         `SELECT t.* FROM tasks t
          WHERE t.user_id = $1
-           AND t.status = 'open'
+           AND t.status IN ${ACTIVE_STATUS_SQL}
            AND t.next_remind_at IS NOT NULL
            AND t.next_remind_at <= $2
            AND (t.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM task_projects p WHERE p.user_id = t.user_id AND p.id = t.project_id AND p.archived_at IS NOT NULL))
@@ -1589,7 +1752,7 @@ export class PostgresTaskStore {
       const projRes = await client.query(`SELECT id FROM task_projects WHERE user_id = $1 AND id = $2`, [userId, projectId])
       if (!projRes.rows[0]) throw new Error('清单不存在。')
       const tasksRes = await client.query<RawTaskRow>(
-        `SELECT * FROM tasks WHERE user_id = $1 AND project_id = $2 AND status = 'open' FOR UPDATE`,
+        `SELECT * FROM tasks WHERE user_id = $1 AND project_id = $2 AND status IN ${ACTIVE_STATUS_SQL} FOR UPDATE`,
         [userId, projectId]
       )
       const updated = await this.applyTaskKindToRows(client, userId, tasksRes.rows, targetKind, now)
@@ -1608,7 +1771,7 @@ export class PostgresTaskStore {
          FROM tasks t
          INNER JOIN task_projects p ON p.user_id = t.user_id AND p.id = t.project_id
          WHERE t.user_id = $1
-           AND t.status = 'open'
+           AND t.status IN ${ACTIVE_STATUS_SQL}
            AND p.group_id = $2
            AND p.archived_at IS NULL
            AND (p.default_task_kind IS NULL OR p.default_task_kind = $3)
@@ -2100,15 +2263,15 @@ export class PostgresTaskStore {
         const checklistArr = rawChecklist.map(item => item.reminders?.length
           ? { ...item, reminders: item.reminders.map(r => (r.firedAt == null && r.at <= restoreNow ? { ...r, firedAt: restoreNow } : r)) }
           : item)
-        const nextRemindAt = t.status === 'open' ? nextUnfiredReminderAt(remindersArr, checklistArr) : null
+        const nextRemindAt = isTaskActiveStatus(String(t.status ?? 'open')) ? nextUnfiredReminderAt(remindersArr, checklistArr) : null
 
         // Our own exports carry recurrence_generated_at, so trust it: a done head that has not rolled forward yet must
-        // keep its series alive. Legacy/foreign backups without it fall back to "done means already handed over".
+        // keep its series alive. Legacy/foreign backups without it fall back to "closed means already handed over".
         const ownExport = Object.prototype.hasOwnProperty.call(t, 'recurrence_generated_at')
         const alreadyGenerated = t.recurrence_generated_at != null || Number(t.recurrence_generated) === 1
         const effectiveGeneratedAt = alreadyGenerated
           ? Number(t.recurrence_generated_at ?? t.completed_at ?? t.updated_at ?? restoreNow)
-          : (!ownExport && t.status === 'done' && recurrence !== 'none' ? Number(t.completed_at ?? t.updated_at ?? restoreNow) : null)
+          : (!ownExport && isTaskClosedStatus(String(t.status ?? '')) && recurrence !== 'none' ? Number(t.completed_at ?? t.updated_at ?? restoreNow) : null)
 
         await client.query(
           `INSERT INTO tasks (

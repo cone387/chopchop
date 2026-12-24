@@ -1,5 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { PRIORITY_LABELS, type TaskDeleteMode, type TaskPriority, type TaskRecord } from '@chopchop/shared'
+import {
+  PRIORITY_LABELS,
+  TASK_ACTIVE_STATUSES,
+  TASK_STATUS_LABELS,
+  isTaskClosed,
+  type TaskDeleteMode,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
+  type TaskStatusScope
+} from '@chopchop/shared'
 
 interface TaskContextMenuProps {
   task: TaskRecord
@@ -9,6 +19,7 @@ interface TaskContextMenuProps {
   onEdit(task: TaskRecord): void
   onComplete(id: string): void
   onReopen(id: string): void
+  onSetStatus?(id: string, status: TaskStatus, scope?: TaskStatusScope): void
   onPostpone(task: TaskRecord, target: 'tomorrow' | 'nextWeek'): void
   onPriority(task: TaskRecord, priority: TaskPriority): void
   onDuplicate(task: TaskRecord): void
@@ -23,6 +34,7 @@ export default function TaskContextMenu({
   onEdit,
   onComplete,
   onReopen,
+  onSetStatus,
   onPostpone,
   onPriority,
   onDuplicate,
@@ -61,7 +73,8 @@ export default function TaskContextMenu({
     }
   }, [onClose])
 
-  const isDone = task.status === 'done'
+  const isClosed = isTaskClosed(task)
+  const isRecurringActive = task.recurrence !== 'none' && !isClosed
 
   return (
     <div
@@ -86,12 +99,68 @@ export default function TaskContextMenu({
           </button>
         ))}
       </div>
-      <div className="tasks-context-sep" role="separator" />
-      <button type="button" role="menuitem" onClick={() => { if (isDone) onReopen(task.id); else onComplete(task.id); onClose() }}>
-        {isDone ? '恢复为未完成' : '标记为已完成'}
-      </button>
-      {!isDone && (
+      {onSetStatus && (
         <>
+          <div className="tasks-context-sep" role="separator" />
+          <div className="tasks-context-status" role="group" aria-label="快捷推进状态">
+            {TASK_ACTIVE_STATUSES.map(st => (
+              <button
+                key={st}
+                type="button"
+                className="tasks-inline-option tasks-status-block"
+                data-status={st}
+                aria-pressed={task.status === st}
+                onClick={() => { onSetStatus(task.id, st); onClose() }}
+              >
+                {TASK_STATUS_LABELS[st]}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="tasks-context-sep" role="separator" />
+      <button type="button" role="menuitem" onClick={() => { if (isClosed) onReopen(task.id); else onComplete(task.id); onClose() }}>
+        {isClosed ? '恢复为待办' : '标记为已完成'}
+      </button>
+      {onSetStatus && (
+        isRecurringActive ? (
+          <>
+            <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'abandoned', 'single'); onClose() }}>
+              仅放弃这一次（不想做）
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'abandoned', 'series'); onClose() }}>
+              放弃整个重复系列
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'cancelled', 'single'); onClose() }}>
+              仅取消这一次（不需要）
+            </button>
+            <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'cancelled', 'series'); onClose() }}>
+              取消整个重复系列
+            </button>
+          </>
+        ) : (
+          <>
+            {task.status !== 'abandoned' && (
+              <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'abandoned', 'single'); onClose() }}>
+                放弃任务（不想做）
+              </button>
+            )}
+            {task.status !== 'cancelled' && (
+              <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'cancelled', 'single'); onClose() }}>
+                取消任务（不需要）
+              </button>
+            )}
+            {isClosed && task.status !== 'done' && (
+              <button type="button" role="menuitem" onClick={() => { onSetStatus(task.id, 'done', 'single'); onClose() }}>
+                改为已完成
+              </button>
+            )}
+          </>
+        )
+      )}
+      {!isClosed && (
+        <>
+          <div className="tasks-context-sep" role="separator" />
           <button type="button" role="menuitem" onClick={() => { onPostpone(task, 'tomorrow'); onClose() }}>
             推迟到明天
           </button>
@@ -108,7 +177,7 @@ export default function TaskContextMenu({
         复制任务
       </button>
       <div className="tasks-context-sep" role="separator" />
-      {task.recurrence !== 'none' && !isDone ? (
+      {isRecurringActive ? (
         <>
           <button type="button" role="menuitem" className="tasks-item-menu-danger" onClick={() => { onRemove(task.id, 'single'); onClose() }}>
             仅删除这一次

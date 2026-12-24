@@ -1,5 +1,4 @@
-﻿import { repeatRuleFor } from '@chopchop/shared'
-import { isOverdue, type TaskRecord } from '@chopchop/shared'
+﻿import { isOverdue, isTaskClosed, repeatRuleFor, type TaskRecord } from '@chopchop/shared'
 import TaskUtilityDialog from './TaskUtilityDialog'
 import TaskCompleteButton from './TaskCompleteButton'
 import TaskIcon from './TaskIcon'
@@ -16,7 +15,7 @@ export function foldOverdueOccurrences(visible: TaskRecord[], open: TaskRecord[]
   // Attach the count to the current occurrence when visible. In an overdue-only
   // view use the most recent missed occurrence, or the explicitly requested one.
   const hosts = new Map<string, TaskRecord>()
-  const rank = (task: TaskRecord) => task.id === focusedId ? 0 : task.status === 'done' ? 3 : isOverdue(task, now) ? 2 : 1
+  const rank = (task: TaskRecord) => task.id === focusedId ? 0 : isTaskClosed(task) ? 3 : isOverdue(task, now) ? 2 : 1
   for (const task of visible) {
     const id = task.recurrenceSeriesId
     if (!id || (series.get(id)?.length ?? 0) < 2 || repeatRuleFor(task.recurrence, task.repeatRule)?.basis !== 'scheduled') continue

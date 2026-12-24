@@ -106,7 +106,7 @@ function lastUserKey(serverUrl: string): string {
 }
 
 export class ChopChopClient {
-  private serverUrl = 'https://chop.cone387.top'
+  private serverUrl = 'https://gochopchop.com'
   /** Storage scope for offline data: `${serverUrl}#${userId}` once the user is known, so accounts never mix. */
   private scope = this.serverUrl
   private currentUserId: string | null = null
@@ -362,8 +362,11 @@ export class ChopChopClient {
           checklist: (t.checklist ?? []).map(c => ({ ...c, id: crypto.randomUUID() }))
         })
       })
-      if (t.status === 'done') {
-        await this.request(`/api/tasks/${encodeURIComponent(created.id)}/complete`, { method: 'POST' }).catch(() => {})
+      if (t.status !== 'open') {
+        await this.request(`/api/tasks/${encodeURIComponent(created.id)}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status: t.status, scope: 'single' })
+        }).catch(() => {})
       }
       importedTasks++
     }
@@ -578,6 +581,13 @@ export class ChopChopClient {
       if (current.status !== 'done') await this.request(`${path}/complete`, { method: 'POST' })
     } else if (item.kind === 'reopen') {
       if (current.status !== 'open') await this.request(`${path}/reopen`, { method: 'POST' })
+    } else if (item.kind === 'setStatus') {
+      if (current.status !== item.status) {
+        await this.request(`${path}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status: item.status, scope: item.scope ?? 'single' })
+        })
+      }
     } else if (item.kind === 'checklist') {
       const entry = current.checklist?.find(c => c.id === item.itemId)
       if (!entry) throw new ApiError('该子项已在其他设备上被删除。', 404)
@@ -1275,6 +1285,35 @@ export class ChopChopClient {
         const now = Date.now()
         const q = this.enqueue({ id: crypto.randomUUID(), kind: 'reopen', taskId: id, createdAt: now })
         return findCachedTask(this.scope, id, q) ?? { ...cached, status: 'open', completedAt: null, updatedAt: now }
+      },
+      setStatus: async (id: string, status: import('@chopchop/shared').TaskStatus, options?: import('@chopchop/shared').TaskStatusChangeOptions): Promise<TaskRecord> => {
+        if (this.guestMode) {
+          const updated = this.guestStore.setStatus(id, status, options)
+          this.tickLocalReminderFallback()
+          return updated
+        }
+        const scope = options?.scope ?? 'single'
+        if (!isTempTaskId(id)) {
+          try {
+            const res = await this.request<{ task: TaskRecord; next?: TaskRecord; affectedIds?: string[] }>(
+              `/api/tasks/${encodeURIComponent(id)}/status`,
+              { method: 'POST', body: JSON.stringify({ status, scope }) }
+            )
+            return res.task
+          } catch (err) {
+            if (!isOfflineError(err)) throw err
+          }
+        }
+        const cached = requireCached(id)
+        const now = Date.now()
+        const isClosed = status === 'done' || status === 'abandoned' || status === 'cancelled'
+        const q = this.enqueue({ id: crypto.randomUUID(), kind: 'setStatus', taskId: id, status, scope, createdAt: now })
+        return findCachedTask(this.scope, id, q) ?? {
+          ...cached,
+          status,
+          completedAt: isClosed ? (cached.completedAt ?? now) : null,
+          updatedAt: now
+        }
       },
       remove: async (id: string, options?: { mode?: import('@chopchop/shared').TaskDeleteMode }): Promise<void> => {
         if (this.guestMode) {

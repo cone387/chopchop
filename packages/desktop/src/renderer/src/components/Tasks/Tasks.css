@@ -3474,3 +3474,103 @@
     transition: none;
   }
 }
+
+/* ---- 6-state task status visuals (open / in_progress / waiting / done / abandoned / cancelled) ---- */
+.tasks-complete[data-status='in_progress']:not([data-done]) .tasks-complete-circle {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--accent) 0 38%, transparent 42%);
+}
+.tasks-complete[data-status='waiting']:not([data-done]) .tasks-complete-circle {
+  border-style: dashed;
+  border-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+.tasks-complete[data-status='abandoned'] .tasks-complete-circle {
+  background: color-mix(in srgb, var(--error) 76%, var(--bg-panel));
+  border-color: color-mix(in srgb, var(--error) 76%, var(--bg-panel));
+}
+.tasks-complete[data-status='cancelled'] .tasks-complete-circle {
+  background: var(--text-muted);
+  border-color: var(--text-muted);
+}
+.tasks-complete[data-status='abandoned'] .tasks-complete-glyph path,
+.tasks-complete[data-status='cancelled'] .tasks-complete-glyph path {
+  stroke: var(--on-completed);
+  opacity: 1;
+}
+
+.task-card-status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-2xs);
+  font-weight: 500;
+  line-height: 1;
+}
+.task-card-status-badge.is-in_progress {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.task-card-status-badge.is-waiting {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+
+.tasks-card-completed.is-abandoned {
+  color: var(--error);
+}
+.tasks-card-completed.is-cancelled {
+  color: var(--text-muted);
+}
+
+.tasks-context-status {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+.tasks-context-status .tasks-inline-option {
+  justify-content: center;
+  padding: 4px 6px;
+  font-size: var(--font-xs);
+}
+.tasks-status-block[data-status='in_progress'][aria-pressed='true'] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.tasks-status-block[data-status='waiting'][aria-pressed='true'] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 50%, transparent);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+.tasks-status-block[data-status='done'][aria-pressed='true'] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 50%, transparent);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+}
+.tasks-status-block[data-status='abandoned'][aria-pressed='true'] {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 50%, transparent);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+}
+.tasks-status-block[data-status='cancelled'][aria-pressed='true'] {
+  color: var(--text-secondary);
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+}
+
+.tasks-stats-habit-dot.is-abandoned {
+  background: color-mix(in srgb, var(--error) 55%, transparent);
+}
+.tasks-stats-habit-dot.is-cancelled {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--bg-subtle),
+    var(--bg-subtle) 3px,
+    var(--border) 3px,
+    var(--border) 5px
+  );
+}

@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction, type MutableRefObject, type ReactNode } from 'react'
-import type { TaskRecord, TaskProject, TaskSelectField, TaskSource } from '@chopchop/shared'
+import { TASK_STATUS_LABELS, isTaskClosed, type TaskDeleteMode, type TaskRecord, type TaskProject, type TaskSelectField, type TaskSource, type TaskStatus, type TaskStatusScope } from '@chopchop/shared'
 import type { TaskSelection as Selection } from './taskData'
 import type useTaskLayoutOrder from './useTaskLayoutOrder'
 import type { BoardGroupMode } from './TasksBoard'
@@ -33,7 +33,8 @@ interface TaskListModel {
   actionPending: boolean
   complete(id: string): void
   reopen(id: string): void
-  remove(id: string): Promise<void>
+  setStatus(id: string, status: TaskStatus, scope?: TaskStatusScope): Promise<void> | void
+  remove(id: string, mode?: TaskDeleteMode): Promise<void>
   onPostpone(task: TaskRecord, target: 'tomorrow' | 'nextWeek'): void
   onPriority(task: TaskRecord, priority: TaskRecord['priority']): void
   onDuplicate(task: TaskRecord): void
@@ -60,7 +61,7 @@ const dueLabel = (at: number): string =>
 
 /** List presentation and drag feedback; all mutations are single-task callbacks. */
 export default function TaskList({ model }: { model: TaskListModel }) {
-  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect, onRangeSelect, taskRefs, actionPending, complete, reopen, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
+  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect, onRangeSelect, taskRefs, actionPending, complete, reopen, setStatus, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
   const listRootRef = useRef<HTMLDivElement>(null)
   const positionsRef = useRef(new Map<string, number>())
   const hadExitMotionRef = useRef(false)
@@ -127,9 +128,10 @@ export default function TaskList({ model }: { model: TaskListModel }) {
   const renderTask = (task: TaskRecord) => {
     const isCompleting = task.id in completingTasks
     const isReopening = task.id in reopeningTasks
+    const isClosed = isTaskClosed(task)
     const isSelected = Boolean(selectedTaskIds?.has(task.id))
     const isHighlighted = highlightedTaskId === task.id
-    return <li key={task.id} data-task-id={task.id} data-list-motion-key={`list:${task.id}`} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} aria-selected={selectionMode ? isSelected : undefined} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}${isSelected ? ' tasks-item-selected' : ''}`} data-priority={task.priority} data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={isHighlighted || undefined} data-task-dragging={listDraggingTask === task.id || undefined}
+    return <li key={task.id} data-task-id={task.id} data-list-motion-key={`list:${task.id}`} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} aria-selected={selectionMode ? isSelected : undefined} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}${isSelected ? ' tasks-item-selected' : ''}`} data-priority={task.priority} data-status={task.status} data-completed={(isClosed && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={isHighlighted || undefined} data-task-dragging={listDraggingTask === task.id || undefined}
           draggable={canDrag}
           data-card-insert={listCardTarget?.id === task.id ? (listCardTarget.after ? 'after' : 'before') : undefined}
           onDragStart={event => { if (!canDrag) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('application/x-chopchop-list-task', task.id); event.dataTransfer.effectAllowed = 'move'; setListDraggingTask(task.id) }}
@@ -182,9 +184,9 @@ export default function TaskList({ model }: { model: TaskListModel }) {
               event.preventDefault(); onEdit(task)
             } else if (event.key === ' ' || lower === 'x') {
               event.preventDefault()
-              if (task.status === 'done') reopen(task.id)
+              if (isClosed) reopen(task.id)
               else complete(task.id)
-            } else if (lower === 't' && task.status !== 'done') {
+            } else if (lower === 't' && !isClosed) {
               event.preventDefault()
               onPostpone(task, 'tomorrow')
             } else if (event.key === '1') {
@@ -218,7 +220,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
               {isSelected ? '✓' : ''}
             </button>
           )}
-          <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? reopen(task.id) : complete(task.id)} />
+          <TaskCompleteButton done={isClosed} status={task.status} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${isClosed ? '恢复' : '完成'} ${task.title}`} onClick={() => isClosed ? reopen(task.id) : complete(task.id)} />
           <div className="tasks-item-body">
             <div className="tasks-item-head">
               <button
@@ -264,15 +266,15 @@ export default function TaskList({ model }: { model: TaskListModel }) {
                       <span>开始 <time dateTime={new Date(task.startAt).toISOString()}>{dueLabel(task.startAt)}</time></span>
                     </span>
                   )}
-                  {task.status === 'done' && (
-                    <span className="tasks-card-completed">已完成{task.completedAt ? ` · ${dueLabel(task.completedAt)}` : ''}</span>
+                  {isClosed && (
+                    <span className={`tasks-card-completed is-${task.status}`}>{TASK_STATUS_LABELS[task.status]}{task.completedAt ? ` · ${dueLabel(task.completedAt)}` : ''}</span>
                   )}
                 </>
               )}
             />
           </div>
               <div className="tasks-item-actions">
-                {task.status !== 'done' && task.dueAt === null && !hiddenFields.includes('due') && (
+                {!isClosed && task.dueAt === null && !hiddenFields.includes('due') && (
                   <button
                     type="button"
                     className="tasks-item-quick-btn"
@@ -286,7 +288,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
                     </svg>
                   </button>
                 )}
-                {task.status !== 'done' && (
+                {!isClosed && (
                   <button
                     type="button"
                     className="tasks-item-quick-btn"
@@ -305,9 +307,15 @@ export default function TaskList({ model }: { model: TaskListModel }) {
                   <summary aria-label={`更多操作 ${task.title}`} title="更多操作"><TaskIcon name="more" /></summary>
                   <div className="tasks-item-menu-popover">
                     <button type="button" onClick={() => onEdit(task)}>编辑任务</button>
-                    {task.status !== 'done' && <button type="button" onClick={() => onPostpone(task, 'tomorrow')}>推迟到明天</button>}
+                    {!isClosed && task.status !== 'in_progress' && <button type="button" onClick={() => void setStatus(task.id, 'in_progress')}>标为进行中</button>}
+                    {!isClosed && task.status !== 'waiting' && <button type="button" onClick={() => void setStatus(task.id, 'waiting')}>标为等待中</button>}
+                    {!isClosed && task.status !== 'open' && <button type="button" onClick={() => void setStatus(task.id, 'open')}>回到待办</button>}
+                    {!isClosed && <button type="button" onClick={() => void setStatus(task.id, 'abandoned')}>放弃任务（不想做）</button>}
+                    {!isClosed && <button type="button" onClick={() => void setStatus(task.id, 'cancelled')}>取消任务（不需要）</button>}
+                    {isClosed && <button type="button" onClick={() => reopen(task.id)}>恢复为待办</button>}
+                    {!isClosed && <button type="button" onClick={() => onPostpone(task, 'tomorrow')}>推迟到明天</button>}
                     <button type="button" onClick={() => onDuplicate(task)}>复制任务</button>
-                    <button type="button" className="tasks-item-menu-danger" onClick={() => remove(task.id)}>删除任务</button>
+                    <button type="button" className="tasks-item-menu-danger" onClick={() => void remove(task.id)}>删除任务</button>
                   </div>
                 </details>
               </div>
@@ -349,10 +357,11 @@ export default function TaskList({ model }: { model: TaskListModel }) {
           onEdit={onEdit}
           onComplete={complete}
           onReopen={reopen}
+          onSetStatus={(id, status, scope) => void setStatus(id, status, scope)}
           onPostpone={onPostpone}
           onPriority={onPriority}
           onDuplicate={onDuplicate}
-          onRemove={id => void remove(id)}
+          onRemove={(id, mode) => void remove(id, mode)}
         />
       )}</div>
 }

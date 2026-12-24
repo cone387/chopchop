@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { EditableTaskField } from './TaskFieldEditor'
 import TaskCardChecklist from './TaskCardChecklist'
-import { repeatDescription } from '@chopchop/shared'
+import { repeatDescription, TASK_STATUS_LABELS } from '@chopchop/shared'
 import type { TaskProject, TaskRecord, TaskSelectField, TaskSource } from '@chopchop/shared'
 import { formatTaskDue, isOverdue, PRIORITY_LABELS, resolveTaskKind } from '@chopchop/shared'
 
@@ -18,6 +18,9 @@ export default function TaskCardMeta({ task, projects, fields, expandableFields 
   return <span className="task-card-meta">
     <span className="task-card-properties">
       {leadingSchedule}
+      {(task.status === 'in_progress' || task.status === 'waiting') && (
+        <span className={`task-card-status-badge is-${task.status}`}>{TASK_STATUS_LABELS[task.status]}</span>
+      )}
       {kind === 'habit' && <span className="task-card-kind-badge is-habit">习惯</span>}
       {kind === 'idea' && <span className="task-card-kind-badge is-idea">愿望</span>}
       {kind !== 'habit' && kind !== 'idea' && (

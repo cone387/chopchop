@@ -1,9 +1,9 @@
 import type { EditableTaskField } from './TaskFieldEditor'
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
-import type { TaskProject, TaskRecord, TaskSelectField, TaskUpdateInput, TaskSortMode } from '@chopchop/shared'
+import type { TaskDeleteMode, TaskProject, TaskRecord, TaskSelectField, TaskStatus, TaskStatusScope, TaskUpdateInput, TaskSortMode } from '@chopchop/shared'
 import TaskIcon from './TaskIcon'
 import type { TaskSource } from '@chopchop/shared'
-import { formatTaskDue, sortTasks } from '@chopchop/shared'
+import { formatTaskDue, isTaskClosed, isTaskClosedStatus, sortTasks } from '@chopchop/shared'
 import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
 import TaskCompleteButton from './TaskCompleteButton'
 import TaskContextMenu from './TaskContextMenu'
@@ -41,8 +41,9 @@ interface TasksBoardProps {
   onOpenProject: (id: string) => void
   onEditField: (task: TaskRecord, field: EditableTaskField) => void
   onEdit: (task: TaskRecord) => void
-  onRemove: (id: string) => void
+  onRemove: (id: string, mode?: TaskDeleteMode) => void
   onComplete: (id: string) => void
+  onSetStatus?: (id: string, status: TaskStatus, scope?: TaskStatusScope) => void
   onPostpone: (task: TaskRecord, target: 'tomorrow' | 'nextWeek') => void
   onPriority: (task: TaskRecord, priority: TaskRecord['priority']) => void
   onDuplicate: (task: TaskRecord) => void
@@ -54,7 +55,7 @@ interface TasksBoardProps {
   onMove: (id: string, patch: TaskUpdateInput, targetId: string | null, after: boolean, groupId?: string) => Promise<void>
 }
 
-export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', highlightedTaskId = null, onMove, onCreate, onReopen }: TasksBoardProps) {
+export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onSetStatus, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', highlightedTaskId = null, onMove, onCreate, onReopen }: TasksBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
   const positions = useRef(new Map<string, DOMRect>())
   const scrollFrame = useRef<number | null>(null)
@@ -76,7 +77,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
   const baseColumns = groupTasks(tasks, projects, groupingFields, groupMode, groupFieldId, Date.now(), customGroups, doneCounts, weekPeriod).sort((a, b) => {
     const rank = (key: string) => { const index = savedOrder.indexOf(key); return index < 0 ? Infinity : index }
     return rank(a.key) - rank(b.key)
-  }).map(column => groupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', Date.now()) } : column)
+  }).map(column => groupMode === 'status' && isTaskClosedStatus(column.key) && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', Date.now()) } : column)
   const orderedColumns = previewOrder ? [...baseColumns].sort((a, b) => previewOrder.indexOf(a.key) - previewOrder.indexOf(b.key)) : baseColumns
   const columns = hideEmptyGroups && orderedColumns.some(c => c.tasks.length > 0 || c.totalCount > 0)
     ? orderedColumns.filter(c => (groupMode === 'custom' && Boolean(c.key)) || c.tasks.length > 0 || c.totalCount > 0)
@@ -275,7 +276,8 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
           {items.map(task => {
             const isCompleting = task.id in completingTasks
             const isReopening = task.id in reopeningTasks
-            return <li key={task.id} className="tasks-board-card" data-completed={(task.status === 'done' && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={highlightedTaskId === task.id || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
+            const isClosed = isTaskClosed(task)
+            return <li key={task.id} className="tasks-board-card" data-status={task.status} data-completed={(isClosed && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={highlightedTaskId === task.id || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
               onContextMenu={event => {
                 if ((event.target as Element).closest('input, textarea, select')) return
                 event.preventDefault()
@@ -291,7 +293,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
                 if (target) void commitTask(task.id, {}, target.id, after)
               }} data-priority={task.priority} data-motion-key={`task:${task.id}`} data-task-dragging={draggingTask === task.id || undefined}
               onDragStart={event => { if (savingRef.current) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; setPreview(event, event.currentTarget); setDraggingTask(task.id) }}>
-              <TaskCompleteButton done={task.status === 'done'} completing={isCompleting} reopening={isReopening} ariaLabel={`${task.status === 'done' ? '恢复' : '完成'} ${task.title}`} onClick={() => task.status === 'done' ? onReopen(task.id) : onComplete(task.id)} />
+              <TaskCompleteButton done={isClosed} status={task.status} completing={isCompleting} reopening={isReopening} ariaLabel={`${isClosed ? '恢复' : '完成'} ${task.title}`} onClick={() => isClosed ? onReopen(task.id) : onComplete(task.id)} />
               <div className="tasks-board-card-body">
                 <span className="tasks-board-card-head">
 
@@ -305,7 +307,12 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
                 <summary aria-label={`更多操作 ${task.title}`} title="更多操作"><TaskIcon name="more" /></summary>
                 <div className="tasks-item-menu-popover">
                   <button type="button" onClick={() => onEdit(task)}>编辑任务</button>
-                  {task.status !== 'done' && <button type="button" onClick={() => onPostpone(task, 'tomorrow')}>推迟到明天</button>}
+                  {onSetStatus && !isClosed && task.status !== 'in_progress' && <button type="button" onClick={() => onSetStatus(task.id, 'in_progress')}>标为进行中</button>}
+                  {onSetStatus && !isClosed && task.status !== 'waiting' && <button type="button" onClick={() => onSetStatus(task.id, 'waiting')}>标为等待中</button>}
+                  {onSetStatus && !isClosed && <button type="button" onClick={() => onSetStatus(task.id, 'abandoned')}>放弃任务（不想做）</button>}
+                  {onSetStatus && !isClosed && <button type="button" onClick={() => onSetStatus(task.id, 'cancelled')}>取消任务（不需要）</button>}
+                  {isClosed && <button type="button" onClick={() => onReopen(task.id)}>恢复为待办</button>}
+                  {!isClosed && <button type="button" onClick={() => onPostpone(task, 'tomorrow')}>推迟到明天</button>}
                   <button type="button" onClick={() => onDuplicate(task)}>复制任务</button>
                   <button type="button" className="tasks-item-menu-danger" onClick={() => onRemove(task.id)}>删除任务</button>
                 </div>
@@ -327,6 +334,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
       onEdit={onEdit}
       onComplete={onComplete}
       onReopen={onReopen}
+      onSetStatus={onSetStatus}
       onPostpone={onPostpone}
       onPriority={onPriority}
       onDuplicate={onDuplicate}

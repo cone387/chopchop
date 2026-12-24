@@ -3,6 +3,7 @@ import {
   PRIORITY_LABELS,
   dashboardDays,
   isOverdue,
+  isTaskActive,
   type DashboardRange,
   type TaskProject,
   type TaskRecord,
@@ -70,13 +71,19 @@ function buildLocalFallbackStats(
   const buckets = dashboardDays(range)
   const days = buckets.map(bucket => ({
     date: bucket.date,
-    completed: doneTasks.filter(t => t.completedAt != null && t.completedAt >= bucket.from && t.completedAt < bucket.to).length
+    completed: doneTasks.filter(t => t.status === 'done' && t.completedAt != null && t.completedAt >= bucket.from && t.completedAt < bucket.to).length
   }))
   const completed = days.reduce((sum, d) => sum + d.completed, 0)
+  const from = buckets[0].from
+  const to = buckets[buckets.length - 1].to
   return {
     open: tasks.length,
-    done: Math.max(totalDone, doneTasks.length),
+    inProgress: tasks.filter(t => t.status === 'in_progress').length,
+    waiting: tasks.filter(t => t.status === 'waiting').length,
+    done: Math.max(totalDone, doneTasks.filter(t => t.status === 'done').length),
     completed,
+    abandoned: doneTasks.filter(t => t.status === 'abandoned' && t.completedAt != null && t.completedAt >= from && t.completedAt < to).length,
+    cancelled: doneTasks.filter(t => t.status === 'cancelled' && t.completedAt != null && t.completedAt >= from && t.completedAt < to).length,
     days
   }
 }
@@ -118,7 +125,7 @@ export default function TaskStatsView({
 
   const overdueCount = useMemo(() => {
     const now = Date.now()
-    return tasks.filter(t => t.status === 'open' && isOverdue(t, now)).length
+    return tasks.filter(t => isTaskActive(t) && isOverdue(t, now)).length
   }, [tasks])
 
   const streakDays = useMemo(() => {
@@ -210,7 +217,7 @@ export default function TaskStatsView({
           <span className="tasks-stats-card-sub">
             {hoveredDay
               ? `${formatDateWithWeekday(hoveredDay.date)} · 完成 ${hoveredDay.completed} 项`
-              : `共完成 ${resolved.completed} 项 · 日均 ${(resolved.completed / range).toFixed(1)} 项`}
+              : `共完成 ${resolved.completed} 项 · 日均 ${(resolved.completed / range).toFixed(1)} 项${resolved.abandoned ? ` · 放弃 ${resolved.abandoned}` : ''}${resolved.cancelled ? ` · 取消 ${resolved.cancelled}` : ''}`}
           </span>
         </header>
         <div
@@ -294,10 +301,14 @@ export default function TaskStatsView({
                       d.status === 'done'
                         ? '已完成'
                         : d.status === 'missed'
-                          ? '未完成'
-                          : d.status === 'open'
-                            ? '进行中'
-                            : '无安排'
+                          ? '已错过'
+                          : d.status === 'abandoned'
+                            ? '已放弃'
+                            : d.status === 'cancelled'
+                              ? '已取消（不计分母）'
+                              : d.status === 'open'
+                                ? '进行中'
+                                : '无安排'
                     return (
                       <span
                         key={d.date}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
-  compareTasks, isUnplanned, isDueThisWeek, isDueToday, isOverdue, matchesTaskView, nextRecurrenceDueAt, remindAtFromChoice, resolveDefaultTaskKind, sortTasks, TASK_PRIORITY_ORDER, validateTaskChecklist
+  compareTasks, isTaskActive, isTaskClosed, isUnplanned, isDueThisWeek, isDueToday, isOverdue, matchesTaskView, nextRecurrenceDueAt, normalizeTaskStatus, remindAtFromChoice, resolveDefaultTaskKind, sortTasks, TASK_PRIORITY_ORDER, TASK_STATUS_LABELS, TASK_STATUSES, validateTaskChecklist
 } from './tasks'
 import type { RemindChoiceId, TaskGroup, TaskProject, TaskRecord, TaskView } from './tasks'
 import { matchesTaskSchedule, taskScheduleBounds } from './tasks'
@@ -306,5 +306,42 @@ describe('resolveDefaultTaskKind 三级默认任务类型继承', () => {
 
   test('兼容旧 excludeFromUnplanned=true 清单，自动回落为 idea', () => {
     expect(resolveDefaultTaskKind('p-legacy', projects, groups)).toBe('idea')
+  })
+})
+
+describe('task status lifecycle helpers (6-state slim model)', () => {
+  test('classifies active vs closed statuses accurately', () => {
+    expect(TASK_STATUSES).toEqual(['open', 'in_progress', 'waiting', 'done', 'abandoned', 'cancelled'])
+    expect(TASK_STATUS_LABELS.abandoned).toBe('已放弃')
+    expect(TASK_STATUS_LABELS.cancelled).toBe('已取消')
+    expect(isTaskActive(base({ status: 'open' }))).toBe(true)
+    expect(isTaskActive(base({ status: 'in_progress' }))).toBe(true)
+    expect(isTaskActive(base({ status: 'waiting' }))).toBe(true)
+    expect(isTaskActive(base({ status: 'done' }))).toBe(false)
+    expect(isTaskClosed(base({ status: 'done' }))).toBe(true)
+    expect(isTaskClosed(base({ status: 'abandoned' }))).toBe(true)
+    expect(isTaskClosed(base({ status: 'cancelled' }))).toBe(true)
+    expect(normalizeTaskStatus('waiting')).toBe('waiting')
+    expect(normalizeTaskStatus('unknown')).toBe('open')
+  })
+
+  test('overdue, unplanned, and schedule matching respect active and closed families', () => {
+    const now = new Date('2026-09-14T15:00:00').getTime()
+    const yesterday = new Date('2026-09-13T18:00:00').getTime()
+    const todayNoon = new Date('2026-09-14T12:00:00').getTime()
+
+    expect(isOverdue(base({ status: 'in_progress', dueAt: yesterday }), now)).toBe(true)
+    expect(isOverdue(base({ status: 'waiting', dueAt: yesterday }), now)).toBe(true)
+    expect(isOverdue(base({ status: 'abandoned', dueAt: yesterday }), now)).toBe(false)
+    expect(isOverdue(base({ status: 'cancelled', dueAt: yesterday }), now)).toBe(false)
+
+    expect(isUnplanned(base({ status: 'in_progress' }))).toBe(true)
+    expect(isUnplanned(base({ status: 'waiting' }))).toBe(true)
+    expect(isUnplanned(base({ status: 'abandoned' }))).toBe(false)
+    expect(isUnplanned(base({ status: 'cancelled' }))).toBe(false)
+
+    expect(matchesTaskSchedule(base({ status: 'abandoned', completedAt: todayNoon }), 'today', now)).toBe(true)
+    expect(matchesTaskSchedule(base({ status: 'cancelled', completedAt: todayNoon }), 'today', now)).toBe(true)
+    expect(matchesTaskSchedule(base({ status: 'abandoned', completedAt: yesterday }), 'today', now)).toBe(false)
   })
 })

@@ -10,7 +10,7 @@ export function dashboardDays(range: DashboardRange, now = Date.now()) {
     return { date: localDayKey(start), from: start.getTime(), to: end.getTime() }
   })
 }
-export type HabitDayStatus = 'done' | 'missed' | 'open' | 'none'
+export type HabitDayStatus = 'done' | 'missed' | 'abandoned' | 'cancelled' | 'open' | 'none'
 
 export interface HabitSeriesStat {
   seriesId: string
@@ -18,6 +18,8 @@ export interface HabitSeriesStat {
   projectId: string | null
   completed: number
   missed: number
+  abandoned?: number
+  cancelled?: number
   total: number
   rate: number
   streak: number
@@ -26,6 +28,10 @@ export interface HabitSeriesStat {
 
 export interface TaskStatistics {
   open: number; done: number; completed: number
+  inProgress?: number
+  waiting?: number
+  abandoned?: number
+  cancelled?: number
   missed?: number
   days: { date: string; completed: number }[]
   habits?: HabitSeriesStat[]

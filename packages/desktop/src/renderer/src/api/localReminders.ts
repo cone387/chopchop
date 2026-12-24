@@ -1,4 +1,5 @@
 import {
+  isTaskActive,
   validateReminderIntervalMinutes,
   validateSnoozeMinutes,
   type PersistentReminder,
@@ -91,7 +92,7 @@ export function tickLocalReminders(
   const interval = Math.max(1, Math.min(1440, Math.round(defaultIntervalMinutes) || 5))
   const records = readRecords(scope)
   const byId = new Map(records.map(r => [r.id, r]))
-  const openMap = new Map(openTasks.filter(t => t.status === 'open').map(t => [t.id, t]))
+  const openMap = new Map(openTasks.filter(t => isTaskActive(t)).map(t => [t.id, t]))
   let changed = false
 
   // 1. Discover newly due unfired reminders from open tasks and their open checklist items.

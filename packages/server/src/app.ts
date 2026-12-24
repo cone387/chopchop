@@ -18,6 +18,8 @@ import {
   type TaskParseRequest,
   type TaskSelectFieldInput,
   type TaskSelectFieldUpdateInput,
+  type TaskStatus,
+  type TaskStatusScope,
   type TaskUISettings,
   type TaskUpdateInput,
   type TaskViewInput
@@ -346,6 +348,18 @@ export async function createChopChopApp(options: {
     const task = await taskStore.reopen(req.authUser!.id, id)
     broadcastTasksChanged(req.authUser!.id)
     return task
+  })
+
+  app.post('/api/tasks/:id/status', { preHandler: requireAuth }, async req => {
+    const { id } = req.params as { id: string }
+    const body = (req.body as { status?: TaskStatus; scope?: TaskStatusScope }) ?? {}
+    const scope: TaskStatusScope = body.scope === 'series' ? 'series' : 'single'
+    const result = await taskStore.setStatus(req.authUser!.id, id, body.status as TaskStatus, { scope })
+    if (result.task.status === 'done' || result.task.status === 'abandoned' || result.task.status === 'cancelled') {
+      await broadcastRemindersChanged(req.authUser!.id)
+    }
+    broadcastTasksChanged(req.authUser!.id)
+    return result
   })
 
   app.delete('/api/tasks/:id', { preHandler: requireAuth }, async req => {

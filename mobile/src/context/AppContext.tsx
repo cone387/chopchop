@@ -139,6 +139,11 @@ interface AppContextValue {
   updateTask: (id: string, input: TaskUpdateInput) => Promise<TaskRecord>;
   completeTask: (id: string) => Promise<void>;
   reopenTask: (id: string) => Promise<void>;
+  setTaskStatus: (
+    id: string,
+    status: import('@chopchop/shared').TaskStatus,
+    scope?: import('@chopchop/shared').TaskStatusScope
+  ) => Promise<void>;
   deleteTask: (id: string, mode?: 'default' | 'single' | 'series') => Promise<void>;
   toggleChecklistItem: (taskId: string, itemId: string, done: boolean) => Promise<void>;
   completeOverdueSeries: (seriesId: string, ids: string[]) => Promise<void>;
@@ -194,7 +199,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [serverUrl, setServerUrl] = useState('https://chop.cone387.top');
+  const [serverUrl, setServerUrl] = useState('https://gochopchop.com');
   const [oidcConfigured, setOidcConfigured] = useState(true);
   const [devAuthBypass, setDevAuthBypass] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
@@ -287,6 +292,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return {};
       case 'reopenTask':
         await apiClient.reopenTask(mutation.taskId);
+        return {};
+      case 'setTaskStatus':
+        await apiClient.setTaskStatus(mutation.taskId, mutation.status, mutation.scope ?? 'single');
         return {};
       case 'deleteTask':
         await apiClient.deleteTask(mutation.taskId);
@@ -923,6 +931,101 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [queueOfflineMutation, refreshAll]);
 
+  const setTaskStatus = useCallback(
+    async (
+      id: string,
+      status: import('@chopchop/shared').TaskStatus,
+      scope: import('@chopchop/shared').TaskStatusScope = 'single'
+    ) => {
+      const isClosed = status === 'done' || status === 'abandoned' || status === 'cancelled';
+      if (status === 'done') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+
+      const prevOpen = tasksRef.current;
+      const prevDone = doneTasksRef.current;
+      const openTarget = prevOpen.find(t => t.id === id);
+      const doneTarget = prevDone.find(t => t.id === id);
+      const target = openTarget ?? doneTarget;
+      const now = Date.now();
+
+      if (target) {
+        if (isClosed) {
+          if (scope === 'series' && target.recurrenceSeriesId) {
+            const sid = target.recurrenceSeriesId;
+            const affected = prevOpen.filter(t => t.recurrenceSeriesId === sid || t.id === id);
+            const affectedIds = new Set(affected.map(t => t.id));
+            setTasks(curr => curr.filter(t => !affectedIds.has(t.id)));
+            setDoneTasks(curr => [
+              ...affected.map(t => ({ ...t, status, completedAt: t.completedAt ?? now, updatedAt: now })),
+              ...curr.filter(t => !affectedIds.has(t.id)),
+            ]);
+            setTotalDone(c => c + affected.filter(t => t.id !== doneTarget?.id).length);
+          } else {
+            const closedTask: TaskRecord = {
+              ...target,
+              status,
+              completedAt: openTarget ? now : (target.completedAt ?? now),
+              updatedAt: now,
+            };
+            setTasks(curr => curr.filter(t => t.id !== id));
+            setDoneTasks(curr => [closedTask, ...curr.filter(t => t.id !== id)]);
+            if (openTarget) setTotalDone(c => c + 1);
+          }
+        } else {
+          const activeTask: TaskRecord = { ...target, status, completedAt: null, updatedAt: now };
+          if (doneTarget) {
+            setDoneTasks(curr => curr.filter(t => t.id !== id));
+            setTasks(curr => [activeTask, ...curr.filter(t => t.id !== id)]);
+            setTotalDone(c => Math.max(0, c - 1));
+          } else {
+            setTasks(curr => curr.map(t => (t.id === id ? activeTask : t)));
+          }
+        }
+      }
+
+      try {
+        const res = await apiClient.setTaskStatus(id, status, scope);
+        if (isClosed) {
+          setTasks(curr => curr.filter(t => t.id !== id));
+          setDoneTasks(curr => [res.task, ...curr.filter(t => t.id !== id)]);
+          if (res.next) {
+            setTasks(curr => [res.next!, ...curr.filter(t => t.id !== res.next!.id)]);
+          }
+          if (scope === 'series') {
+            void refreshAll(true);
+          }
+        } else {
+          setDoneTasks(curr => curr.filter(t => t.id !== id));
+          setTasks(curr =>
+            curr.some(t => t.id === id)
+              ? curr.map(t => (t.id === id ? res.task : t))
+              : [res.task, ...curr]
+          );
+        }
+      } catch (err) {
+        if (isNetworkError(err)) {
+          await queueOfflineMutation({
+            id: createMutationId(),
+            createdAt: Date.now(),
+            type: 'setTaskStatus',
+            taskId: id,
+            status,
+            scope,
+          });
+          return;
+        }
+        setTasks(prevOpen);
+        setDoneTasks(prevDone);
+        setError(err instanceof Error ? err.message : '更新任务状态失败');
+        void refreshAll(true);
+      }
+    },
+    [queueOfflineMutation, refreshAll]
+  );
+
   const deleteTask = useCallback(async (id: string, mode?: 'default' | 'single' | 'series') => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setTasks(curr => curr.filter(t => t.id !== id));
@@ -1236,6 +1339,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateTask,
       completeTask,
       reopenTask,
+      setTaskStatus,
       deleteTask,
       toggleChecklistItem,
       completeOverdueSeries,
@@ -1312,6 +1416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateTask,
       completeTask,
       reopenTask,
+      setTaskStatus,
       deleteTask,
       toggleChecklistItem,
       completeOverdueSeries,

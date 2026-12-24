@@ -9,7 +9,7 @@ import TaskFieldEditor, { type EditableTaskField } from './TaskFieldEditor'
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react'
 import type { DashboardRange, TaskDueRange, TaskGroup, TaskKind, TaskPriority, TaskProject, TaskRecord, TaskSelectField, TaskSelectFieldUpdateInput, TaskSortMode, TaskView, TaskUpdateInput } from '@chopchop/shared'
-import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_KIND_LABELS, TASK_SORT_LABELS, compareTasks, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, repeatRuleFor, resolveDefaultTaskKind, resolveEffectiveGroupId, sortTasks, taskScheduleBounds } from '@chopchop/shared'
+import { DUE_RANGE_LABELS, PRIORITY_LABELS, TASK_KIND_LABELS, TASK_SORT_LABELS, compareTasks, isTaskActive, isTaskActiveStatus, isTaskClosed, isTaskClosedStatus, isUnplanned, isOverdue, matchesTaskKeyword, matchesTaskSchedule, matchesTaskView, parseTaskLocally, repeatRuleFor, resolveDefaultTaskKind, resolveEffectiveGroupId, sortTasks, taskScheduleBounds } from '@chopchop/shared'
 import TasksBoard, { groupTasks, type BoardGroupMode } from './TasksBoard'
 import TaskStatsView from './TaskStatsView'
 import { useModalFocusTrap } from '../common/useModalFocusTrap'
@@ -162,7 +162,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const exitOnComplete = effectiveStatus === 'open'
   const exitOnReopen = effectiveStatus === 'done'
   const checkTodayClearedRef = useRef<(completedTask: TaskRecord, delayMs: number) => void>(() => {})
-  const { actionLock, actionPending, performAction, complete, reopen, remove, completingTasks, reopeningTasks } = useTaskCommands({
+  const { actionLock, actionPending, performAction, complete, reopen, setStatus, remove, completingTasks, reopeningTasks } = useTaskCommands({
     reload: (silent?: boolean) => reloadRef.current(silent), changeSeq, tasks, setTasks, doneTasks, setDoneTasks, exitOnComplete, exitOnReopen,
     onTaskCompleted: (task, delayMs) => checkTodayClearedRef.current(task, delayMs),
     onError: setError, onNotice: showNotice, confirm
@@ -207,11 +207,11 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     const prevTasks = tasks
     const prevDone = doneTasks
     const apply = (list: TaskRecord[]) => list.map(item => item.id === task.id ? { ...item, priority, updatedAt: Date.now() } : item)
-    if (task.status === 'done') setDoneTasks(apply)
+    if (isTaskClosed(task)) setDoneTasks(apply)
     else setTasks(apply)
     void window.electronAPI.tasks.update(task.id, { priority, expectedUpdatedAt: task.updatedAt })
       .then(saved => {
-        if (saved.status === 'done') setDoneTasks(current => current.map(item => item.id === saved.id ? saved : item))
+        if (isTaskClosed(saved)) setDoneTasks(current => current.map(item => item.id === saved.id ? saved : item))
         else setTasks(current => current.map(item => item.id === saved.id ? saved : item))
       })
       .catch(reason => {
@@ -335,7 +335,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       let overdueCount = 0
       let unplannedCount = 0
       for (const t of tasks) {
-        if (t.status !== 'open') continue
+        if (!isTaskActive(t)) continue
         if (t.projectId && archivedIds.has(t.projectId)) continue
         if (isOverdue(t, ts)) {
           overdueCount += 1
@@ -357,8 +357,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       return view ? matchesTaskView(task, view, now, projects) : false
     }
     if (target === 'today' || target === 'tomorrow' || target === 'week' || target === 'nextWeek') return matchesTaskSchedule(task, target, now)
-    // Other scopes keep their existing date filters when browsing completed tasks.
-    if (task.status === 'done') task = { ...task, status: 'open' }
+    // Other scopes keep their existing date filters when browsing closed tasks.
+    if (isTaskClosed(task)) task = { ...task, status: 'open' }
     if (target === 'overdue') return isOverdue(task, now)
     if (target === 'unplanned') {
       if (!isUnplanned(task)) return false
@@ -387,13 +387,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   // Recheck the current scope while its paginated history request is still in flight.
   const doneVisible = effectiveStatus !== 'open' ? doneTasksForView.filter(task => matchesKeywordAndFilter(task) &&
     (selection === 'done' || matchesSelection(task, selection))) : []
-  const todayRemainingOpen = tasks.filter(task => task.status === 'open' && !(task.id in completingTasks) && matchesSelection(task, 'today')).length
+  const todayRemainingOpen = tasks.filter(task => isTaskActive(task) && !(task.id in completingTasks) && matchesSelection(task, 'today')).length
   checkTodayClearedRef.current = (completedTask, delayMs) => {
     if (selection !== 'today' || query.trim() || filterCount > 0) return
     const remaining = tasks.filter(task =>
       task.id !== completedTask.id &&
       !(task.id in completingTasks) &&
-      task.status === 'open' &&
+      isTaskActive(task) &&
       matchesSelection(task, 'today')
     ).length
     if (remaining === 0) {
@@ -432,13 +432,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const countFor = (target: Selection) => {
     if (target === 'done') return selection === 'done' && (Boolean(keyword) || filterCount > 0) ? matchedDone : totalDone
     const scope = target === navigationSelection ? selection : target
-    return tasks.filter(task => task.status === 'open' && matchesKeywordAndFilter(task) && matchesSelection(task, scope)).length
+    return tasks.filter(task => isTaskActive(task) && matchesKeywordAndFilter(task) && matchesSelection(task, scope)).length
   }
   const boardGroupMode: BoardGroupMode = groupMode === 'field' && !fields.some(field => field.id === groupFieldId) ? 'priority' : groupMode
 
   const { draft, setDraft, busy, setBusy, taskDialogRef, submitDraft } = useTaskDrafts({ active, preferences, menusRef,
     fields, projectBusy, selection, effectiveStatus, matchesKeywordAndFilter, matchesSelection,
-    reload: () => reloadRef.current(), onError: setError, onNotice: showNotice })
+    reload: () => reloadRef.current(), onError: setError, onNotice: showNotice, confirm })
   useEffect(() => {
     if (!active || (!draft && !viewDraft && !fieldsOpen && !manageViewsOpen)) return
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -955,7 +955,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   const groupingProjects = [...orderedProjects, ...projects.filter(project => !orderedProjects.some(item => item.id === project.id))]
   const listColumns = layoutOrder.sort(columnOrderScope, groupTasks(listTasks, groupingProjects, fields, boardGroupMode, groupFieldId, now, customGroups, doneCounts, weekPeriod), column => column.key)
     .filter(column => !hideEmptyGroups || (boardGroupMode === 'custom' && Boolean(column.key)) || column.totalCount > 0 || column.tasks.length > 0)
-    .map(column => boardGroupMode === 'status' && column.key === 'done' && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', now) } : column)
+    .map(column => boardGroupMode === 'status' && isTaskClosedStatus(column.key) && sortMode !== 'manual' ? { ...column, tasks: sortTasks(column.tasks, 'completed', now) } : column)
   const columnIds = listColumns.map(column => column.key)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [favoriteSaving, setFavoriteSaving] = useState<string[]>([])
@@ -1201,13 +1201,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
       ...(plan.patch.startAt !== undefined ? { startAt: plan.patch.startAt } : {}),
       customFields: nextCustomFields,
       status: nextStatus,
-      completedAt: nextStatus === 'done' ? (task.completedAt ?? Date.now()) : null,
+      completedAt: isTaskClosedStatus(nextStatus) ? (task.completedAt ?? Date.now()) : null,
       updatedAt: Date.now()
     }
     const mutatesRecord = (plan.status && plan.status !== task.status) || Object.keys(plan.patch).length > 0
     if (mutatesRecord) {
-      setTasks(current => [...current.filter(item => item.id !== id), ...(optimistic.status === 'open' ? [optimistic] : [])])
-      setDoneTasks(current => [...current.filter(item => item.id !== id), ...(optimistic.status === 'done' ? [optimistic] : [])])
+      setTasks(current => [...current.filter(item => item.id !== id), ...(isTaskActive(optimistic) ? [optimistic] : [])])
+      setDoneTasks(current => [...current.filter(item => item.id !== id), ...(isTaskClosed(optimistic) ? [optimistic] : [])])
     }
     preferences.update(selection, current => ({ ...current, sortMode: 'manual',
       taskOrder: moveTaskInOrder(current.sortMode === 'manual' ? current.taskOrder : visibleIds, visibleIds, id, target, after),
@@ -1218,13 +1218,13 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
     try {
       let saved = task
       if (plan.status && plan.status !== task.status) {
-        saved = await window.electronAPI.tasks[plan.status === 'done' ? 'complete' : 'reopen'](id)
+        saved = await window.electronAPI.tasks.setStatus(id, plan.status, { scope: 'single' })
       } else if (Object.keys(plan.patch).length) {
         saved = await window.electronAPI.tasks.update(id, plan.patch)
       }
       if (saved && saved !== task && 'id' in saved) {
-        setTasks(current => [...current.filter(item => item.id !== id), ...(saved.status === 'open' ? [saved] : [])])
-        setDoneTasks(current => [...current.filter(item => item.id !== id), ...(saved.status === 'done' ? [saved] : [])])
+        setTasks(current => [...current.filter(item => item.id !== id), ...(isTaskActive(saved) ? [saved] : [])])
+        setDoneTasks(current => [...current.filter(item => item.id !== id), ...(isTaskClosed(saved) ? [saved] : [])])
       }
     } catch (reason) {
       setTasks(prevTasks)
@@ -1335,7 +1335,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   }
 
   const bulkComplete = () => {
-    const openTargets = selectedRecords.filter(t => t.status !== 'done')
+    const openTargets = selectedRecords.filter(t => isTaskActive(t))
     if (openTargets.length === 0) return
     void runBulkAction(`已批量完成 ${openTargets.length} 项任务。`, async () => {
       await Promise.all(openTargets.map(t => window.electronAPI.tasks.complete(t.id)))
@@ -1343,7 +1343,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
   }
 
   const bulkPostponeTomorrow = () => {
-    const openTargets = selectedRecords.filter(t => t.status !== 'done')
+    const openTargets = selectedRecords.filter(t => isTaskActive(t))
     if (openTargets.length === 0) return
     const [dayStart] = taskScheduleBounds('tomorrow', Date.now())
     const targetDay = new Date(dayStart)
@@ -1684,8 +1684,8 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             </details>}
           </div>
           {selection !== 'done' && <details className="tasks-tool-menu">
-            <summary aria-label="任务完成状态" title={`状态：${effectiveStatus === 'open' ? '未完成' : effectiveStatus === 'done' ? '已完成' : '全部任务'}`} data-active={effectiveStatus !== 'open' || undefined}><TaskIcon name="done" /><span>{effectiveStatus === 'open' ? '未完成' : effectiveStatus === 'done' ? '已完成' : '全部任务'}</span></summary>
-            <div className="tasks-item-menu-popover tasks-tool-popover">{(['open', 'done', 'all'] as const).map(status => <button type="button" key={status} aria-current={effectiveStatus === status || undefined} onClick={() => setStatusFilter(status)}>{status === 'open' ? '未完成' : status === 'done' ? '已完成' : '全部任务'}</button>)}</div>
+            <summary aria-label="任务完成状态" title={`状态：${effectiveStatus === 'open' ? '未结束' : effectiveStatus === 'done' ? '已结束（完成/放弃/取消）' : '全部任务'}`} data-active={effectiveStatus !== 'open' || undefined}><TaskIcon name="done" /><span>{effectiveStatus === 'open' ? '未结束' : effectiveStatus === 'done' ? '已结束' : '全部任务'}</span></summary>
+            <div className="tasks-item-menu-popover tasks-tool-popover">{(['open', 'done', 'all'] as const).map(status => <button type="button" key={status} aria-current={effectiveStatus === status || undefined} onClick={() => setStatusFilter(status)}>{status === 'open' ? '未结束' : status === 'done' ? '已结束' : '全部任务'}</button>)}</div>
           </details>}
           <details className="tasks-tool-menu tasks-filter-menu">
             <summary aria-label="筛选任务" title="筛选任务" data-active={filterCount > 0 || undefined}><TaskIcon name="filter" /><span>筛选</span>{filterCount > 0 && <span className="tasks-tool-badge">{filterCount}</span>}</summary>
@@ -2107,6 +2107,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             onEdit={task => setDraft(draftFromTask(task))}
             onComplete={complete}
             onReopen={reopen}
+            onSetStatus={(id, status, scope) => void setStatus(id, status, scope)}
             onPostpone={postponeTask}
             onPriority={setTaskPriority}
             onDuplicate={duplicateTask}
@@ -2115,9 +2116,9 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
             reopeningTasks={reopeningTasks}
             reopeningMode={reopeningMode}
             highlightedTaskId={highlightedTaskId}
-            onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
+            onCreate={(patch, groupId) => { setError(''); setDraft({ ...createDraft(patch), ...(boardGroupMode === 'status' && isTaskActiveStatus(groupId) ? { status: groupId } : {}), displayGroupId: boardGroupMode === 'custom' ? groupId : '' }) }}
             onEditField={editField} onMove={persistTaskMove} />
-        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect: toggleTaskSelection, onRangeSelect: rangeSelectTask, taskRefs, actionPending, complete, reopen, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
+        : (!listIsEmpty || (listGrouped && boardGroupMode === 'custom' && customGroups.length > 0)) && <TaskList model={{ renderOverdueCount, listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect: toggleTaskSelection, onRangeSelect: rangeSelectTask, taskRefs, actionPending, complete, reopen, setStatus, remove, onPostpone: postponeTask, onPriority: setTaskPriority, onDuplicate: duplicateTask, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit: task => setDraft(draftFromTask(task)) }} />}
       {hasMoreDone && <div ref={loadMoreRef} className="tasks-load-more-sentinel" aria-hidden="true" />}
     </section>
     {selectedRecords.length > 0 && !isBoardMode && !isStatsMode && (
@@ -2127,7 +2128,7 @@ export default function TasksView({ active, focusTaskId, searchRequest, conversi
           {selectedTaskIds.size === listTasks.length ? '取消全选' : '全选'}
         </button>
         <span className="tasks-bulk-sep" aria-hidden="true" />
-        {selectedRecords.some(t => t.status !== 'done') && (
+        {selectedRecords.some(t => isTaskActive(t)) && (
           <>
             <button type="button" className="tasks-bulk-btn is-primary" disabled={bulkBusy} onClick={bulkComplete}>
               完成

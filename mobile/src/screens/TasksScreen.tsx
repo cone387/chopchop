@@ -20,7 +20,15 @@ import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { PRIORITY_LABELS, type TaskPriority, type TaskRecord } from '@chopchop/shared';
+import {
+  isTaskActive,
+  isTaskClosed,
+  PRIORITY_LABELS,
+  TASK_STATUS_LABELS,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
+} from '@chopchop/shared';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import TaskRow from '../components/TaskRow';
@@ -81,6 +89,7 @@ export default function TasksScreen() {
     updateTask,
     completeTask,
     reopenTask,
+    setTaskStatus,
     deleteTask,
     toggleChecklistItem,
     completeOverdueSeries,
@@ -241,7 +250,7 @@ export default function TasksScreen() {
   const activeProject = activeProjectId ? projectMap.get(activeProjectId) ?? null : null;
 
   const todayOpenCount = useMemo(
-    () => tasks.filter(t => t.status === 'open' && matchesSelection(t, 'today', projects, views)).length,
+    () => tasks.filter(t => isTaskActive(t) && matchesSelection(t, 'today', projects, views)).length,
     [tasks, projects, views]
   );
 
@@ -249,7 +258,7 @@ export default function TasksScreen() {
     const now = Date.now();
     const dayStart = startOfDay(now);
     const dayEnd = endOfDay(now);
-    return doneTasks.filter(t => t.completedAt != null && t.completedAt >= dayStart && t.completedAt <= dayEnd).length;
+    return doneTasks.filter(t => t.status === 'done' && t.completedAt != null && t.completedAt >= dayStart && t.completedAt <= dayEnd).length;
   }, [doneTasks]);
 
   const todayTotalCount = todayOpenCount + todayDoneCount;
@@ -364,7 +373,7 @@ export default function TasksScreen() {
   };
 
   const handleToggleTask = (task: TaskRecord) => {
-    if (task.status === 'done') {
+    if (isTaskClosed(task)) {
       void reopenTask(task.id);
       return;
     }
@@ -376,6 +385,40 @@ export default function TasksScreen() {
     if (wasLastToday) setTodayCelebrated(true);
     showUndoToast(`已完成「${task.title}」`, () => {
       void reopenTask(task.id);
+    });
+  };
+
+  const handleSetTaskStatus = (task: TaskRecord, nextStatus: TaskStatus) => {
+    if (task.status === nextStatus) return;
+    const prevStatus = task.status;
+    const isAbandonOrCancel = nextStatus === 'abandoned' || nextStatus === 'cancelled';
+    if (isAbandonOrCancel && task.recurrence !== 'none' && isTaskActive(task)) {
+      const actionLabel = nextStatus === 'abandoned' ? '放弃' : '取消';
+      Alert.alert(`${actionLabel}重复任务`, `请选择${actionLabel}「${task.title}」的方式`, [
+        { text: '取消操作', style: 'cancel' },
+        {
+          text: `仅${actionLabel}这一次`,
+          onPress: () => {
+            void setTaskStatus(task.id, nextStatus, 'single');
+            showUndoToast(`已将「${task.title}」标记为${TASK_STATUS_LABELS[nextStatus]}`, () => {
+              void setTaskStatus(task.id, prevStatus, 'single');
+            });
+          },
+        },
+        {
+          text: `${actionLabel}整个系列`,
+          style: 'destructive',
+          onPress: () => {
+            void setTaskStatus(task.id, nextStatus, 'series');
+            showUndoToast(`已将「${task.title}」整个系列标记为${TASK_STATUS_LABELS[nextStatus]}`);
+          },
+        },
+      ]);
+      return;
+    }
+    void setTaskStatus(task.id, nextStatus, 'single');
+    showUndoToast(`已将「${task.title}」设为${TASK_STATUS_LABELS[nextStatus]}`, () => {
+      void setTaskStatus(task.id, prevStatus, 'single');
     });
   };
 
@@ -443,7 +486,7 @@ export default function TasksScreen() {
   };
 
   const handleConfirmDelete = (task: TaskRecord) => {
-    if (task.recurrence !== 'none' && task.status === 'open') {
+    if (task.recurrence !== 'none' && isTaskActive(task)) {
       Alert.alert('删除重复任务', `请选择删除「${task.title}」的方式`, [
         { text: '取消', style: 'cancel' },
         {
@@ -1152,6 +1195,7 @@ export default function TasksScreen() {
         task={quickActionTask}
         onClose={() => setQuickActionTask(null)}
         onToggleComplete={handleToggleTask}
+        onSetStatus={handleSetTaskStatus}
         onPostponeTomorrow={handlePostponeTomorrow}
         onSetPriority={handleSetPriority}
         onDuplicate={handleDuplicateTask}

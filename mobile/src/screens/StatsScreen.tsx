@@ -236,7 +236,7 @@ export default function StatsScreen() {
                 <Text style={[styles.inspectText, { color: selectedDay ? colors.textPrimary : colors.textMuted }]}>
                   {selectedDay
                     ? `${formatDateDetail(selectedDay.date)} · 完成 ${selectedDay.completed} 项`
-                    : `共完成 ${stats?.completed ?? 0} 项 · 点击柱子查看当日明细`}
+                    : `共完成 ${stats?.completed ?? 0} 项${stats?.abandoned ? ` · 放弃 ${stats.abandoned}` : ''}${stats?.cancelled ? ` · 取消 ${stats.cancelled}` : ''} · 点击柱子查看明细`}
                 </Text>
               </View>
 
@@ -351,18 +351,28 @@ export default function StatsScreen() {
                                 backgroundColor:
                                   d.status === 'done'
                                     ? colors.success
-                                    : d.status === 'missed'
+                                    : d.status === 'missed' || d.status === 'abandoned'
                                       ? colors.dangerSoft
-                                      : d.status === 'open'
-                                        ? colors.accentSoft
-                                        : colors.bgSecondary,
+                                      : d.status === 'cancelled'
+                                        ? colors.bgSecondary
+                                        : d.status === 'open'
+                                          ? colors.accentSoft
+                                          : colors.bgSecondary,
                                 borderColor:
-                                  d.status === 'missed'
+                                  d.status === 'missed' || d.status === 'abandoned'
                                     ? colors.danger
-                                    : d.status === 'open'
-                                      ? colors.accent
-                                      : 'transparent',
-                                borderWidth: d.status === 'missed' || d.status === 'open' ? StyleSheet.hairlineWidth : 0,
+                                    : d.status === 'cancelled'
+                                      ? colors.textMuted
+                                      : d.status === 'open'
+                                        ? colors.accent
+                                        : 'transparent',
+                                borderWidth:
+                                  d.status === 'missed' ||
+                                  d.status === 'abandoned' ||
+                                  d.status === 'cancelled' ||
+                                  d.status === 'open'
+                                    ? StyleSheet.hairlineWidth
+                                    : 0,
                               },
                             ]}
                           />

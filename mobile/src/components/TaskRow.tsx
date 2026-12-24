@@ -14,9 +14,11 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
+  isTaskClosed,
   RECURRENCE_LABELS,
   repeatDescription,
   resolveTaskKind,
+  TASK_STATUS_LABELS,
   type TaskProject,
   type TaskRecord,
   type TaskSelectField,
@@ -91,12 +93,13 @@ export default function TaskRow({
     };
   }, []);
 
-  const isDone = task.status === 'done';
-  const effectiveDone = isDone || localCompleting;
+  const isClosed = isTaskClosed(task);
+  const effectiveDone = isClosed || localCompleting;
+  const effectiveStatus = localCompleting ? 'done' : task.status;
 
   const triggerCompleteWithAnimation = () => {
     if (localCompleting) return;
-    if (reduceMotion || isDone) {
+    if (reduceMotion || isClosed) {
       onToggleComplete();
       return;
     }
@@ -287,13 +290,42 @@ export default function TaskRow({
                 style={[
                   styles.checkbox,
                   {
-                    borderColor: effectiveDone ? colors.success : priorityColor,
-                    backgroundColor: effectiveDone ? colors.success : 'transparent',
+                    borderColor:
+                      effectiveStatus === 'done'
+                        ? colors.success
+                        : effectiveStatus === 'abandoned'
+                          ? colors.danger
+                          : effectiveStatus === 'cancelled'
+                            ? colors.textMuted
+                            : effectiveStatus === 'in_progress'
+                              ? colors.accent
+                              : effectiveStatus === 'waiting'
+                                ? colors.warning
+                                : priorityColor,
+                    backgroundColor:
+                      effectiveStatus === 'done'
+                        ? colors.success
+                        : effectiveStatus === 'abandoned'
+                          ? colors.danger
+                          : effectiveStatus === 'cancelled'
+                            ? colors.textMuted
+                            : effectiveStatus === 'waiting'
+                              ? colors.warningSoft
+                              : 'transparent',
+                    borderStyle: effectiveStatus === 'waiting' ? 'dashed' : 'solid',
                     transform: [{ scale: checkScale }],
                   },
                 ]}
               >
-                {effectiveDone ? <Ionicons name="checkmark" size={14} color="#FFFFFF" /> : null}
+                {effectiveStatus === 'done' ? (
+                  <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+                ) : effectiveStatus === 'abandoned' ? (
+                  <Ionicons name="close" size={14} color="#FFFFFF" />
+                ) : effectiveStatus === 'cancelled' ? (
+                  <Ionicons name="remove" size={14} color="#FFFFFF" />
+                ) : effectiveStatus === 'in_progress' ? (
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.accent }} />
+                ) : null}
               </Animated.View>
             </Pressable>
           </View>
@@ -340,6 +372,31 @@ export default function TaskRow({
             ) : null}
 
             <View style={styles.metaRow}>
+              {task.status === 'in_progress' ? (
+                <View style={[styles.pill, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[styles.pillText, { color: colors.accent, fontWeight: '700' }]}>
+                    {TASK_STATUS_LABELS.in_progress}
+                  </Text>
+                </View>
+              ) : task.status === 'waiting' ? (
+                <View style={[styles.pill, { backgroundColor: colors.warningSoft }]}>
+                  <Text style={[styles.pillText, { color: colors.warning, fontWeight: '700' }]}>
+                    {TASK_STATUS_LABELS.waiting}
+                  </Text>
+                </View>
+              ) : task.status === 'abandoned' ? (
+                <View style={[styles.pill, { backgroundColor: colors.dangerSoft }]}>
+                  <Text style={[styles.pillText, { color: colors.danger, fontWeight: '700' }]}>
+                    {TASK_STATUS_LABELS.abandoned}
+                  </Text>
+                </View>
+              ) : task.status === 'cancelled' ? (
+                <View style={[styles.pill, { backgroundColor: colors.bgSecondary }]}>
+                  <Text style={[styles.pillText, { color: colors.textMuted, fontWeight: '700' }]}>
+                    {TASK_STATUS_LABELS.cancelled}
+                  </Text>
+                </View>
+              ) : null}
               {taskKind === 'habit' ? (
                 <View style={[styles.pill, { backgroundColor: colors.successSoft }]}>
                   <Text style={[styles.pillText, { color: colors.success, fontWeight: '700' }]}>习惯</Text>

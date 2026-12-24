@@ -1,13 +1,17 @@
-import type {
-  AuthUser,
-  TaskCreateInput,
-  TaskGroup,
-  TaskListResult,
-  TaskProject,
-  TaskRecord,
-  TaskSelectField,
-  TaskUpdateInput,
-  TaskView
+import {
+  TASK_STATUS_LABELS,
+  isTaskActiveStatus,
+  type AuthUser,
+  type TaskCreateInput,
+  type TaskGroup,
+  type TaskListResult,
+  type TaskProject,
+  type TaskRecord,
+  type TaskSelectField,
+  type TaskStatus,
+  type TaskStatusScope,
+  type TaskUpdateInput,
+  type TaskView
 } from '@chopchop/shared'
 
 export interface OfflineSnapshot {
@@ -30,6 +34,7 @@ export type OfflineMutation =
   | (MutationBase & { kind: 'update'; taskId: string; patch: TaskUpdateInput; baseUpdatedAt?: number | null })
   | (MutationBase & { kind: 'complete'; taskId: string })
   | (MutationBase & { kind: 'reopen'; taskId: string })
+  | (MutationBase & { kind: 'setStatus'; taskId: string; status: TaskStatus; scope?: TaskStatusScope })
   | (MutationBase & { kind: 'checklist'; taskId: string; itemId: string; done: boolean })
   | (MutationBase & { kind: 'remove'; taskId: string })
 
@@ -255,6 +260,7 @@ export function describeMutation(m: OfflineMutation): string {
     case 'update': return '编辑任务'
     case 'complete': return '完成任务'
     case 'reopen': return '重新打开任务'
+    case 'setStatus': return `改为${TASK_STATUS_LABELS[m.status]}`
     case 'checklist': return m.done ? '勾选子项' : '取消勾选子项'
     case 'remove': return '删除任务'
   }
@@ -267,7 +273,7 @@ export function buildLocalTaskFromCreate(tempId: string, input: TaskCreateInput,
     note: input.note ?? '',
     projectId: input.projectId ?? null,
     priority: input.priority ?? 'medium',
-    status: 'open',
+    status: input.status && isTaskActiveStatus(input.status) ? input.status : 'open',
     startAt: input.startAt ?? null,
     dueAt: input.dueAt ?? null,
     remindAt: input.remindAt ?? (input.reminderTimes?.[0] ?? null),
@@ -311,6 +317,22 @@ export function applyQueueToListResult(base: TaskListResult, queue: OfflineMutat
       if (target) {
         done = done.filter(t => t.id !== m.taskId)
         open = [{ ...target, status: 'open', completedAt: null, updatedAt: m.createdAt }, ...open.filter(t => t.id !== m.taskId)]
+      }
+    } else if (m.kind === 'setStatus') {
+      const fromOpen = open.find(t => t.id === m.taskId)
+      const fromDone = done.find(t => t.id === m.taskId)
+      const target = fromOpen ?? fromDone
+      if (target) {
+        const targetActive = isTaskActiveStatus(m.status)
+        if (targetActive) {
+          done = done.filter(t => t.id !== m.taskId)
+          const updated: TaskRecord = { ...target, status: m.status, completedAt: null, updatedAt: m.createdAt }
+          open = fromOpen ? open.map(t => (t.id === m.taskId ? updated : t)) : [updated, ...open.filter(t => t.id !== m.taskId)]
+        } else {
+          open = open.filter(t => t.id !== m.taskId)
+          const updated: TaskRecord = { ...target, status: m.status, completedAt: fromOpen ? m.createdAt : (target.completedAt ?? m.createdAt), updatedAt: m.createdAt }
+          done = fromDone ? done.map(t => (t.id === m.taskId ? updated : t)) : [updated, ...done.filter(t => t.id !== m.taskId)]
+        }
       }
     } else if (m.kind === 'checklist') {
       const patchChecklist = (t: TaskRecord): TaskRecord =>

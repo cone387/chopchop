@@ -1,5 +1,7 @@
 import {
   isOverdue,
+  isTaskActive,
+  isTaskClosed,
   PRIORITY_LABELS,
   repeatRuleFor,
   resolveDefaultTaskKind,
@@ -105,7 +107,7 @@ export function matchesSelection(
   );
 
   if (selection === 'done') {
-    return task.status === 'done';
+    return isTaskClosed(task);
   }
   if (selection === 'all') {
     return true;
@@ -156,7 +158,9 @@ export function matchesKeyword(task: TaskRecord, keyword: string): boolean {
 export function sortTasks(tasks: TaskRecord[], sortMode: TaskSortMode): TaskRecord[] {
   const copy = [...tasks];
   copy.sort((a, b) => {
-    if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+    const aActive = isTaskActive(a);
+    const bActive = isTaskActive(b);
+    if (aActive !== bActive) return aActive ? -1 : 1;
     if (sortMode === 'due') {
       if (a.dueAt == null && b.dueAt != null) return 1;
       if (a.dueAt != null && b.dueAt == null) return -1;
@@ -219,7 +223,7 @@ export function groupTasks(
     ];
     for (const t of tasks) {
       if (t.dueAt == null) buckets[5].tasks.push(t);
-      else if (t.dueAt < now && t.status === 'open') buckets[0].tasks.push(t);
+      else if (t.dueAt < now && isTaskActive(t)) buckets[0].tasks.push(t);
       else if (t.dueAt <= todayEnd) buckets[1].tasks.push(t);
       else if (t.dueAt <= tomorrowEnd) buckets[2].tasks.push(t);
       else if (t.dueAt <= weekEnd) buckets[3].tasks.push(t);
@@ -290,7 +294,7 @@ export function foldOverdueOccurrences(
     const id = task.recurrenceSeriesId;
     if (
       !id ||
-      task.status !== 'open' ||
+      !isTaskActive(task) ||
       !isOverdue(task, now) ||
       repeatRuleFor(task.recurrence, task.repeatRule)?.basis !== 'scheduled'
     ) {
@@ -303,7 +307,7 @@ export function foldOverdueOccurrences(
 
   const hosts = new Map<string, TaskRecord>();
   const rank = (task: TaskRecord) =>
-    task.id === focusedId ? 0 : task.status === 'done' ? 3 : isOverdue(task, now) ? 2 : 1;
+    task.id === focusedId ? 0 : isTaskClosed(task) ? 3 : isOverdue(task, now) ? 2 : 1;
 
   for (const task of visible) {
     const id = task.recurrenceSeriesId;
@@ -346,7 +350,7 @@ export function getOverdueRecurringGroups(tasks: TaskRecord[], now = Date.now())
   const todayStart = startOfDay(now);
   const bySeries = new Map<string, TaskRecord[]>();
   for (const t of tasks) {
-    if (t.status !== 'open' || !t.recurrenceSeriesId || t.dueAt == null) continue;
+    if (!isTaskActive(t) || !t.recurrenceSeriesId || t.dueAt == null) continue;
     if (t.dueAt < todayStart) {
       const list = bySeries.get(t.recurrenceSeriesId) ?? [];
       list.push(t);
@@ -436,7 +440,7 @@ export function selectionTitle(
     case 'all':
       return '全部任务';
     case 'done':
-      return '已完成';
+      return '已结束';
     default:
       if (selection.startsWith('project:')) {
         const id = selection.slice('project:'.length);

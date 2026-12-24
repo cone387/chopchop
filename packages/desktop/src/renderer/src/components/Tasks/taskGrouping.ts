@@ -1,10 +1,24 @@
-import { PRIORITY_LABELS, taskScheduleBounds, type TaskPriority, type TaskProject, type TaskRecord, type TaskSelectField, type TaskUpdateInput } from '@chopchop/shared'
+import {
+  PRIORITY_LABELS,
+  TASK_STATUS_LABELS,
+  isTaskActive,
+  isTaskClosed,
+  isTaskActiveStatus,
+  isTaskClosedStatus,
+  taskScheduleBounds,
+  type TaskPriority,
+  type TaskProject,
+  type TaskRecord,
+  type TaskSelectField,
+  type TaskStatus,
+  type TaskUpdateInput
+} from '@chopchop/shared'
 import type { TaskDisplayGroup } from './taskViewPreferences'
 
 export type BoardGroupMode = 'priority' | 'due' | 'project' | 'field' | 'custom' | 'status' | 'week' | 'overdue' | 'completed'
 export const GROUP_LABELS: Record<Exclude<BoardGroupMode, 'field'>, string> = {
   priority: '优先级', due: '截止时间', project: '清单', custom: '自定义分组',
-  status: '完成状态', week: '本周日期', overdue: '逾期时长', completed: '完成日期'
+  status: '任务状态', week: '本周日期', overdue: '逾期时长', completed: '结束日期'
 }
 export interface BoardColumn {
   key: string
@@ -27,14 +41,19 @@ const calendarDay = (at: number) => {
 }
 const isSpanning = (task: TaskRecord) => task.startAt != null && (task.dueAt == null || dayKey(task.startAt) !== dayKey(task.dueAt))
 
-/** Null rejects a cross-group move; status transitions must use complete/reopen APIs. */
-export function taskGroupMove(task: TaskRecord, mode: BoardGroupMode, column: BoardColumn, sameColumn: boolean): { patch: TaskUpdateInput; status?: 'open' | 'done' } | null {
+/** Null rejects a cross-group move; status transitions must use setStatus/complete/reopen APIs. */
+export function taskGroupMove(task: TaskRecord, mode: BoardGroupMode, column: BoardColumn, sameColumn: boolean): { patch: TaskUpdateInput; status?: TaskStatus } | null {
   if (column.archived) return null
   if (sameColumn) return { patch: {} }
   if (mode === 'due' || mode === 'overdue' || mode === 'completed') return null
-  if (mode === 'status') return { patch: {}, status: column.key === 'done' ? 'done' : 'open' }
+  if (mode === 'status') {
+    if (isTaskActiveStatus(column.key) || isTaskClosedStatus(column.key)) {
+      return { patch: {}, status: column.key }
+    }
+    return null
+  }
   if (mode === 'week') {
-    if (column.date == null || task.status === 'done' || isSpanning(task)) return null
+    if (column.date == null || isTaskClosed(task) || isSpanning(task)) return null
     const onDate = (at: number) => {
       const original = new Date(at), target = new Date(column.date!)
       target.setHours(original.getHours(), original.getMinutes(), original.getSeconds(), original.getMilliseconds())
@@ -61,7 +80,14 @@ export function groupTasks(tasks: TaskRecord[], projects: TaskProject[], fields:
 
   const columns: BoardColumn[] = []
   if (groupMode === 'status') {
-    columns.push({ key: 'open', label: '未完成', patch: {} }, { key: 'done', label: '已完成', patch: {}, canCreate: false })
+    columns.push(
+      { key: 'open', label: TASK_STATUS_LABELS.open, patch: {} },
+      { key: 'in_progress', label: TASK_STATUS_LABELS.in_progress, patch: {} },
+      { key: 'waiting', label: TASK_STATUS_LABELS.waiting, patch: {} },
+      { key: 'done', label: TASK_STATUS_LABELS.done, patch: {}, canCreate: false, hideEmpty: true },
+      { key: 'abandoned', label: TASK_STATUS_LABELS.abandoned, patch: {}, canCreate: false, hideEmpty: true },
+      { key: 'cancelled', label: TASK_STATUS_LABELS.cancelled, patch: {}, canCreate: false, hideEmpty: true }
+    )
   } else if (groupMode === 'week') {
     const [monday] = taskScheduleBounds(weekPeriod, now)
     for (let index = 0; index < 7; index++) {
@@ -72,7 +98,7 @@ export function groupTasks(tasks: TaskRecord[], projects: TaskProject[], fields:
   } else if (groupMode === 'overdue') {
     for (const [key, label] of [['long', '逾期 8 天及以上'], ['medium', '逾期 4–7 天'], ['short', '逾期 1–3 天'], ['other', '未逾期']]) columns.push({ key, label, patch: {}, canCreate: false, hideEmpty: true })
   } else if (groupMode === 'completed') {
-    for (const [key, label] of [['today', '今天完成'], ['yesterday', '昨天完成'], ['recent', '近 7 天完成'], ['earlier', '更早完成'], ['other', '未完成／无完成日期']]) columns.push({ key, label, patch: {}, canCreate: false, hideEmpty: true })
+    for (const [key, label] of [['today', '今天结束'], ['yesterday', '昨天结束'], ['recent', '近 7 天结束'], ['earlier', '更早结束'], ['other', '未结束／无结束日期']]) columns.push({ key, label, patch: {}, canCreate: false, hideEmpty: true })
   } else if (groupMode === 'priority') {
     for (const priority of ['high', 'medium', 'low'] as TaskPriority[]) {
       columns.push({ key: priority, label: `${PRIORITY_LABELS[priority]}优先级`, patch: { priority } })
@@ -96,17 +122,17 @@ export function groupTasks(tasks: TaskRecord[], projects: TaskProject[], fields:
   const columnOf = (task: TaskRecord): string | undefined => {
     if (groupMode === 'status') return task.status
     if (groupMode === 'week') {
-      if (task.status !== 'done' && isSpanning(task)) return 'spanning'
-      const at = task.status === 'done' ? task.completedAt : task.startAt ?? task.dueAt
+      if (isTaskActive(task) && isSpanning(task)) return 'spanning'
+      const at = isTaskClosed(task) ? task.completedAt : task.startAt ?? task.dueAt
       const key = at == null ? 'other' : dayKey(at)
       return columns.some(column => column.key === key) ? key : 'other'
     }
     if (groupMode === 'overdue') {
-      const days = task.dueAt == null || task.status === 'done' ? 0 : calendarDay(now) - calendarDay(task.dueAt)
+      const days = task.dueAt == null || isTaskClosed(task) ? 0 : calendarDay(now) - calendarDay(task.dueAt)
       return days >= 8 ? 'long' : days >= 4 ? 'medium' : days >= 1 ? 'short' : 'other'
     }
     if (groupMode === 'completed') {
-      if (task.status !== 'done' || task.completedAt == null) return 'other'
+      if (!isTaskClosed(task) || task.completedAt == null) return 'other'
       const days = calendarDay(now) - calendarDay(task.completedAt)
       return days === 0 ? 'today' : days === 1 ? 'yesterday' : days >= 2 && days < 7 ? 'recent' : 'earlier'
     }
@@ -118,6 +144,6 @@ export function groupTasks(tasks: TaskRecord[], projects: TaskProject[], fields:
     return undefined
   }
   return columns.map(column => ({ ...column, tasks: tasks.filter(task => columnOf(task) === column.key) }))
-    .map(column => ({ ...column, totalCount: doneCounts ? column.tasks.filter(task => task.status === 'open').length + (doneCounts[column.key] ?? 0) : column.tasks.length }))
+    .map(column => ({ ...column, totalCount: doneCounts ? column.tasks.filter(task => isTaskActive(task)).length + (doneCounts[column.key] ?? 0) : column.tasks.length }))
     .filter(column => !column.hideEmpty || column.totalCount > 0)
 }

@@ -50,7 +50,7 @@ type WsEventListener = (event: ServerWsEvent) => void;
 type WsStatusListener = (connected: boolean) => void;
 
 export class ChopChopMobileClient {
-  private serverUrl = 'https://chop.cone387.top';
+  private serverUrl = 'https://gochopchop.com';
   private token: string | null = null;
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -328,6 +328,17 @@ export class ChopChopMobileClient {
 
   async reopenTask(id: string): Promise<TaskRecord> {
     return this.request(`/api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+  }
+
+  async setTaskStatus(
+    id: string,
+    status: import('@chopchop/shared').TaskStatus,
+    scope: import('@chopchop/shared').TaskStatusScope = 'single'
+  ): Promise<{ task: TaskRecord; next?: TaskRecord | null; affectedIds?: string[] }> {
+    return this.request(`/api/tasks/${encodeURIComponent(id)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status, scope }),
+    });
   }
 
   async deleteTask(id: string, mode?: 'default' | 'single' | 'series'): Promise<{ ok: boolean }> {
