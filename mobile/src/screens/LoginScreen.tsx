@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
   KeyboardAvoidingView,
+  Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -17,38 +19,91 @@ import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
 import { getDefaultServerUrl } from '../services/storage';
 
-const HIGHLIGHTS: { icon: keyof typeof Ionicons.glyphMap; title: string; desc: string }[] = [
-  {
-    icon: 'flash-outline',
-    title: '一句话记任务',
-    desc: '「明天下午3点开周会 高优」自动识别时间和优先级',
-  },
-  {
-    icon: 'notifications-outline',
-    title: '持续提醒',
-    desc: '到点持续推送，直到你真正确认或完成',
-  },
-  {
-    icon: 'cloud-done-outline',
-    title: '离线可用，多端同步',
-    desc: '断网照常记录，联网自动与桌面端同步',
-  },
-];
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+type AuthMode = 'password' | 'otp' | 'mfa' | 'register' | 'forgot';
 
 export default function LoginScreen() {
   const { colors } = useTheme();
-  const { serverUrl, updateServerUrl, loginWithOidc, loginWithCode, error, clearError } = useApp();
+  const {
+    serverUrl,
+    updateServerUrl,
+    loginWithPassword,
+    sendLoginOtp,
+    verifyLoginOtp,
+    verifyMfa,
+    registerWithEmail,
+    forgotPassword,
+    loginWithOidc,
+    loginWithCode,
+    error,
+    clearError,
+  } = useApp();
 
   const defaultUrl = getDefaultServerUrl();
   const isCustomInitial = serverUrl !== defaultUrl;
+  const [mode, setMode] = useState<AuthMode>('password');
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
+  const [otpToken, setOtpToken] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [sendingOtp, setSendingOtp] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [mfaToken, setMfaToken] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+
   const [showAdvanced, setShowAdvanced] = useState(isCustomInitial);
   const [selfHosted, setSelfHosted] = useState(isCustomInitial);
   const [urlInput, setUrlInput] = useState(serverUrl);
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [legalAgreed, setLegalAgreed] = useState(false);
+  const [pendingConsentAction, setPendingConsentAction] = useState<(() => void) | null>(null);
 
   const displayError = localError || error;
+  const isPrimaryLogin = mode === 'password' || mode === 'otp';
+  const activeServerUrl = ((selfHosted ? urlInput : defaultUrl).trim().replace(/\/+$/, '')) || defaultUrl;
+
+  const openLegalDoc = (path: '/legal/terms' | '/legal/privacy') => {
+    void Linking.openURL(`${activeServerUrl}${path}`);
+  };
+
+  const requireLegalConsent = (action: () => void) => {
+    if (legalAgreed) {
+      action();
+      return;
+    }
+    setLocalError(null);
+    setPendingConsentAction(() => action);
+  };
+
+  const handleConfirmLegalConsent = () => {
+    const action = pendingConsentAction;
+    setLegalAgreed(true);
+    setPendingConsentAction(null);
+    if (action) action();
+  };
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
+  const switchMode = (next: AuthMode) => {
+    setMode(next);
+    setLocalError(null);
+    setNotice(null);
+    clearError();
+    setPassword('');
+    setOtpCode('');
+    setMfaCode('');
+  };
 
   const ensureActiveServer = async (): Promise<boolean> => {
     const wanted = (selfHosted ? urlInput : defaultUrl).trim().replace(/\/+$/, '');
@@ -62,8 +117,119 @@ export default function LoginScreen() {
     return true;
   };
 
-  const handleOidcLogin = async () => {
+  const runSendOtp = async () => {
     setLocalError(null);
+    setNotice(null);
+    clearError();
+    const trimmed = email.trim();
+    if (!EMAIL_RE.test(trimmed)) {
+      setLocalError('请输入正确的邮箱地址');
+      return;
+    }
+    setSendingOtp(true);
+    try {
+      if (!(await ensureActiveServer())) return;
+      const res = await sendLoginOtp(trimmed);
+      setOtpToken(res.otpToken);
+      setCooldown(res.cooldownSeconds || 60);
+      setNotice('6 位登录验证码已发送到你的邮箱，10 分钟内有效。');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '验证码发送失败，请稍后重试');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleSendOtp = () => {
+    const trimmed = email.trim();
+    if (!EMAIL_RE.test(trimmed)) {
+      setLocalError('请输入正确的邮箱地址');
+      return;
+    }
+    requireLegalConsent(() => { void runSendOtp(); });
+  };
+
+  const runSubmit = async () => {
+    setLocalError(null);
+    setNotice(null);
+    clearError();
+    setBusy(true);
+    try {
+      if (!(await ensureActiveServer())) return;
+      const trimmedEmail = email.trim();
+      if (mode === 'password') {
+        if (!EMAIL_RE.test(trimmedEmail)) {
+          setLocalError('请输入正确的邮箱地址');
+          return;
+        }
+        if (!password) {
+          setLocalError('请输入密码');
+          return;
+        }
+        const res = await loginWithPassword(trimmedEmail, password);
+        if (res.mfaRequired && res.mfaToken) {
+          setMfaToken(res.mfaToken);
+          setMfaCode('');
+          setMode('mfa');
+        }
+      } else if (mode === 'otp') {
+        if (!EMAIL_RE.test(trimmedEmail)) {
+          setLocalError('请输入正确的邮箱地址');
+          return;
+        }
+        if (!otpToken) {
+          setLocalError('请先点击获取邮箱验证码');
+          return;
+        }
+        if (!/^\d{6}$/.test(otpCode.trim())) {
+          setLocalError('请输入 6 位数字验证码');
+          return;
+        }
+        await verifyLoginOtp(otpToken, otpCode.trim());
+      } else if (mode === 'mfa') {
+        if (!mfaCode.trim()) {
+          setLocalError('请输入 6 位动态验证码');
+          return;
+        }
+        await verifyMfa(mfaToken, mfaCode.trim());
+      } else if (mode === 'register') {
+        if (!EMAIL_RE.test(trimmedEmail) || password.length < 8) {
+          setLocalError('请填写正确的邮箱地址和至少 8 位密码');
+          return;
+        }
+        const res = await registerWithEmail({
+          email: trimmedEmail,
+          name: name.trim() || undefined,
+          password,
+        });
+        setNotice(res.message);
+        setPassword('');
+      } else {
+        if (!EMAIL_RE.test(trimmedEmail)) {
+          setLocalError('请输入正确的邮箱地址');
+          return;
+        }
+        const res = await forgotPassword(trimmedEmail);
+        setNotice(res.message);
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '操作失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmit = () => {
+    if (mode === 'mfa' || mode === 'forgot') {
+      void runSubmit();
+      return;
+    }
+    requireLegalConsent(() => { void runSubmit(); });
+  };
+
+  const runOidcLogin = async () => {
+    setLocalError(null);
+    setNotice(null);
     clearError();
     setBusy(true);
     try {
@@ -74,6 +240,10 @@ export default function LoginScreen() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleOidcLogin = () => {
+    requireLegalConsent(() => { void runOidcLogin(); });
   };
 
   const handleCodeLogin = async () => {
@@ -131,24 +301,186 @@ export default function LoginScreen() {
           </View>
 
           <View style={[styles.card, { backgroundColor: colors.bgCard, borderColor: colors.border }]}>
-            <View style={styles.highlights}>
-              {HIGHLIGHTS.map(item => (
-                <View
-                  key={item.title}
-                  style={[styles.highlightRow, { backgroundColor: colors.accentSoft }]}
+            {isPrimaryLogin ? (
+              <View style={[styles.tabs, { backgroundColor: colors.bgInput, borderColor: colors.divider }]}>
+                <Pressable
+                  style={[
+                    styles.tab,
+                    mode === 'password' ? { backgroundColor: colors.bgCard } : null,
+                  ]}
+                  onPress={() => switchMode('password')}
                 >
-                  <Ionicons name={item.icon} size={18} color={colors.accent} style={styles.highlightIcon} />
-                  <View style={styles.flex}>
-                    <Text style={[styles.highlightTitle, { color: colors.textPrimary }]}>
-                      {item.title}
+                  <Text
+                    style={[
+                      styles.tabText,
+                      { color: mode === 'password' ? colors.textPrimary : colors.textSecondary },
+                    ]}
+                  >
+                    账号密码登录
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.tab,
+                    mode === 'otp' ? { backgroundColor: colors.bgCard } : null,
+                  ]}
+                  onPress={() => switchMode('otp')}
+                >
+                  <Text
+                    style={[
+                      styles.tabText,
+                      { color: mode === 'otp' ? colors.textPrimary : colors.textSecondary },
+                    ]}
+                  >
+                    验证码登录
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.resetHeader}>
+                <Text style={[styles.resetTitle, { color: colors.textPrimary }]}>
+                  {mode === 'mfa' ? '两步验证' : mode === 'register' ? '注册账号' : '找回密码'}
+                </Text>
+                <Pressable onPress={() => switchMode('password')}>
+                  <Text style={[styles.subtleLink, { color: colors.textMuted }]}>返回登录</Text>
+                </Pressable>
+              </View>
+            )}
+
+            {mode !== 'mfa' ? (
+              <View style={styles.fieldBlock}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>邮箱</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                  ]}
+                  value={email}
+                  onChangeText={setEmail}
+                  placeholder="name@example.com"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="email-address"
+                />
+              </View>
+            ) : null}
+
+            {mode === 'password' ? (
+              <View style={styles.fieldBlock}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>密码</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                  ]}
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder="请输入密码"
+                  placeholderTextColor={colors.textMuted}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              </View>
+            ) : null}
+
+            {mode === 'otp' ? (
+              <View style={styles.fieldBlock}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>邮箱验证码</Text>
+                <View style={styles.otpRow}>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      styles.flex,
+                      { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                    ]}
+                    value={otpCode}
+                    onChangeText={v => setOtpCode(v.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="6 位数字验证码"
+                    placeholderTextColor={colors.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                  />
+                  <Pressable
+                    style={[
+                      styles.otpBtn,
+                      {
+                        borderColor: colors.border,
+                        backgroundColor: colors.bgInput,
+                        opacity: sendingOtp || cooldown > 0 || !email.trim() ? 0.55 : 1,
+                      },
+                    ]}
+                    disabled={sendingOtp || cooldown > 0 || !email.trim()}
+                    onPress={handleSendOtp}
+                  >
+                    <Text style={[styles.otpBtnText, { color: colors.accent }]}>
+                      {sendingOtp ? '发送中…' : cooldown > 0 ? `${cooldown}s` : '获取验证码'}
                     </Text>
-                    <Text style={[styles.highlightDesc, { color: colors.textSecondary }]}>
-                      {item.desc}
-                    </Text>
-                  </View>
+                  </Pressable>
                 </View>
-              ))}
-            </View>
+              </View>
+            ) : null}
+
+            {mode === 'mfa' ? (
+              <View style={styles.fieldBlock}>
+                <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>身份验证器动态码</Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                  ]}
+                  value={mfaCode}
+                  onChangeText={v => setMfaCode(v.replace(/\s+/g, ''))}
+                  placeholder="请输入 6 位动态验证码"
+                  placeholderTextColor={colors.textMuted}
+                  keyboardType="number-pad"
+                />
+              </View>
+            ) : null}
+
+            {mode === 'register' ? (
+              <>
+                <View style={styles.fieldBlock}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>密码（至少 8 位）</Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                    ]}
+                    value={password}
+                    onChangeText={setPassword}
+                    placeholder="请输入至少 8 位密码"
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                </View>
+
+                <View style={styles.fieldBlock}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>昵称（选填）</Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                    ]}
+                    value={name}
+                    onChangeText={setName}
+                    placeholder="怎么称呼你"
+                    placeholderTextColor={colors.textMuted}
+                    maxLength={64}
+                  />
+                </View>
+              </>
+            ) : null}
+
+            {notice ? (
+              <View style={[styles.noticeBox, { backgroundColor: colors.accentSoft }]}>
+                <Ionicons name="mail-outline" size={16} color={colors.accent} />
+                <Text style={[styles.noticeText, { color: colors.textPrimary }]}>{notice}</Text>
+              </View>
+            ) : null}
 
             {displayError ? (
               <View style={[styles.errorBox, { backgroundColor: colors.dangerSoft }]}>
@@ -162,37 +494,45 @@ export default function LoginScreen() {
                 styles.primaryBtn,
                 { backgroundColor: colors.accent, opacity: pressed || busy ? 0.86 : 1 },
               ]}
-              onPress={handleOidcLogin}
+              onPress={handleSubmit}
               disabled={busy}
             >
               {busy ? (
                 <ActivityIndicator color={colors.onAccent} />
               ) : (
                 <Text style={[styles.primaryBtnText, { color: colors.onAccent }]}>
-                  登录 / 注册
+                  {mode === 'mfa'
+                    ? '验证并登录'
+                    : mode === 'register'
+                    ? '发送验证邮件并注册'
+                    : mode === 'forgot'
+                    ? '发送重置密码邮件'
+                    : '登录'}
                 </Text>
               )}
             </Pressable>
 
-            <Text style={[styles.loginHint, { color: colors.textMuted }]}>
-              将在安全登录页面中完成验证，新用户可直接注册账号。
-            </Text>
-
-            <Pressable
-              style={styles.advancedToggle}
-              onPress={() => setShowAdvanced(v => !v)}
-              accessibilityRole="button"
-              accessibilityState={{ expanded: showAdvanced }}
-            >
-              <Text style={[styles.linkText, { color: colors.textSecondary }]}>
-                {showAdvanced ? '收起高级选项' : '高级选项'}
-              </Text>
-              <Ionicons
-                name={showAdvanced ? 'chevron-up' : 'chevron-down'}
-                size={14}
-                color={colors.textSecondary}
-              />
-            </Pressable>
+            <View style={styles.footerLinks}>
+              {mode !== 'register' ? (
+                <Pressable onPress={() => switchMode('register')}>
+                  <Text style={[styles.subtleLink, { color: colors.textMuted }]}>注册账号</Text>
+                </Pressable>
+              ) : null}
+              {mode !== 'forgot' ? (
+                <>
+                  {mode !== 'register' ? <Text style={[styles.linkDot, { color: colors.textMuted }]}>·</Text> : null}
+                  <Pressable onPress={() => switchMode('forgot')}>
+                    <Text style={[styles.subtleLink, { color: colors.textMuted }]}>忘记密码</Text>
+                  </Pressable>
+                </>
+              ) : null}
+              <Text style={[styles.linkDot, { color: colors.textMuted }]}>·</Text>
+              <Pressable onPress={() => setShowAdvanced(v => !v)}>
+                <Text style={[styles.subtleLink, { color: colors.textMuted }]}>
+                  {showAdvanced ? '收起高级选项' : '高级选项'}
+                </Text>
+              </Pressable>
+            </View>
 
             {showAdvanced ? (
               <View style={[styles.advancedBlock, { borderTopColor: colors.divider }]}>
@@ -237,6 +577,16 @@ export default function LoginScreen() {
                   </View>
                 ) : null}
 
+                <Pressable
+                  style={[styles.secondaryBtn, { borderColor: colors.border }]}
+                  onPress={handleOidcLogin}
+                  disabled={busy}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
+                    使用浏览器 SSO 登录
+                  </Text>
+                </Pressable>
+
                 <View style={styles.fieldBlock}>
                   <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
                     浏览器没有自动跳回？粘贴一次性登录码
@@ -265,7 +615,7 @@ export default function LoginScreen() {
                         opacity: busy || !codeInput.trim() ? 0.55 : 1,
                       },
                     ]}
-                    onPress={handleCodeLogin}
+                    onPress={() => void handleCodeLogin()}
                     disabled={busy || !codeInput.trim()}
                   >
                     <Text
@@ -280,9 +630,73 @@ export default function LoginScreen() {
                 </View>
               </View>
             ) : null}
+
+            <View style={styles.legalRow}>
+              <Pressable
+                style={styles.legalCheck}
+                onPress={() => setLegalAgreed(v => !v)}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: legalAgreed }}
+              >
+                <Ionicons
+                  name={legalAgreed ? 'checkbox' : 'square-outline'}
+                  size={16}
+                  color={legalAgreed ? colors.accent : colors.textMuted}
+                />
+                <Text style={[styles.legalText, { color: colors.textMuted }]}>已阅读并同意</Text>
+              </Pressable>
+              <Pressable onPress={() => openLegalDoc('/legal/terms')}>
+                <Text style={[styles.legalLink, { color: colors.textSecondary }]}>服务条款</Text>
+              </Pressable>
+              <Text style={[styles.legalText, { color: colors.textMuted }]}>与</Text>
+              <Pressable onPress={() => openLegalDoc('/legal/privacy')}>
+                <Text style={[styles.legalLink, { color: colors.textSecondary }]}>隐私政策</Text>
+              </Pressable>
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={Boolean(pendingConsentAction)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPendingConsentAction(null)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setPendingConsentAction(null)}>
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: colors.bgCard, borderColor: colors.border }]}
+            onPress={e => e.stopPropagation()}
+          >
+            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>服务条款与隐私政策</Text>
+            <Text style={[styles.modalDesc, { color: colors.textSecondary }]}>
+              继续使用 ChopChop 前，请阅读并同意
+              <Text style={{ color: colors.accent }} onPress={() => openLegalDoc('/legal/terms')}>
+                《服务条款》
+              </Text>
+              与
+              <Text style={{ color: colors.accent }} onPress={() => openLegalDoc('/legal/privacy')}>
+                《隐私政策》
+              </Text>
+              。
+            </Text>
+            <View style={styles.modalActions}>
+              <Pressable
+                style={[styles.modalBtn, { borderColor: colors.border }]}
+                onPress={() => setPendingConsentAction(null)}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.textPrimary }]}>取消</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.modalBtn, { backgroundColor: colors.accent, borderColor: colors.accent }]}
+                onPress={handleConfirmLegalConsent}
+              >
+                <Text style={[styles.modalBtnText, { color: colors.onAccent }]}>同意并继续</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -297,21 +711,21 @@ const styles = StyleSheet.create({
   },
   brandBlock: {
     alignItems: 'center',
-    marginBottom: 24,
+    marginBottom: 20,
   },
   logo: {
-    width: 72,
-    height: 72,
-    borderRadius: 18,
-    marginBottom: 12,
+    width: 68,
+    height: 68,
+    borderRadius: 16,
+    marginBottom: 10,
   },
   title: {
-    fontSize: 26,
+    fontSize: 25,
     fontWeight: '700',
     letterSpacing: -0.4,
   },
   subtitle: {
-    fontSize: 14,
+    fontSize: 13,
     marginTop: 4,
   },
   card: {
@@ -320,29 +734,62 @@ const styles = StyleSheet.create({
     padding: 18,
     gap: 12,
   },
-  highlights: {
-    gap: 8,
-    marginBottom: 4,
-  },
-  highlightRow: {
+  tabs: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
     borderRadius: 12,
+    borderWidth: 1,
+    padding: 3,
+    gap: 4,
   },
-  highlightIcon: {
-    marginTop: 1,
+  tab: {
+    flex: 1,
+    height: 36,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  highlightTitle: {
-    fontSize: 13,
+  tabText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  resetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
+  resetTitle: {
+    fontSize: 16,
     fontWeight: '700',
   },
-  highlightDesc: {
+  otpRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  otpBtn: {
+    height: 42,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  noticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+  },
+  noticeText: {
+    flex: 1,
     fontSize: 12,
     lineHeight: 17,
-    marginTop: 2,
   },
   errorBox: {
     flexDirection: 'row',
@@ -366,20 +813,20 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
-  loginHint: {
-    fontSize: 12,
-    textAlign: 'center',
-  },
-  advancedToggle: {
+  footerLinks: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 4,
+    gap: 10,
     paddingTop: 4,
   },
-  linkText: {
+  subtleLink: {
     fontSize: 12,
     fontWeight: '500',
+  },
+  linkDot: {
+    fontSize: 12,
+    opacity: 0.55,
   },
   advancedBlock: {
     borderTopWidth: 1,
@@ -396,7 +843,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   fieldBlock: {
-    gap: 7,
+    gap: 6,
   },
   fieldLabel: {
     fontSize: 12,
@@ -406,7 +853,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 12,
-    fontSize: 13,
+    fontSize: 14,
   },
   secondaryBtn: {
     height: 40,
@@ -418,6 +865,66 @@ const styles = StyleSheet.create({
   },
   secondaryBtnText: {
     fontSize: 13,
+    fontWeight: '600',
+  },
+  legalRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingTop: 4,
+  },
+  legalCheck: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  legalText: {
+    fontSize: 11,
+  },
+  legalLink: {
+    fontSize: 11,
+    textDecorationLine: 'underline',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 340,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 20,
+    gap: 12,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  modalDesc: {
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  modalBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBtnText: {
+    fontSize: 14,
     fontWeight: '600',
   },
 });

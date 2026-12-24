@@ -255,7 +255,7 @@ describe('6 态任务状态流转（待办/进行中/等待中/已完成/已放�
   it('支持活跃态切换、归入已结束列表与统计分母隔离', async () => {
     const u = newUserId()
     const now = at(2026, 12, 21, 10)
-    const t1 = await store.create(u, { title: '进行中任务', status: 'in_progress' })
+    await store.create(u, { title: '进行中任务', status: 'in_progress' })
     const t2 = await store.create(u, { title: '等待回复' })
     await store.setStatus(u, t2.id, 'waiting', undefined, now)
     const t3 = await store.create(u, { title: '放弃任务' })

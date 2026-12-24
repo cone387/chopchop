@@ -318,6 +318,19 @@ export default function App() {
     return next
   }, [])
 
+  const completeAuthSession = useCallback(async (res: { token?: string; user: AuthUser }) => {
+    if (res.token) {
+      await handleUpdateConfig({ deviceToken: res.token })
+    }
+    setBootError(null)
+    setIsGuestMode(false)
+    setUser(res.user)
+    chopchopClient.connectWs()
+    if (!hasSeenWelcome()) setWelcomeOpen(true)
+    await Promise.all([loadReminders(), loadCloudSettings()])
+    void offerGuestMigration()
+  }, [handleUpdateConfig, loadReminders, loadCloudSettings, offerGuestMigration])
+
   const handleExchangeCode = useCallback(async (code: string) => {
     setAuthLoading(true)
     setAuthError('')
@@ -325,20 +338,96 @@ export default function App() {
       // exchangeCode stores the token on the client for the server it's currently configured for.
       chopchopClient.exitGuestMode(false)
       const res = await chopchopClient.exchangeCode(code, 'ChopChop Desktop')
-      await handleUpdateConfig({ deviceToken: res.token })
-      setBootError(null)
-      setIsGuestMode(false)
-      setUser(res.user)
-      chopchopClient.connectWs()
-      if (!hasSeenWelcome()) setWelcomeOpen(true)
-      await Promise.all([loadReminders(), loadCloudSettings()])
-      void offerGuestMigration()
+      await completeAuthSession(res)
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : '登录交换失败，请重试。')
     } finally {
       setAuthLoading(false)
     }
-  }, [handleUpdateConfig, loadReminders, loadCloudSettings, offerGuestMigration])
+  }, [completeAuthSession])
+
+  const handlePasswordLogin = useCallback(async (email: string, password: string) => {
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      chopchopClient.exitGuestMode(false)
+      const res = await chopchopClient.loginWithPassword(email, password)
+      if ('mfaRequired' in res && res.mfaRequired) {
+        return { mfaRequired: true as const, mfaToken: res.mfaToken }
+      }
+      await completeAuthSession(res as { token?: string; user: AuthUser })
+      return { mfaRequired: false as const }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '登录失败，请重试。'
+      setAuthError(msg)
+      throw err
+    } finally {
+      setAuthLoading(false)
+    }
+  }, [completeAuthSession])
+
+  const handleSendLoginOtp = useCallback(async (email: string) => {
+    return chopchopClient.sendLoginOtp(email)
+  }, [])
+
+  const handleVerifyLoginOtp = useCallback(async (otpToken: string, code: string) => {
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      chopchopClient.exitGuestMode(false)
+      const res = await chopchopClient.verifyLoginOtp(otpToken, code)
+      await completeAuthSession(res)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '验证码登录失败，请重试。'
+      setAuthError(msg)
+      throw err
+    } finally {
+      setAuthLoading(false)
+    }
+  }, [completeAuthSession])
+
+  const handleVerifyMfa = useCallback(async (mfaToken: string, code: string) => {
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      const res = await chopchopClient.verifyMfa(mfaToken, code)
+      await completeAuthSession(res)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '二次验证失败，请重试。'
+      setAuthError(msg)
+      throw err
+    } finally {
+      setAuthLoading(false)
+    }
+  }, [completeAuthSession])
+
+  const handleRegisterWithEmail = useCallback(async (input: { email: string; name?: string; password: string }) => {
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      return await chopchopClient.registerWithEmail(input)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '注册失败，请重试。'
+      setAuthError(msg)
+      throw err
+    } finally {
+      setAuthLoading(false)
+    }
+  }, [])
+
+  const handleForgotPassword = useCallback(async (email: string) => {
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      return await chopchopClient.forgotPassword(email)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '提交失败，请重试。'
+      setAuthError(msg)
+      throw err
+    } finally {
+      setAuthLoading(false)
+    }
+  }, [])
 
   const handleStartGuestMode = useCallback(() => {
     setAuthError('')
@@ -825,6 +914,12 @@ export default function App() {
           error={authError}
           loading={authLoading}
           onSaveServerUrl={handleSaveServerUrl}
+          onPasswordLogin={handlePasswordLogin}
+          onSendLoginOtp={handleSendLoginOtp}
+          onVerifyLoginOtp={handleVerifyLoginOtp}
+          onVerifyMfa={handleVerifyMfa}
+          onRegister={handleRegisterWithEmail}
+          onForgotPassword={handleForgotPassword}
           onOpenOidcLogin={handleOpenOidcLogin}
           onExchangeCode={handleExchangeCode}
           onStartGuestMode={handleStartGuestMode}

@@ -755,11 +755,83 @@ export class ChopChopClient {
       skipAuthHandling: true,
       body: JSON.stringify({ code, deviceName })
     })
-    this.token = res.token
+    this.applyAuthenticatedSession(res)
+    return res
+  }
+
+  private applyAuthenticatedSession(res: { token?: string; user: AuthUser }) {
+    if (res.token) this.token = res.token
     this.unauthorizedNotified = false
     this.setUserScope(res.user.id)
     updateSnapshot(this.scope, { user: res.user })
+  }
+
+  async loginWithPassword(
+    email: string,
+    password: string
+  ): Promise<{ mfaRequired?: false; token?: string; user: AuthUser } | { mfaRequired: true; mfaToken: string; deviceClasses: string[] }> {
+    const client = window.chopchopDesktop ? 'desktop' : 'web'
+    const res = await this.request<
+      { mfaRequired?: false; token?: string; user: AuthUser } | { mfaRequired: true; mfaToken: string; deviceClasses: string[] }
+    >('/auth/password-login', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify({ email, password, client, deviceName: 'ChopChop Desktop' })
+    })
+    if (!('mfaRequired' in res && res.mfaRequired)) {
+      this.applyAuthenticatedSession(res as { token?: string; user: AuthUser })
+    }
     return res
+  }
+
+  async sendLoginOtp(email: string): Promise<{ ok: boolean; otpToken: string; cooldownSeconds: number }> {
+    return this.request<{ ok: boolean; otpToken: string; cooldownSeconds: number }>('/auth/otp-login/send', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify({ email })
+    })
+  }
+
+  async verifyLoginOtp(otpToken: string, code: string): Promise<{ token?: string; user: AuthUser }> {
+    const client = window.chopchopDesktop ? 'desktop' : 'web'
+    const res = await this.request<{ token?: string; user: AuthUser }>('/auth/otp-login/verify', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify({ otpToken, code, client, deviceName: 'ChopChop Desktop' })
+    })
+    this.applyAuthenticatedSession(res)
+    return res
+  }
+
+  async verifyMfa(mfaToken: string, code: string): Promise<{ token?: string; user: AuthUser }> {
+    const client = window.chopchopDesktop ? 'desktop' : 'web'
+    const res = await this.request<{ token?: string; user: AuthUser }>('/auth/mfa-verify', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify({ mfaToken, code, client, deviceName: 'ChopChop Desktop' })
+    })
+    this.applyAuthenticatedSession(res)
+    return res
+  }
+
+  async registerWithEmail(input: {
+    email: string
+    name?: string
+    password: string
+  }): Promise<{ ok: boolean; requiresEmailVerification: boolean; message: string }> {
+    return this.request<{ ok: boolean; requiresEmailVerification: boolean; message: string }>('/auth/register', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify(input)
+    })
+  }
+
+  async forgotPassword(email: string): Promise<{ ok: boolean; message: string }> {
+    return this.request<{ ok: boolean; message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify({ email })
+    })
   }
 
   /** Signs out and wipes this account's local cache (callers should warn first if there are unsynced edits). */

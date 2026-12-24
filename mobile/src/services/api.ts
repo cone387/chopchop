@@ -144,6 +144,67 @@ export class ChopChopMobileClient {
     });
   }
 
+  async loginWithPassword(
+    email: string,
+    password: string,
+    deviceName = 'ChopChop Mobile'
+  ): Promise<
+    | { mfaRequired?: false; token: string; user: AuthUser }
+    | { mfaRequired: true; mfaToken: string; deviceClasses: string[] }
+  > {
+    return this.request('/auth/password-login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, client: 'mobile', deviceName }),
+    });
+  }
+
+  async sendLoginOtp(email: string): Promise<{ ok: boolean; otpToken: string; cooldownSeconds: number }> {
+    return this.request('/auth/otp-login/send', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async verifyLoginOtp(
+    otpToken: string,
+    code: string,
+    deviceName = 'ChopChop Mobile'
+  ): Promise<{ token: string; user: AuthUser }> {
+    return this.request('/auth/otp-login/verify', {
+      method: 'POST',
+      body: JSON.stringify({ otpToken, code, client: 'mobile', deviceName }),
+    });
+  }
+
+  async verifyMfa(
+    mfaToken: string,
+    code: string,
+    deviceName = 'ChopChop Mobile'
+  ): Promise<{ token: string; user: AuthUser }> {
+    return this.request('/auth/mfa-verify', {
+      method: 'POST',
+      body: JSON.stringify({ mfaToken, code, client: 'mobile', deviceName }),
+    });
+  }
+
+  async registerWithEmail(input: {
+    email: string;
+    name?: string;
+    password: string;
+  }): Promise<{ ok: boolean; requiresEmailVerification: boolean; message: string }> {
+    return this.request('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async forgotPassword(email: string): Promise<{ ok: boolean; message: string }> {
+    return this.request('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  }
+
   async logout(): Promise<void> {
     try {
       await this.request('/auth/logout', { method: 'POST' });

@@ -28,6 +28,7 @@ import type { ServerConfig } from './config.js'
 import { PostgresTaskStore } from './db/task-store.js'
 import { PostgresReminderStore } from './db/reminder-store.js'
 import { AuthService } from './auth/oidc.js'
+import { AuthentikHeadlessService } from './auth/authentik-headless.js'
 import { RealtimeHub } from './realtime/hub.js'
 import { ExpoPushDispatcher, type PushDispatcher } from './push/expo.js'
 import { startServerScheduler, type SchedulerHandle } from './scheduler.js'
@@ -55,6 +56,7 @@ export async function createChopChopApp(options: {
   pool: Pool
   redis?: Redis | null
   push?: PushDispatcher
+  headlessFetch?: typeof fetch
   enableScheduler?: boolean
 }): Promise<ChopChopAppContext> {
   const { config, pool } = options
@@ -106,6 +108,7 @@ export async function createChopChopApp(options: {
   const taskStore = new PostgresTaskStore(pool)
   const reminderStore = new PostgresReminderStore(pool, config.defaultReminderIntervalMinutes)
   const auth = new AuthService(config, pool)
+  const headlessAuth = new AuthentikHeadlessService(config, auth, options.headlessFetch)
   const hub = new RealtimeHub()
   const push = options.push ?? new ExpoPushDispatcher(config.expoPushAccessToken)
 
@@ -155,9 +158,85 @@ export async function createChopChopApp(options: {
       authenticated: Boolean(user),
       user,
       oidcConfigured: auth.isOidcConfigured(),
+      headlessAuthEnabled: headlessAuth.isEnabled(),
       devAuthBypass: config.devAuthBypass,
       aiConfigured: Boolean(config.aiApiKey)
     }
+  })
+
+  const getClientIp = (req: FastifyRequest): string | undefined => {
+    const xff = req.headers['x-forwarded-for']
+    if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim()
+    return req.ip || undefined
+  }
+
+  const completeNativeAuth = async (
+    user: AuthUser,
+    reply: FastifyReply,
+    client?: string,
+    deviceName?: string
+  ): Promise<{ user: AuthUser; token?: string }> => {
+    await taskStore.ensureOnboarding(user.id).catch(() => {})
+    if (client === 'desktop' || client === 'mobile') {
+      const token = await auth.issueDeviceToken(user, deviceName || (client === 'mobile' ? 'ChopChop Mobile' : 'ChopChop Desktop'))
+      return { token, user }
+    }
+    const cookieVal = auth.signSessionCookie(user)
+    reply.setCookie(auth.cookieName, cookieVal, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: config.appOrigin.startsWith('https://'),
+      path: '/',
+      maxAge: 30 * 24 * 60 * 60
+    })
+    return { user }
+  }
+
+  app.post('/auth/password-login', async (req, reply) => {
+    const body = (req.body as { email?: string; identifier?: string; password?: string; client?: string; deviceName?: string } | undefined) ?? {}
+    const res = await headlessAuth.loginWithPassword(
+      body.email ?? body.identifier ?? '',
+      body.password ?? '',
+      getClientIp(req)
+    )
+    if (res.mfaRequired) {
+      return { mfaRequired: true, mfaToken: res.mfaToken, deviceClasses: res.deviceClasses }
+    }
+    return completeNativeAuth(res.user, reply, body.client, body.deviceName)
+  })
+
+  app.post('/auth/mfa-verify', async (req, reply) => {
+    const body = (req.body as { mfaToken?: string; code?: string; client?: string; deviceName?: string } | undefined) ?? {}
+    const user = await headlessAuth.verifyMfa(body.mfaToken ?? '', body.code ?? '', getClientIp(req))
+    return completeNativeAuth(user, reply, body.client, body.deviceName)
+  })
+
+  app.post('/auth/otp-login/send', async req => {
+    const body = (req.body as { email?: string } | undefined) ?? {}
+    return headlessAuth.sendLoginOtp(body.email ?? '', getClientIp(req))
+  })
+
+  app.post('/auth/otp-login/verify', async (req, reply) => {
+    const body = (req.body as { otpToken?: string; code?: string; client?: string; deviceName?: string } | undefined) ?? {}
+    const user = await headlessAuth.verifyLoginOtp(body.otpToken ?? '', body.code ?? '', getClientIp(req))
+    return completeNativeAuth(user, reply, body.client, body.deviceName)
+  })
+
+  app.post('/auth/register', async req => {
+    const body = (req.body as { email?: string; name?: string; password?: string } | undefined) ?? {}
+    return headlessAuth.register(
+      {
+        email: body.email ?? '',
+        name: body.name,
+        password: body.password ?? ''
+      },
+      getClientIp(req)
+    )
+  })
+
+  app.post('/auth/forgot-password', async req => {
+    const body = (req.body as { email?: string; identifier?: string } | undefined) ?? {}
+    return headlessAuth.forgotPassword(body.email ?? body.identifier ?? '', getClientIp(req))
   })
 
   app.get('/auth/login', async (req, reply) => {

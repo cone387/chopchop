@@ -121,6 +121,12 @@ interface AppContextValue {
 
   // Auth actions
   updateServerUrl: (url: string) => Promise<void>;
+  loginWithPassword: (email: string, password: string) => Promise<{ mfaRequired: boolean; mfaToken?: string }>;
+  sendLoginOtp: (email: string) => Promise<{ otpToken: string; cooldownSeconds: number }>;
+  verifyLoginOtp: (otpToken: string, code: string) => Promise<void>;
+  verifyMfa: (mfaToken: string, code: string) => Promise<void>;
+  registerWithEmail: (input: { email: string; name?: string; password: string }) => Promise<{ message: string }>;
+  forgotPassword: (email: string) => Promise<{ message: string }>;
   loginWithOidc: () => Promise<void>;
   loginWithCode: (code: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -647,12 +653,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [refreshAll]);
 
-  const exchangeAndLogin = useCallback(
-    async (code: string) => {
-      const trimmed = code.trim();
-      if (!trimmed) throw new Error('请输入登录码');
-      const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
-      const res = await apiClient.exchangeCode(trimmed, deviceName);
+  const completeMobileAuth = useCallback(
+    async (res: { token: string; user: AuthUser }) => {
       await setStoredToken(res.token);
       await setCachedUser(res.user);
       apiClient.configure(serverUrl, res.token);
@@ -666,6 +668,69 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [serverUrl, refreshAll, refreshPushRegistration]
   );
+
+  const exchangeAndLogin = useCallback(
+    async (code: string) => {
+      const trimmed = code.trim();
+      if (!trimmed) throw new Error('请输入登录码');
+      const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
+      const res = await apiClient.exchangeCode(trimmed, deviceName);
+      await completeMobileAuth(res);
+    },
+    [completeMobileAuth]
+  );
+
+  const loginWithPassword = useCallback(
+    async (email: string, password: string) => {
+      setError(null);
+      const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
+      const res = await apiClient.loginWithPassword(email, password, deviceName);
+      if ('mfaRequired' in res && res.mfaRequired) {
+        return { mfaRequired: true, mfaToken: res.mfaToken };
+      }
+      await completeMobileAuth(res as { token: string; user: AuthUser });
+      return { mfaRequired: false };
+    },
+    [completeMobileAuth]
+  );
+
+  const sendLoginOtp = useCallback(async (email: string) => {
+    setError(null);
+    return apiClient.sendLoginOtp(email);
+  }, []);
+
+  const verifyLoginOtp = useCallback(
+    async (otpToken: string, code: string) => {
+      setError(null);
+      const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
+      const res = await apiClient.verifyLoginOtp(otpToken, code, deviceName);
+      await completeMobileAuth(res);
+    },
+    [completeMobileAuth]
+  );
+
+  const verifyMfa = useCallback(
+    async (mfaToken: string, code: string) => {
+      setError(null);
+      const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
+      const res = await apiClient.verifyMfa(mfaToken, code, deviceName);
+      await completeMobileAuth(res);
+    },
+    [completeMobileAuth]
+  );
+
+  const registerWithEmail = useCallback(
+    async (input: { email: string; name?: string; password: string }) => {
+      setError(null);
+      return apiClient.registerWithEmail(input);
+    },
+    []
+  );
+
+  const forgotPassword = useCallback(async (email: string) => {
+    setError(null);
+    return apiClient.forgotPassword(email);
+  }, []);
 
   // Handle incoming deep link chopchop://auth/callback?code=...
   useEffect(() => {
@@ -1323,6 +1388,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setEditingTask,
       clearError: () => setError(null),
       updateServerUrl,
+      loginWithPassword,
+      sendLoginOtp,
+      verifyLoginOtp,
+      verifyMfa,
+      registerWithEmail,
+      forgotPassword,
       loginWithOidc,
       loginWithCode: exchangeAndLogin,
       logout,
@@ -1400,6 +1471,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reminderModalOpen,
       editingTask,
       updateServerUrl,
+      loginWithPassword,
+      sendLoginOtp,
+      verifyLoginOtp,
+      verifyMfa,
+      registerWithEmail,
+      forgotPassword,
       loginWithOidc,
       exchangeAndLogin,
       logout,

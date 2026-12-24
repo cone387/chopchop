@@ -2307,6 +2307,184 @@
   color: var(--text-secondary);
 }
 
+.cc-login-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  margin-bottom: var(--space-6);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--divider);
+}
+
+.cc-login-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-md);
+  font-weight: 600;
+  padding: var(--space-4) var(--space-4);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cc-login-tab.active {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.cc-login-reset-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-5);
+  font-size: var(--font-base);
+}
+
+.cc-login-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.cc-login-code-row {
+  display: flex;
+  gap: var(--space-3);
+  align-items: stretch;
+}
+
+.cc-login-code-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cc-login-code-btn {
+  flex: none;
+  padding: 0 var(--space-4-5);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--accent);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.cc-login-code-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+}
+
+.cc-login-code-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cc-login-guest-btn {
+  margin-top: var(--space-5);
+}
+
+.cc-login-success {
+  margin-top: var(--space-4);
+  padding: var(--space-4) var(--space-4-5);
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-primary);
+  font-size: var(--font-xs);
+  text-align: left;
+}
+
+.cc-login-footer-links {
+  margin-top: var(--space-5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.cc-login-subtle-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.cc-login-subtle-link:hover {
+  color: var(--text-primary);
+}
+
+.cc-login-link-dot {
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  opacity: 0.55;
+  user-select: none;
+}
+
+.cc-login-legal-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.cc-login-legal-check input[type="checkbox"] {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cc-legal-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.cc-legal-modal {
+  width: 100%;
+  max-width: 340px;
+  padding: var(--space-7);
+  border-radius: var(--radius-2xl);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  text-align: left;
+}
+
+.cc-legal-modal-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cc-legal-modal-desc {
+  margin: 0 0 var(--space-6);
+  font-size: var(--font-md);
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.cc-legal-modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+
 /* ---- App-level notice (sync failures, settings errors) ---- */
 .cc-app-notice {
   position: fixed;

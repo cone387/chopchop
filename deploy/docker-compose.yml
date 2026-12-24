@@ -9,6 +9,8 @@ services:
       - ../.env
     ports:
       - "${BIND_ADDRESS:-10.10.0.2}:${PUBLISH_PORT:-3410}:3410"
+    extra_hosts:
+      - "auth.gochopchop.com:10.10.0.1"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3410/healthz"]
       interval: 15s
