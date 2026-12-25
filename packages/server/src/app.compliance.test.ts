@@ -183,6 +183,10 @@ describe('ToC compliance & security hardening', () => {
     expect(home.statusCode).toBe(200)
     expect(home.body).toContain('ChopChop Official Site')
 
+    const about = await ctx.app.inject({ method: 'GET', url: '/about' })
+    expect(about.statusCode).toBe(200)
+    expect(about.body).toContain('ChopChop Official Site')
+
     const siteAsset = await ctx.app.inject({ method: 'GET', url: '/assets/site.js' })
     expect(siteAsset.statusCode).toBe(200)
     expect(siteAsset.body).toContain('console.log("site")')

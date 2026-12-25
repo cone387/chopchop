@@ -16,8 +16,20 @@
       content="一句话自然语言秒建任务，到点多端持续提醒直到处理。支持 Windows、macOS、Web、iOS 与 Android，免登录即可本地试用。"
     />
     <meta property="og:url" content="https://gochopchop.com/" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf9f7" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1013" />
+    <meta name="theme-color" content="#faf9f7" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('chopchop:site-theme:v1');
+          var dark = saved === 'dark' || (saved !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var theme = dark ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#0f1013' : '#faf9f7');
+        } catch (e) {}
+      })();
+    </script>
     <link
       rel="icon"
       type="image/svg+xml"

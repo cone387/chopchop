@@ -11,6 +11,7 @@ export function ChopChopIcon({ size = 28, className }: { size?: number; classNam
       fill="none"
       className={className}
       aria-hidden="true"
+      focusable="false"
     >
       <defs>
         <linearGradient id={gradId} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">

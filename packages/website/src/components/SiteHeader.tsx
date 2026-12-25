@@ -8,16 +8,38 @@ interface SiteHeaderProps {
   onToggleTheme: () => void
 }
 
-const NAV_SECTIONS = [
+export const NAV_SECTIONS = [
   { id: 'demo', label: '视频' },
+  { id: 'screens', label: '界面' },
   { id: 'playground', label: '体验' },
-  { id: 'features', label: '特色' },
   { id: 'recurrence', label: '重复' },
   { id: 'download', label: '下载' },
   { id: 'faq', label: 'FAQ' }
 ] as const
 
-type NavSectionId = (typeof NAV_SECTIONS)[number]['id']
+export type NavSectionId = (typeof NAV_SECTIONS)[number]['id']
+
+export function resolveActiveSectionId(
+  entries: { id: NavSectionId; top: number; bottom: number }[],
+  viewportHeight: number
+): NavSectionId | null {
+  if (entries.length === 0) return null
+  const probeY = Math.min(200, Math.max(120, Math.round(viewportHeight * 0.25)))
+  const first = entries[0]
+  const last = entries[entries.length - 1]
+  if (first.top < 0 && last.bottom <= viewportHeight + 24) {
+    return last.id
+  }
+  let current: NavSectionId | null = null
+  for (const entry of entries) {
+    if (entry.top <= probeY) {
+      current = entry.id
+    } else {
+      break
+    }
+  }
+  return current
+}
 
 export default function SiteHeader({ theme, onToggleTheme }: SiteHeaderProps) {
   const [activeSection, setActiveSection] = useState<NavSectionId | null>(() => {
@@ -31,43 +53,29 @@ export default function SiteHeader({ theme, onToggleTheme }: SiteHeaderProps) {
     let rafId = 0
     let scheduled = false
 
-    const resolveActiveSection = (): NavSectionId | null => {
-      const elements = NAV_SECTIONS
-        .map(item => ({ id: item.id, el: document.getElementById(item.id) }))
-        .filter((entry): entry is { id: NavSectionId; el: HTMLElement } => entry.el !== null)
-
-      if (elements.length === 0) return null
-
-      const viewportH = window.innerHeight || 800
-      const probeY = Math.min(200, Math.max(120, Math.round(viewportH * 0.25)))
-      const firstRect = elements[0].el.getBoundingClientRect()
-      const lastRect = elements[elements.length - 1].el.getBoundingClientRect()
-      if (firstRect.top < 0 && lastRect.bottom <= viewportH + 24) {
-        return elements[elements.length - 1].id
-      }
-
-      let current: NavSectionId | null = null
-      for (const { id, el } of elements) {
-        if (el.getBoundingClientRect().top <= probeY) {
-          current = id
-        } else {
-          break
-        }
-      }
-      return current
-    }
-
     const syncActiveSection = () => {
       scheduled = false
       rafId = 0
       if (Date.now() < clickLockUntilRef.current) return
-      setActiveSection(resolveActiveSection())
+      const entries = NAV_SECTIONS
+        .map(item => {
+          const el = document.getElementById(item.id)
+          if (!el) return null
+          const rect = el.getBoundingClientRect()
+          return { id: item.id, top: rect.top, bottom: rect.bottom }
+        })
+        .filter((entry): entry is { id: NavSectionId; top: number; bottom: number } => entry !== null)
+      setActiveSection(resolveActiveSectionId(entries, window.innerHeight || 800))
     }
 
     const onScrollOrResize = () => {
       if (scheduled) return
       scheduled = true
-      rafId = window.requestAnimationFrame(syncActiveSection)
+      if (typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(syncActiveSection)
+      } else {
+        syncActiveSection()
+      }
     }
 
     const onHashChange = () => {
@@ -79,11 +87,15 @@ export default function SiteHeader({ theme, onToggleTheme }: SiteHeaderProps) {
 
     syncActiveSection()
     window.addEventListener('scroll', onScrollOrResize, { passive: true })
+    document.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true })
     window.addEventListener('resize', onScrollOrResize, { passive: true })
     window.addEventListener('hashchange', onHashChange)
     return () => {
-      if (rafId) window.cancelAnimationFrame(rafId)
+      if (rafId && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
       window.removeEventListener('scroll', onScrollOrResize)
+      document.removeEventListener('scroll', onScrollOrResize, true)
       window.removeEventListener('resize', onScrollOrResize)
       window.removeEventListener('hashchange', onHashChange)
     }
@@ -114,6 +126,7 @@ export default function SiteHeader({ theme, onToggleTheme }: SiteHeaderProps) {
                   key={id}
                   href={`#${id}`}
                   aria-current={active ? 'location' : undefined}
+                  data-active={active ? 'true' : 'false'}
                   onClick={() => handleNavClick(id)}
                   className={`site-nav-link${active ? ' is-active' : ''}`}
                 >

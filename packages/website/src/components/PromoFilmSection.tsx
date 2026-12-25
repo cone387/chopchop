@@ -56,6 +56,7 @@ export default function PromoFilmSection() {
                     viewBox="0 0 24 24"
                     fill="currentColor"
                     aria-hidden="true"
+                    focusable="false"
                   >
                     <path d="M8 5.14v14l11-7-11-7z" />
                   </svg>

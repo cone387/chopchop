@@ -41,7 +41,7 @@ export default function SiteFooter() {
             <div className="site-footer-col">
               <h4>产品</h4>
               <a href={SITE_LINKS.app}>网页版应用</a>
-              <a href="#playground">自然语言与持续提醒</a>
+              <a href="#screens">实机界面一览</a>
               <a href="#recurrence">重复调度引擎</a>
               <a href="#download">客户端下载</a>
             </div>
