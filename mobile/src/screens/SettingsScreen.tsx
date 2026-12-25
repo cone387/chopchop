@@ -91,7 +91,7 @@ export default function SettingsScreen() {
   const displayName = user?.name || user?.preferredUsername || user?.email || 'ChopChop 用户';
   const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U';
   const activePaletteMeta = MOBILE_PALETTES.find(p => p.id === palette) ?? MOBILE_PALETTES[0];
-  const version = Constants.expoConfig?.version ?? '0.1.0';
+  const version = Constants.expoConfig?.version ?? '1.0.0';
 
   const statusMeta = isOffline
     ? { label: '离线模式', color: colors.warning, bg: colors.warningSoft }
