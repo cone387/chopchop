@@ -4,7 +4,8 @@
     "strict": true,
     "baseUrl": ".",
     "paths": {
-      "@chopchop/shared": ["../packages/shared/src/index.ts"]
+      "@chopchop/shared": ["../packages/shared/src/index.ts"],
+      "lunar-typescript": ["./node_modules/lunar-typescript/dist/lib/index.d.ts"]
     }
   },
   "include": [
