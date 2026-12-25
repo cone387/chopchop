@@ -475,7 +475,15 @@ export async function createChopChopApp(options: {
     const { id } = req.params as { id: string }
     const patch = req.body as TaskUpdateInput
     const task = await taskStore.update(req.authUser!.id, id, patch)
-    if (patch.dueAt !== undefined || patch.reminderTimes !== undefined || patch.remindAt !== undefined) {
+    if (
+      patch.kind === 'idea' ||
+      patch.kind === 'habit' ||
+      patch.dueAt !== undefined ||
+      patch.reminderTimes !== undefined ||
+      patch.remindAt !== undefined ||
+      patch.repeatRule !== undefined ||
+      patch.checklist !== undefined
+    ) {
       await broadcastRemindersChanged(req.authUser!.id)
     }
     broadcastTasksChanged(req.authUser!.id)
@@ -496,26 +504,26 @@ export async function createChopChopApp(options: {
 
   app.post('/api/tasks/:id/complete', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    const result = await taskStore.complete(req.authUser!.id, id)
-    const resolved = await reminderStore.resolveForTask(req.authUser!.id, id, 'done')
-    if (resolved) await broadcastRemindersChanged(req.authUser!.id)
+    const result = await taskStore.setStatus(req.authUser!.id, id, 'done', { scope: 'single' })
+    if (result.remindersChanged) await broadcastRemindersChanged(req.authUser!.id)
     broadcastTasksChanged(req.authUser!.id)
-    return result
+    return { completed: result.task, ...(result.next ? { next: result.next } : {}) }
   })
 
   app.post('/api/tasks/:id/reopen', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
-    const task = await taskStore.reopen(req.authUser!.id, id)
+    const result = await taskStore.setStatus(req.authUser!.id, id, 'open', { scope: 'single' })
+    if (result.remindersChanged) await broadcastRemindersChanged(req.authUser!.id)
     broadcastTasksChanged(req.authUser!.id)
-    return task
+    return result.task
   })
 
   app.post('/api/tasks/:id/status', { preHandler: requireAuth }, async req => {
     const { id } = req.params as { id: string }
     const body = (req.body as { status?: TaskStatus; scope?: TaskStatusScope }) ?? {}
     const scope: TaskStatusScope = body.scope === 'series' ? 'series' : 'single'
-    const result = await taskStore.setStatus(req.authUser!.id, id, body.status as TaskStatus, { scope })
-    if (result.task.status === 'done' || result.task.status === 'abandoned' || result.task.status === 'cancelled') {
+    const { remindersChanged, ...result } = await taskStore.setStatus(req.authUser!.id, id, body.status as TaskStatus, { scope })
+    if (remindersChanged) {
       await broadcastRemindersChanged(req.authUser!.id)
     }
     broadcastTasksChanged(req.authUser!.id)
@@ -708,6 +716,7 @@ export async function createChopChopApp(options: {
   })
   app.post('/api/backup/restore', { preHandler: requireAuth }, async req => {
     const settings = await taskStore.restoreBackup(req.authUser!.id, req.body)
+    await broadcastRemindersChanged(req.authUser!.id)
     broadcastTasksChanged(req.authUser!.id)
     return { settings }
   })

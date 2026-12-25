@@ -24,6 +24,7 @@ win:
       arch:
         - x64
 nsis:
+  artifactName: ChopChop-Setup-${version}.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
@@ -43,7 +44,6 @@ mac:
       arch:
         - universal
 publish:
-  provider: github
-  owner: cone387
-  repo: chopchop
-  releaseType: release
+  provider: generic
+  url: https://gochopchop.com/downloads/desktop/
+  channel: latest

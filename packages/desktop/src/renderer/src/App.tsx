@@ -87,8 +87,10 @@ export default function App() {
       const res = await chopchopClient.listPersistentReminders()
       setReminders(res.reminders)
       window.chopchopDesktop?.setActiveReminderCount(res.activeCount)
+      return true
     } catch {
       // ignore transient errors
+      return false
     }
   }, [])
 
@@ -567,6 +569,11 @@ export default function App() {
     })
   }, [handleUpdateCloudSettings])
 
+  useEffect(() => {
+    if (!reminderDrawerOpen || !user) return
+    void loadReminders()
+  }, [reminderDrawerOpen, user, loadReminders])
+
   const handleActReminder = async (id: string, revision: number, action: PersistentReminderAction, minutes?: number) => {
     const prev = reminders
     const now = Date.now()
@@ -582,8 +589,13 @@ export default function App() {
     try {
       await chopchopClient.actOnReminder(id, { action, revision, minutes })
     } catch (err) {
-      setReminders(prev)
-      window.chopchopDesktop?.setActiveReminderCount(prev.filter(r => r.status === 'pending').length)
+      // Resync with server first so already-resolved reminders (revision mismatch) disappear cleanly instead of resurrecting.
+      const refreshed = await loadReminders()
+      if (!refreshed) {
+        setReminders(prev)
+        window.chopchopDesktop?.setActiveReminderCount(prev.filter(r => r.status === 'pending').length)
+      }
+      setAppNotice({ text: err instanceof Error ? err.message : '操作提醒失败，已尝试刷新最新状态。' })
       throw err
     }
   }

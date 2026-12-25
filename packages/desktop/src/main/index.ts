@@ -48,7 +48,14 @@ let lastShortcutStatus: DesktopShortcutStatus = {
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let flasher: TrayFlasher | null = null
-const updater = new DesktopUpdater(() => mainWindow, (level, msg) => diagnostics.record(level, msg))
+const updater = new DesktopUpdater(
+  () => mainWindow,
+  (level, msg) => diagnostics.record(level, msg),
+  () => {
+    rebuildTrayMenu()
+    syncTrayState()
+  }
+)
 let isQuitting = false
 let pendingAuthCode: string | null = null
 let loopbackAuthServer: Server | null = null
@@ -605,6 +612,10 @@ function syncTrayState() {
   }
 
   const parts: string[] = []
+  const uState = updater.getState()
+  if (uState.status === 'downloaded' && uState.availableVersion) {
+    parts.push(`v${uState.availableVersion} 更新已就绪`)
+  }
   if (activeReminderCount > 0) parts.push(`${activeReminderCount} 条持续提醒`)
   if (overdueTaskCount > 0) parts.push(`${overdueTaskCount} 项逾期`)
   if (unplannedTaskCount > 0) parts.push(`${unplannedTaskCount} 项待规划`)
@@ -616,7 +627,20 @@ function syncTrayState() {
 function rebuildTrayMenu() {
   if (!tray) return
   const muted = isTrayMuted()
+  const uState = updater.getState()
   const template: Electron.MenuItemConstructorOptions[] = [
+    ...(!uState.storeManaged && uState.status === 'downloaded' && uState.availableVersion
+      ? [
+          {
+            label: `重启以更新 (v${uState.availableVersion})`,
+            click: () => {
+              isQuitting = true
+              updater.quitAndInstall()
+            }
+          },
+          { type: 'separator' as const }
+        ]
+      : []),
     { label: '打开 ChopChop', click: () => showMainWindow() },
     {
       label: '新建任务',
@@ -924,8 +948,11 @@ if (!gotLock) {
     })
 
     // After sleep / screen unlock the WebSocket is usually dead: tell the renderer to reconnect immediately
-    // so persistent reminders keep flowing.
-    const notifyResume = () => mainWindow?.webContents.send('desktop:resume')
+    // so persistent reminders keep flowing, and check for desktop updates on system resume.
+    const notifyResume = () => {
+      mainWindow?.webContents.send('desktop:resume')
+      updater.onResume()
+    }
     powerMonitor.on('resume', notifyResume)
     powerMonitor.on('unlock-screen', notifyResume)
 
@@ -937,6 +964,7 @@ if (!gotLock) {
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll()
+    updater.dispose()
     flasher?.dispose()
     notificationBatcher.flush()
     stopLoopbackAuthServer()

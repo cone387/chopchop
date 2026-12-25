@@ -17,6 +17,7 @@ export type UpdaterStatus =
   | 'checking'
   | 'available'
   | 'not-available'
+  | 'unpublished'
   | 'downloading'
   | 'downloaded'
   | 'error'

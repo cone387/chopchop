@@ -424,6 +424,16 @@ export class ChopChopClient {
     }
   }
 
+  private refreshRemindersIfWsClosed(): void {
+    if (this.disposed || this.wsOpen || this.guestMode || this.networkState.offline) return
+    void this.listPersistentReminders()
+      .then(res => {
+        window.chopchopDesktop?.setActiveReminderCount(res.activeCount)
+        for (const fn of this.persistentReminderListeners) fn(res.reminders, res.activeCount)
+      })
+      .catch(() => {})
+  }
+
   /** Evaluates due reminders locally when in guest mode or when offline / disconnected from cloud WS. */
   tickLocalReminderFallback(now = Date.now()): void {
     if (this.guestMode) {
@@ -1342,13 +1352,16 @@ export class ChopChopClient {
         }
         if (!isTempTaskId(id)) {
           try {
-            return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/checklist/${encodeURIComponent(itemId)}`, { method: 'POST', body: JSON.stringify({ done }) })
+            const updated = await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/checklist/${encodeURIComponent(itemId)}`, { method: 'POST', body: JSON.stringify({ done }) })
+            if (done) this.refreshRemindersIfWsClosed()
+            return updated
           } catch (err) {
             if (!isOfflineError(err)) throw err
           }
         }
         const cached = requireCached(id)
         const q = this.enqueue({ id: crypto.randomUUID(), kind: 'checklist', taskId: id, itemId, done, createdAt: Date.now() })
+        if (done) this.tickLocalReminderFallback()
         return findCachedTask(this.scope, id, q) ?? cached
       },
       complete: async (id: string): Promise<TaskRecord> => {
@@ -1359,7 +1372,9 @@ export class ChopChopClient {
         }
         if (!isTempTaskId(id)) {
           try {
-            return await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+            const completed = await this.request<TaskRecord>(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+            this.refreshRemindersIfWsClosed()
+            return completed
           } catch (err) {
             if (!isOfflineError(err)) throw err
           }
@@ -1367,6 +1382,7 @@ export class ChopChopClient {
         const cached = requireCached(id)
         const now = Date.now()
         const q = this.enqueue({ id: crypto.randomUUID(), kind: 'complete', taskId: id, createdAt: now })
+        this.tickLocalReminderFallback()
         return findCachedTask(this.scope, id, q) ?? { ...cached, status: 'done', completedAt: now, updatedAt: now }
       },
       reopen: async (id: string): Promise<TaskRecord> => {
@@ -1394,12 +1410,14 @@ export class ChopChopClient {
           return updated
         }
         const scope = options?.scope ?? 'single'
+        const isClosed = status === 'done' || status === 'abandoned' || status === 'cancelled'
         if (!isTempTaskId(id)) {
           try {
             const res = await this.request<{ task: TaskRecord; next?: TaskRecord; affectedIds?: string[] }>(
               `/api/tasks/${encodeURIComponent(id)}/status`,
               { method: 'POST', body: JSON.stringify({ status, scope }) }
             )
+            if (isClosed) this.refreshRemindersIfWsClosed()
             return res.task
           } catch (err) {
             if (!isOfflineError(err)) throw err
@@ -1407,8 +1425,8 @@ export class ChopChopClient {
         }
         const cached = requireCached(id)
         const now = Date.now()
-        const isClosed = status === 'done' || status === 'abandoned' || status === 'cancelled'
         const q = this.enqueue({ id: crypto.randomUUID(), kind: 'setStatus', taskId: id, status, scope, createdAt: now })
+        if (isClosed) this.tickLocalReminderFallback()
         return findCachedTask(this.scope, id, q) ?? {
           ...cached,
           status,
@@ -1426,12 +1444,14 @@ export class ChopChopClient {
         if (!isTempTaskId(id)) {
           try {
             await this.request(`/api/tasks/${encodeURIComponent(id)}${mode}`, { method: 'DELETE' })
+            this.refreshRemindersIfWsClosed()
             return
           } catch (err) {
             if (!isOfflineError(err)) throw err
           }
         }
         this.enqueue({ id: crypto.randomUUID(), kind: 'remove', taskId: id, createdAt: Date.now() })
+        this.tickLocalReminderFallback()
       },
       completeOverdue: async (seriesId: string, ids: string[]) => {
         if (this.guestMode) {

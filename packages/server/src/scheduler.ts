@@ -94,6 +94,17 @@ export function startServerScheduler(options: {
                 await options.push.sendReminderAlert(devices, reminder, activeCount)
               }
             }
+          } else if (generated) {
+            // Habit-mode auto-archive in generateScheduledOccurrences may have obsoleted active reminders.
+            const [activeReminders, activeCount] = await Promise.all([
+              options.reminderStore.listActive(userId),
+              options.reminderStore.listPendingAlertCount(userId, now)
+            ])
+            options.hub.broadcast(userId, {
+              type: 'reminders:changed',
+              activeCount,
+              reminders: activeReminders
+            })
           }
         } catch (err) {
           console.error(`[scheduler] tick error for user ${userId}:`, err)

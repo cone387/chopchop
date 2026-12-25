@@ -30,8 +30,8 @@ export const SITE_LINKS = {
   app: '/app',
   privacy: '/legal/privacy',
   terms: '/legal/terms',
-  githubRepo: 'https://github.com/cone387/chopchop',
-  githubReleases: 'https://github.com/cone387/chopchop/releases/latest',
+  windowsDownload: '/downloads/desktop/ChopChop-Setup-latest.exe',
+  macosDownload: '/downloads/desktop/ChopChop-latest-universal.dmg',
   supportEmail: 'support@gochopchop.com'
 } as const
 
@@ -59,9 +59,9 @@ export const PLATFORM_RELEASES: PlatformRelease[] = [
     highlights: ['Windows 10 / 11 (x64)', '内置自动更新', 'DPAPI 凭证加密'],
     primaryCta: {
       label: '下载 Windows 安装包',
-      href: SITE_LINKS.githubReleases,
-      external: true,
-      meta: 'GitHub Releases · .exe 直装版'
+      href: SITE_LINKS.windowsDownload,
+      external: false,
+      meta: '官网高速直装 · .exe 安装包'
     },
     store: {
       label: 'Microsoft Store 即将上架',
@@ -77,9 +77,9 @@ export const PLATFORM_RELEASES: PlatformRelease[] = [
     highlights: ['Universal 通用架构', '原生菜单栏驻留', 'Keychain 钥匙串加密'],
     primaryCta: {
       label: '下载 macOS 安装包',
-      href: SITE_LINKS.githubReleases,
-      external: true,
-      meta: 'GitHub Releases · .dmg 通用版'
+      href: SITE_LINKS.macosDownload,
+      external: false,
+      meta: '官网高速直装 · .dmg 通用版'
     },
     store: {
       label: 'Mac App Store 即将上架',

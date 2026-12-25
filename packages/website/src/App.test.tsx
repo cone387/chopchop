@@ -39,9 +39,11 @@ describe('ChopChop official landing page guardrails', () => {
 
   it('exposes accurate app, release, and legal compliance links without exaggerated claims', () => {
     expect(html).toContain(`href="${SITE_LINKS.app}"`)
-    expect(html).toContain(`href="${SITE_LINKS.githubReleases}"`)
+    expect(html).toContain(`href="${SITE_LINKS.windowsDownload}"`)
+    expect(html).toContain(`href="${SITE_LINKS.macosDownload}"`)
     expect(html).toContain(`href="${SITE_LINKS.privacy}"`)
     expect(html).toContain(`href="${SITE_LINKS.terms}"`)
+    expect(html).not.toContain('github.com/cone387/chopchop')
     expect(html).not.toContain('永久免费')
   })
 

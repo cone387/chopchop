@@ -39,7 +39,7 @@ export default function DownloadSection() {
           </div>
           <h2 className="section-title">现在就能用，挑你最顺手的那一端</h2>
           <p className="section-desc">
-            网页版打开即用、免注册本地试用；Windows 与 macOS 桌面端已提供 GitHub Releases 直装包，各大应用商店与移动端即将陆续上架。
+            网页版打开即用、免注册本地试用；Windows 与 macOS 桌面端已提供官网直装包并内置自动更新，各大应用商店与移动端即将陆续上架。
           </p>
         </div>
 
@@ -87,8 +87,9 @@ export default function DownloadSection() {
                       className={`btn ${item.id === 'web' || isRecommended ? 'btn-primary' : 'btn-secondary'}`}
                       target={item.primaryCta.external ? '_blank' : undefined}
                       rel={item.primaryCta.external ? 'noopener noreferrer' : undefined}
+                      download={item.id === 'windows' || item.id === 'macos' ? '' : undefined}
                     >
-                      {item.primaryCta.external ? <DownloadIcon size={16} /> : <ArrowRightIcon size={16} />}
+                      {item.id === 'windows' || item.id === 'macos' || item.primaryCta.external ? <DownloadIcon size={16} /> : <ArrowRightIcon size={16} />}
                       <span>{item.primaryCta.label}</span>
                       {item.primaryCta.external && <ExternalLinkIcon size={13} />}
                     </a>

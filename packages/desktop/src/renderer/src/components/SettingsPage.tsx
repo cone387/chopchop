@@ -890,7 +890,8 @@ export default function SettingsPage({
                             {updaterState?.status === 'downloading' && `正在下载新版本… ${updaterState.percent ?? 0}%`}
                             {updaterState?.status === 'downloaded' && `新版本 v${updaterState.availableVersion} 已下载完成，重启应用即可生效。`}
                             {updaterState?.status === 'not-available' && `当前已是最新版本（v${updaterState.currentVersion}）。`}
-                            {updaterState?.status === 'error' && `检查更新失败：${updaterState.error || '请稍后重试'}`}
+                            {updaterState?.status === 'unpublished' && (updaterState.error || '更新通道暂未发布对应版本，请稍后再试。')}
+                            {updaterState?.status === 'error' && (updaterState.error || '检查更新失败，请稍后重试。')}
                             {(!updaterState || updaterState.status === 'idle') && '自动检查并安装 ChopChop 桌面端最新版本。'}
                           </>
                         )}

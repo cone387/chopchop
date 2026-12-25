@@ -991,12 +991,31 @@ export class PostgresTaskStore {
         ? dueAt
         : current.recurrenceAnchorAt
 
-      if (patch.dueAt !== undefined || patch.reminderTimes !== undefined || patch.remindAt !== undefined) {
+      if (
+        patch.kind === 'idea' ||
+        patch.dueAt !== undefined ||
+        patch.reminderTimes !== undefined ||
+        patch.remindAt !== undefined
+      ) {
         await client.query(
           `UPDATE persistent_reminders
            SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
            WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
           [userId, id, now]
+        )
+      }
+
+      if (patch.checklist !== undefined) {
+        const openItemIds = checklist.filter(item => !item.done).map(item => item.id)
+        await client.query(
+          `UPDATE persistent_reminders
+           SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
+           WHERE user_id = $1
+             AND task_id = $2
+             AND checklist_item_id IS NOT NULL
+             AND NOT (checklist_item_id = ANY($4::text[]))
+             AND status IN ('pending', 'snoozed')`,
+          [userId, id, now, openItemIds]
         )
       }
 
@@ -1134,11 +1153,12 @@ export class PostgresTaskStore {
     nextStatusInput: TaskStatus,
     options?: TaskStatusChangeOptions,
     now = Date.now()
-  ): Promise<{ task: TaskRecord; next?: TaskRecord; affectedIds: string[] }> {
+  ): Promise<{ task: TaskRecord; next?: TaskRecord; affectedIds: string[]; remindersChanged: boolean }> {
     const nextStatus = assertStatus(nextStatusInput)
     const scope: TaskStatusScope = options?.scope === 'series' ? 'series' : 'single'
 
     return this.withTx(async client => {
+      let remindersChanged = false
       const res = await client.query<RawTaskRow>(
         `SELECT * FROM tasks WHERE user_id = $1 AND id = $2 FOR UPDATE`,
         [userId, id]
@@ -1155,7 +1175,7 @@ export class PostgresTaskStore {
           `UPDATE tasks SET status = $3, updated_at = $4 WHERE user_id = $1 AND id = $2 RETURNING *`,
           [userId, id, nextStatus, now]
         )
-        return { task: rowToTask(updated.rows[0]), affectedIds: [id] }
+        return { task: rowToTask(updated.rows[0]), affectedIds: [id], remindersChanged }
       }
 
       // 2) Closed -> Active (reopen into open / in_progress / waiting)
@@ -1174,12 +1194,13 @@ export class PostgresTaskStore {
             [userId, current.recurrenceSeriesId, nextIndex, genAt]
           )
           if (succRes.rows[0]) {
-            await client.query(
+            const remRes = await client.query(
               `UPDATE persistent_reminders
                SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
                WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
               [userId, succRes.rows[0].id, now]
             )
+            if ((remRes.rowCount ?? 0) > 0) remindersChanged = true
             await client.query(`DELETE FROM tasks WHERE user_id = $1 AND id = $2`, [userId, succRes.rows[0].id])
             clearGenerated = true
           }
@@ -1196,7 +1217,7 @@ export class PostgresTaskStore {
            RETURNING *`,
           [userId, id, nextStatus, nextRemindAt, now, clearGenerated]
         )
-        return { task: rowToTask(updated.rows[0]), affectedIds: [id] }
+        return { task: rowToTask(updated.rows[0]), affectedIds: [id], remindersChanged }
       }
 
       // 3) Target is closed (done | abandoned | cancelled)
@@ -1241,17 +1262,18 @@ export class PostgresTaskStore {
             [userId, id, nextStatus, now]
           )
         }
-        await client.query(
+        const remRes = await client.query(
           `UPDATE persistent_reminders
            SET status = 'obsolete', resolved_at = $3, updated_at = $3, revision = revision + 1
            WHERE user_id = $1 AND task_id = ANY($2::text[]) AND status IN ('pending', 'snoozed')`,
           [userId, affectedIds, now]
         )
+        if ((remRes.rowCount ?? 0) > 0) remindersChanged = true
         const refreshed = await client.query<RawTaskRow>(
           `SELECT * FROM tasks WHERE user_id = $1 AND id = $2`,
           [userId, id]
         )
-        return { task: rowToTask(refreshed.rows[0]), affectedIds }
+        return { task: rowToTask(refreshed.rows[0]), affectedIds, remindersChanged }
       }
 
       // Single-occurrence close (Active -> Closed, or Closed -> Closed)
@@ -1262,19 +1284,20 @@ export class PostgresTaskStore {
       )
       const closedTask = rowToTask(updated.rows[0])
       const reminderResolution = nextStatus === 'done' ? 'done' : 'obsolete'
-      await client.query(
+      const remRes = await client.query(
         `UPDATE persistent_reminders
          SET status = $3, resolved_at = $4, updated_at = $4, revision = revision + 1
          WHERE user_id = $1 AND task_id = $2 AND status IN ('pending', 'snoozed')`,
         [userId, id, reminderResolution, now]
       )
+      if ((remRes.rowCount ?? 0) > 0) remindersChanged = true
       let next: TaskRecord | undefined
       const rule = repeatRuleFor(closedTask.recurrence, closedTask.repeatRule ?? null)
       if (wasActive && rule?.basis === 'completed' && row.recurrence_generated_at == null) {
         const spawned = await this.spawnNextOccurrence(client, userId, row, now, now)
         if (spawned) next = spawned
       }
-      return { task: closedTask, ...(next ? { next } : {}), affectedIds: [id] }
+      return { task: closedTask, ...(next ? { next } : {}), affectedIds: [id], remindersChanged }
     })
   }
 

@@ -49,7 +49,13 @@ npm run package:mac:store -w @chopchop/desktop
 > - 桌面端已内置「先本地试用（免登录）」模式与「设置 → 账号与同步 → 永久注销账号并清空数据」，可满足 Guideline 5.1.1(v)。
 > - 若登录页（Authentik）配置了 Google / GitHub 等第三方社交登录，请同时在 Authentik 中启用 **Sign in with Apple**，以满足 Guideline 4.8。
 
-## 4. 官网直装版（GitHub Releases + `electron-updater`）
-打 Tag `desktop-v0.2.0` 推送后，`.github/workflows/desktop-release.yml` 会自动构建并发布 GitHub Release（含 `latest.yml` 与 `latest-mac.yml`）。可选配签名/公证 Secrets：
-- Windows：`WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`
-- macOS（Developer ID Application + 公证）：`MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`
+## 4. 官网直装版（自有静态源 `https://gochopchop.com/downloads/desktop/` + `electron-updater`）
+桌面端打包配置固定使用 `publish.provider: generic`（`https://gochopchop.com/downloads/desktop/`），由 `cone` Nginx 反代至 `ts-ubuntu` MinIO 公开只读 Bucket `chopchop-releases/desktop/`，保持代码仓库私有且国内直连高速。
+
+打 Tag `desktop-v1.0.1` 推送后，`.github/workflows/desktop-release.yml` 会自动校验版本与 `latest.yml` / `latest-mac.yml`（含无空格文件名、字节数、`sha512` 与 `.blockmap`），按原子发布顺序上传至官方更新源（先上传带版本号产物与 `.blockmap`，再更新 `ChopChop-Setup-latest.exe` / `ChopChop-latest-universal.dmg`，最后覆盖 `latest.yml` / `latest-mac.yml`），同时备份归档至私有 GitHub Release。
+
+发布所需 GitHub Actions Secrets：
+- 官方更新源（MinIO S3 仅限 `chopchop-releases` Bucket 写权限凭证）：`RELEASES_S3_ACCESS_KEY`、`RELEASES_S3_SECRET_KEY`（可选覆盖：`RELEASES_S3_ENDPOINT` 默认 `https://s3.cone387.top`，`RELEASES_S3_BUCKET` 默认 `chopchop-releases`）
+- 可选代码签名/公证 Secrets：
+  - Windows：`WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`
+  - macOS（Developer ID Application + 公证）：`MAC_CSC_LINK`、`MAC_CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`

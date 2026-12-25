@@ -47,8 +47,11 @@ export default function SiteFooter() {
             </div>
             <div className="site-footer-col">
               <h4>资源与合规</h4>
-              <a href={SITE_LINKS.githubReleases} target="_blank" rel="noopener noreferrer">
-                GitHub Releases
+              <a href={SITE_LINKS.windowsDownload} download>
+                Windows 直装包
+              </a>
+              <a href={SITE_LINKS.macosDownload} download>
+                macOS 通用版
               </a>
               <a href={SITE_LINKS.privacy}>隐私政策</a>
               <a href={SITE_LINKS.terms}>服务条款</a>

@@ -28,6 +28,20 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Verify desktop semver and tag match
+        run: |
+          VER=$(node -p "require('./packages/desktop/package.json').version")
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: packages/desktop/package.json version must be strict X.Y.Z semver, got '$VER'"
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/desktop-v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/desktop-v}"
+            if [[ "$TAG_VER" != "$VER" ]]; then
+              echo "ERROR: Tag desktop-v${TAG_VER} does not match packages/desktop/package.json version ${VER}"
+              exit 1
+            fi
+          fi
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w @chopchop/shared
       - run: npm run typecheck
@@ -92,13 +106,67 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build -w @chopchop/shared
-      - name: Package Windows Direct (NSIS + auto-update metadata)
+      - name: Package Windows Direct (NSIS + generic auto-update metadata)
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: npm run package:win -w @chopchop/desktop
-      - name: Upload Windows Direct to Release
+      - name: Verify Windows update manifest and artifacts
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        run: node scripts/verify-desktop-update.cjs win
+      - name: Publish Windows Direct atomically to official feed (gochopchop.com)
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASES_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASES_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          RELEASES_S3_ENDPOINT: ${{ secrets.RELEASES_S3_ENDPOINT || 'https://s3.cone387.top' }}
+          RELEASES_S3_BUCKET: ${{ secrets.RELEASES_S3_BUCKET || 'chopchop-releases' }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        shell: pwsh
+        run: |
+          if (-not $env:AWS_ACCESS_KEY_ID -or -not $env:AWS_SECRET_ACCESS_KEY) {
+            throw "RELEASES_S3_ACCESS_KEY / RELEASES_S3_SECRET_KEY secrets must be configured for official feed upload."
+          }
+          $ver = (Get-Content packages/desktop/package.json -Raw | ConvertFrom-Json).version
+          $installer = "packages/desktop/dist/ChopChop-Setup-$ver.exe"
+          $blockmap = "packages/desktop/dist/ChopChop-Setup-$ver.exe.blockmap"
+          $manifest = "packages/desktop/dist/latest.yml"
+          if (-not (Test-Path $installer) -or -not (Test-Path $blockmap) -or -not (Test-Path $manifest)) {
+            throw "Expected versioned Windows release artifacts not found in packages/desktop/dist"
+          }
+
+          # Guard against version downgrade / accidental overwrite on tag push
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            try {
+              $live = (Invoke-WebRequest -Uri "https://gochopchop.com/downloads/desktop/latest.yml" -UseBasicParsing -TimeoutSec 15).Content
+              if ($live -match '(?m)^version:\s*[''"]?([^\s''"]+)[''"]?\s*$') {
+                $liveVer = [version]$Matches[1]
+                $newVer = [version]$ver
+                if ($newVer -le $liveVer) {
+                  throw "Refusing to publish v$ver over live v$liveVer (must strictly increase)."
+                }
+              }
+            } catch {
+              if ($_.Exception.Message -like 'Refusing to publish*') { throw }
+              Write-Output "Live latest.yml not present yet or unreachable; proceeding with initial publish."
+            }
+          }
+
+          aws configure set default.s3.addressing_style path
+          $dest = "s3://$($env:RELEASES_S3_BUCKET)/desktop"
+
+          # Atomic order: 1) versioned binaries + blockmap, 2) latest alias, 3) manifest LAST
+          aws s3 cp $installer "$dest/ChopChop-Setup-$ver.exe" --endpoint-url $env:RELEASES_S3_ENDPOINT --cache-control "public, max-age=2592000"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          aws s3 cp $blockmap "$dest/ChopChop-Setup-$ver.exe.blockmap" --endpoint-url $env:RELEASES_S3_ENDPOINT --cache-control "public, max-age=2592000"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          aws s3 cp $installer "$dest/ChopChop-Setup-latest.exe" --endpoint-url $env:RELEASES_S3_ENDPOINT --cache-control "public, max-age=300"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          aws s3 cp $manifest "$dest/latest.yml" --endpoint-url $env:RELEASES_S3_ENDPOINT --content-type "text/yaml; charset=utf-8" --cache-control "no-cache, no-store, must-revalidate"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Archive Windows Direct to private GitHub Release
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,7 +180,7 @@ jobs:
           }
           if (-not $files) { throw "No Windows direct release files produced!" }
           foreach ($f in $files) {
-            Write-Output "Uploading $($f.FullName) ($($f.Length) bytes)"
+            Write-Output "Archiving $($f.FullName) ($($f.Length) bytes)"
             gh release upload $env:DIRECT_TAG $f.FullName --clobber
           }
       - name: Package Windows Store (APPX / MSIX)
@@ -161,7 +229,61 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npm run package:mac -w @chopchop/desktop
-      - name: Upload macOS Direct to Release
+      - name: Verify macOS update manifest and artifacts
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        run: node scripts/verify-desktop-update.cjs mac
+      - name: Publish macOS Direct atomically to official feed (gochopchop.com)
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASES_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASES_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          RELEASES_S3_ENDPOINT: ${{ secrets.RELEASES_S3_ENDPOINT || 'https://s3.cone387.top' }}
+          RELEASES_S3_BUCKET: ${{ secrets.RELEASES_S3_BUCKET || 'chopchop-releases' }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${AWS_ACCESS_KEY_ID}" ] || [ -z "${AWS_SECRET_ACCESS_KEY}" ]; then
+            echo "ERROR: RELEASES_S3_ACCESS_KEY / RELEASES_S3_SECRET_KEY secrets must be configured."
+            exit 1
+          fi
+          VER=$(node -p "require('./packages/desktop/package.json').version")
+          DMG="packages/desktop/dist/ChopChop-${VER}-universal.dmg"
+          ZIP="packages/desktop/dist/ChopChop-${VER}-universal-mac.zip"
+          MANIFEST="packages/desktop/dist/latest-mac.yml"
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            LIVE_YML=$(curl -fsSL --max-time 15 "https://gochopchop.com/downloads/desktop/latest-mac.yml" || true)
+            if [ -n "$LIVE_YML" ]; then
+              node -e '
+                const live = process.argv[1];
+                const next = process.argv[2];
+                const m = /^version:\s*["'\'']?([^\s"'\'']+)["'\'']?\s*$/m.exec(live);
+                if (!m) process.exit(0);
+                const toNum = v => v.split(".").map(Number);
+                const [a1, a2, a3] = toNum(next);
+                const [b1, b2, b3] = toNum(m[1]);
+                const gt = a1 !== b1 ? a1 > b1 : a2 !== b2 ? a2 > b2 : a3 > b3;
+                if (!gt) {
+                  console.error(`Refusing to publish v${next} over live v${m[1]} (must strictly increase).`);
+                  process.exit(1);
+                }
+              ' "$LIVE_YML" "$VER"
+            fi
+          fi
+
+          aws configure set default.s3.addressing_style path
+          DEST="s3://${RELEASES_S3_BUCKET}/desktop"
+
+          # Atomic order: 1) versioned binaries + blockmaps, 2) latest alias, 3) manifest LAST
+          for f in "$DMG" "${DMG}.blockmap" "$ZIP" "${ZIP}.blockmap"; do
+            [ -f "$f" ] || { echo "Missing $f"; exit 1; }
+            aws s3 cp "$f" "${DEST}/$(basename "$f")" --endpoint-url "${RELEASES_S3_ENDPOINT}" --cache-control "public, max-age=2592000"
+          done
+          aws s3 cp "$DMG" "${DEST}/ChopChop-latest-universal.dmg" --endpoint-url "${RELEASES_S3_ENDPOINT}" --cache-control "public, max-age=300"
+          aws s3 cp "$MANIFEST" "${DEST}/latest-mac.yml" --endpoint-url "${RELEASES_S3_ENDPOINT}" --content-type "text/yaml; charset=utf-8" --cache-control "no-cache, no-store, must-revalidate"
+      - name: Archive macOS Direct to private GitHub Release
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -182,7 +304,7 @@ jobs:
             exit 1
           fi
           for f in "${FILES[@]}"; do
-            echo "Uploading $f"
+            echo "Archiving $f"
             gh release upload "$DIRECT_TAG" "$f" --clobber
           done
       - name: Decode Mac App Store Provisioning Profile

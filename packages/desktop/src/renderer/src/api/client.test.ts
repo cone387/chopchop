@@ -351,6 +351,19 @@ describe('guest mode, offline reminder fallback, and account deletion', () => {
     // Once offline reminders exist, listPersistentReminders returns them instead of throwing
     const active = await client.listPersistentReminders()
     expect(active.reminders).toHaveLength(1)
+
+    // Completing the task offline immediately resolves the local reminder and clears tray badge count
+    const observedReminders: Array<{ count: number; activeCount: number }> = []
+    client.onPersistentReminders((list, activeCount) => observedReminders.push({ count: list.length, activeCount }))
+    installFetch({
+      'POST /api/tasks/t-rem/complete': () => 'offline',
+      'GET /api/reminders': () => 'offline'
+    })
+    const api = client.createTasksAPI()
+    await api.complete('t-rem')
+    expect(observedReminders).toEqual([{ count: 0, activeCount: 0 }])
+    expect((window as unknown as { chopchopDesktop: { setActiveReminderCount: ReturnType<typeof vi.fn> } }).chopchopDesktop.setActiveReminderCount).toHaveBeenLastCalledWith(0)
+
     client.disconnectWs()
     delete (window as unknown as Record<string, unknown>).chopchopDesktop
   })

@@ -102,16 +102,17 @@ export default function ReminderDrawer({
     }
     try {
       await onAct(r.id, r.revision, action, minutes)
-    } catch (err) {
+    } catch {
+      // Error notice and resync are handled by onAct; keep UI interactive.
+    } finally {
       if (shouldAnimate) {
         setExiting(prev => {
+          if (!(r.id in prev)) return prev
           const next = { ...prev }
           delete next[r.id]
           return next
         })
       }
-      throw err
-    } finally {
       setBusyId(null)
     }
   }
