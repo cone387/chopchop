@@ -319,7 +319,7 @@ export async function createChopChopApp(options: {
     return { ok: true }
   })
 
-  // ---- WebSocket ----
+  // ---- WebSocket & SSE Realtime ----
   app.post('/api/ws-ticket', { preHandler: requireAuth }, async req => {
     return { ticket: auth.issueWsTicket(req.authUser!), expiresInMs: 60_000 }
   })
@@ -335,6 +335,82 @@ export async function createChopChopApp(options: {
     socket.send(JSON.stringify({ type: 'connected', userId: user.id, activeReminderCount }))
     socket.on('close', remove)
     socket.on('error', remove)
+  })
+
+  // Standard Server-Sent Events stream over HTTPS (works over HTTP/2 + TLS 1.3 on clients where legacy WS stacks fail)
+  app.get('/api/events', { preHandler: requireAuth }, async (req, reply) => {
+    const user = req.authUser!
+    const activeReminderCount = await reminderStore.listPendingAlertCount(user.id)
+    reply.hijack()
+    const raw = reply.raw
+    const headers: Record<string, string> = {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    }
+    const origin = req.headers.origin
+    if (origin && (allowedOrigins.has(origin.replace(/\/+$/, '')) || (config.devAuthBypass && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)))) {
+      headers['Access-Control-Allow-Origin'] = origin
+      headers['Access-Control-Allow-Credentials'] = 'true'
+    }
+    raw.writeHead(200, headers)
+    raw.flushHeaders?.()
+
+    let closed = false
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null
+    let removeHub: (() => void) | null = null
+
+    const cleanup = () => {
+      if (closed) return
+      closed = true
+      if (keepaliveTimer) {
+        clearInterval(keepaliveTimer)
+        keepaliveTimer = null
+      }
+      removeHub?.()
+      removeHub = null
+    }
+
+    const sseSocket = {
+      OPEN: 1,
+      get readyState() {
+        return closed || raw.writableEnded || raw.destroyed ? 3 : 1
+      },
+      send(data: string) {
+        if (closed || raw.writableEnded || raw.destroyed) return
+        try {
+          raw.write(`data: ${data}\n\n`)
+        } catch {
+          cleanup()
+        }
+      },
+      close() {
+        cleanup()
+        if (!raw.writableEnded && !raw.destroyed) {
+          try { raw.end() } catch { /* ignore */ }
+        }
+      }
+    }
+
+    removeHub = hub.add(user.id, sseSocket)
+    sseSocket.send(JSON.stringify({ type: 'connected', userId: user.id, activeReminderCount }))
+
+    keepaliveTimer = setInterval(() => {
+      if (closed || raw.writableEnded || raw.destroyed) {
+        cleanup()
+        return
+      }
+      try {
+        raw.write(': keepalive\n\n')
+      } catch {
+        cleanup()
+      }
+    }, 25_000)
+
+    req.raw.on('close', cleanup)
+    raw.on('close', cleanup)
+    raw.on('error', cleanup)
   })
 
   // ---- Tasks API ----

@@ -76,6 +76,7 @@ export default function TasksScreen() {
     refreshing,
     selection,
     setSelection,
+    drawerOpen,
     setDrawerOpen,
     drawerDragRef,
     uiPrefs,
@@ -322,16 +323,29 @@ export default function TasksScreen() {
   activeBuiltinIndexRef.current = activeBuiltinIndex;
   const viewModeRef = useRef(uiPrefs.viewMode);
   viewModeRef.current = uiPrefs.viewMode;
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
+
+  // Ensure an in-progress open drag cannot leak across view switches or unmount
+  useEffect(() => {
+    return () => {
+      drawerDragRef.current?.cancelOpenDrag();
+    };
+  }, [selection, uiPrefs.viewMode, drawerDragRef]);
 
   // On the first built-in tab ("今日"), swiping right from anywhere drags the Side Drawer open 1:1
   const firstPageDrawerResponder = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
+          !drawerOpenRef.current &&
           viewModeRef.current === 'list' &&
           activeBuiltinIndexRef.current === 0 &&
-          gesture.dx > 12 &&
-          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.35,
+          gesture.dx > 8 &&
+          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25,
+        onPanResponderGrant: (_, gesture) => {
+          drawerDragRef.current?.updateOpenDrag(gesture.dx);
+        },
         onPanResponderMove: (_, gesture) => {
           drawerDragRef.current?.updateOpenDrag(gesture.dx);
         },
@@ -341,6 +355,8 @@ export default function TasksScreen() {
         onPanResponderTerminate: (_, gesture) => {
           drawerDragRef.current?.finishOpenDrag(gesture.dx, gesture.vx);
         },
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
       }),
     [drawerDragRef]
   );
@@ -349,8 +365,13 @@ export default function TasksScreen() {
   const customViewSwipeResponder = useMemo(
     () =>
       PanResponder.create({
-        onMoveShouldSetPanResponder: (_, gesture) =>
-          gesture.dx > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.35,
+        onMoveShouldSetPanResponderCapture: (_, gesture) =>
+          !drawerOpenRef.current &&
+          gesture.dx > 10 &&
+          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.35,
+        onPanResponderGrant: (_, gesture) => {
+          drawerDragRef.current?.updateOpenDrag(gesture.dx);
+        },
         onPanResponderMove: (_, gesture) => {
           drawerDragRef.current?.updateOpenDrag(gesture.dx);
         },
@@ -360,6 +381,8 @@ export default function TasksScreen() {
         onPanResponderTerminate: (_, gesture) => {
           drawerDragRef.current?.finishOpenDrag(gesture.dx, gesture.vx);
         },
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
       }),
     [drawerDragRef]
   );
@@ -938,7 +961,12 @@ export default function TasksScreen() {
                 overscrollDrawerFiredRef.current = false;
               }}
               onScroll={e => {
-                if (Platform.OS === 'ios' && activeBuiltinIndex === 0) {
+                if (
+                  Platform.OS === 'ios' &&
+                  activeBuiltinIndex === 0 &&
+                  !drawerOpenRef.current &&
+                  !drawerDragRef.current?.isDraggingOpen()
+                ) {
                   const x = e.nativeEvent.contentOffset.x;
                   if (x < -44 && !overscrollDrawerFiredRef.current) {
                     overscrollDrawerFiredRef.current = true;

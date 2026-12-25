@@ -100,4 +100,216 @@ describe('ChopChopMobileClient', () => {
     const group = await client.updateGroup('g1', { icon: 'briefcase', color: 'blue' });
     expect(group).toMatchObject({ icon: 'briefcase', color: 'blue' });
   });
+
+  describe('WebSocket lifecycle and resilience', () => {
+    const originalWebSocket = global.WebSocket;
+
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      static instances: MockWebSocket[] = [];
+
+      readyState = MockWebSocket.CONNECTING;
+      url: string;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onerror: ((event: { message?: string }) => void) | null = null;
+      onclose: ((event: { code: number; reason?: string }) => void) | null = null;
+      closeCalled = false;
+
+      constructor(url: string) {
+        this.url = url;
+        MockWebSocket.instances.push(this);
+      }
+
+      emitOpen() {
+        this.readyState = MockWebSocket.OPEN;
+        this.onopen?.();
+      }
+
+      emitClose(code = 1006, reason = '') {
+        this.readyState = MockWebSocket.CLOSED;
+        this.onclose?.({ code, reason });
+      }
+
+      close() {
+        this.closeCalled = true;
+        this.readyState = MockWebSocket.CLOSED;
+      }
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      MockWebSocket.instances = [];
+      (global as unknown as { WebSocket: typeof MockWebSocket }).WebSocket = MockWebSocket;
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      global.WebSocket = originalWebSocket;
+    });
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 8; i++) {
+        await Promise.resolve();
+      }
+    };
+
+    test('connects using a ws-ticket and ignores stale close events after forced reconnect', async () => {
+      let ticketSeq = 0;
+      global.fetch = jest.fn().mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ticket: `t_${++ticketSeq}`, expiresInMs: 60000 }),
+      })) as unknown as typeof fetch;
+
+      const client = new ChopChopMobileClient();
+      client.configure('https://gochopchop.com', 'cc_token_1');
+      const statuses: boolean[] = [];
+      client.onWsStatus(s => statuses.push(s));
+
+      client.connectWs();
+      await flushMicrotasks();
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(MockWebSocket.instances[0].url).toBe('wss://gochopchop.com/ws?ticket=t_1');
+
+      MockWebSocket.instances[0].emitOpen();
+      expect(client.isWsConnected()).toBe(true);
+
+      // Force reconnect (e.g. after returning from iOS background)
+      client.connectWs({ force: true, resetBackoff: true });
+      await flushMicrotasks();
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(MockWebSocket.instances[0].closeCalled).toBe(true);
+
+      MockWebSocket.instances[1].emitOpen();
+      expect(client.isWsConnected()).toBe(true);
+
+      // Late close from old socket must NOT mark the new socket disconnected
+      MockWebSocket.instances[0].emitClose(1000, 'stale');
+      expect(client.isWsConnected()).toBe(true);
+      expect(statuses[statuses.length - 1]).toBe(true);
+
+      client.disconnectWs();
+    });
+
+    test('retries once on 4401 close with a fresh ticket and aborts handshake timeout after 12s', async () => {
+      let ticketSeq = 0;
+      global.fetch = jest.fn().mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ticket: `t_${++ticketSeq}`, expiresInMs: 60000 }),
+      })) as unknown as typeof fetch;
+
+      const client = new ChopChopMobileClient();
+      client.configure('https://gochopchop.com', 'cc_token_2');
+
+      client.connectWs();
+      await flushMicrotasks();
+      expect(MockWebSocket.instances).toHaveLength(1);
+
+      // Server restarted and rejected the first single-use ticket with 4401
+      MockWebSocket.instances[0].emitClose(4401, 'Unauthorized');
+      expect(client.isWsConnected()).toBe(false);
+
+      // Advance past initial backoff (1500ms) -> client requests a fresh ticket and reconnects
+      jest.advanceTimersByTime(1600);
+      await flushMicrotasks();
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(MockWebSocket.instances[1].url).toBe('wss://gochopchop.com/ws?ticket=t_2');
+
+      // Second socket hangs in CONNECTING for 12s -> timeout closes it and schedules retry
+      jest.advanceTimersByTime(12_100);
+      expect(MockWebSocket.instances[1].closeCalled).toBe(true);
+      expect(client.getLastWsError()).toBe('实时通道握手超时');
+
+      client.disconnectWs();
+    });
+
+    test('automatically falls back to HTTPS SSE (/api/events) when WS handshake fails after ws-ticket succeeds', async () => {
+      const originalXhr = global.XMLHttpRequest;
+      class MockXhr {
+        static instances: MockXhr[] = [];
+        readyState = 0;
+        status = 0;
+        responseText = '';
+        method = '';
+        url = '';
+        headers: Record<string, string> = {};
+        aborted = false;
+        onreadystatechange: (() => void) | null = null;
+
+        constructor() {
+          MockXhr.instances.push(this);
+        }
+        open(method: string, url: string) {
+          this.method = method;
+          this.url = url;
+          this.readyState = 1;
+        }
+        setRequestHeader(k: string, v: string) {
+          this.headers[k] = v;
+        }
+        send() {}
+        abort() {
+          this.aborted = true;
+          this.readyState = 4;
+        }
+        emitChunk(chunk: string, status = 200) {
+          this.status = status;
+          this.responseText += chunk;
+          this.readyState = 3;
+          this.onreadystatechange?.();
+        }
+      }
+      (global as unknown as { XMLHttpRequest: typeof MockXhr }).XMLHttpRequest = MockXhr;
+
+      try {
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ ticket: 't_sse_1', expiresInMs: 60000 }),
+        }) as unknown as typeof fetch;
+
+        const client = new ChopChopMobileClient();
+        client.configure('https://gochopchop.com', 'cc_token_sse');
+        const received: unknown[] = [];
+        client.onWsEvent(ev => received.push(ev));
+
+        client.connectWs();
+        await flushMicrotasks();
+        expect(MockWebSocket.instances).toHaveLength(1);
+
+        // Simulate iOS SocketRocket TLS 1.2 failure (closes 1006 before opening)
+        MockWebSocket.instances[0].emitClose(1006, 'Connection reset by peer');
+
+        // Immediately falls back to SSE over XMLHttpRequest
+        expect(MockXhr.instances).toHaveLength(1);
+        expect(MockXhr.instances[0].url).toBe('https://gochopchop.com/api/events');
+        expect(MockXhr.instances[0].headers.Authorization).toBe('Bearer cc_token_sse');
+
+        // Server streams connected + tasks:changed events
+        MockXhr.instances[0].emitChunk(
+          'data: {"type":"connected","userId":"u1","activeReminderCount":2}\n\n'
+        );
+        expect(client.isWsConnected()).toBe(true);
+
+        MockXhr.instances[0].emitChunk(
+          ': keepalive\n\ndata: {"type":"tasks:changed","revisionAt":123}\n\n'
+        );
+        expect(received).toEqual([
+          { type: 'connected', userId: 'u1', activeReminderCount: 2 },
+          { type: 'tasks:changed', revisionAt: 123 },
+        ]);
+
+        client.disconnectWs();
+        expect(MockXhr.instances[0].aborted).toBe(true);
+        expect(client.isWsConnected()).toBe(false);
+      } finally {
+        global.XMLHttpRequest = originalXhr;
+      }
+    });
+  });
 });

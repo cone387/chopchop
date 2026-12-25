@@ -236,4 +236,38 @@ describe('ToC compliance & security hardening', () => {
     const missingApi = await ctx.app.inject({ method: 'GET', url: '/api/nonexistent' })
     expect(missingApi.statusCode).toBe(404)
   })
+
+  it('streams realtime events over SSE (/api/events) for authenticated users', async () => {
+    const unauth = await ctx.app.inject({ method: 'GET', url: '/api/events' })
+    expect(unauth.statusCode).toBe(401)
+
+    const userId = newUserId()
+    const token = await ctx.auth.issueDeviceToken({ id: userId, name: 'SSE User' }, 'iOS')
+    const address = await ctx.app.listen({ port: 0, host: '127.0.0.1' })
+    const controller = new AbortController()
+    const res = await fetch(`${address}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toContain('text/event-stream')
+    expect(res.headers.get('x-accel-buffering')).toBe('no')
+
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    const first = await reader.read()
+    const firstText = decoder.decode(first.value)
+    expect(firstText).toContain('"type":"connected"')
+    expect(firstText).toContain(`"userId":"${userId}"`)
+
+    // Trigger a broadcast via hub and verify SSE delivers it immediately
+    ctx.hub.broadcast(userId, { type: 'tasks:changed', revisionAt: 424242 })
+    const second = await reader.read()
+    const secondText = decoder.decode(second.value)
+    expect(secondText).toContain('"type":"tasks:changed"')
+    expect(secondText).toContain('424242')
+
+    controller.abort()
+    await reader.cancel().catch(() => {})
+  })
 })

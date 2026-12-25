@@ -110,6 +110,8 @@ interface AppContextValue {
   drawerDragRef: React.MutableRefObject<{
     updateOpenDrag: (dx: number) => void;
     finishOpenDrag: (dx: number, vx: number) => void;
+    cancelOpenDrag: () => void;
+    isDraggingOpen: () => boolean;
   } | null>;
   uiPrefs: MobileUIPreferences;
   updateUiPrefs: (patch: Partial<MobileUIPreferences>) => void;
@@ -209,7 +211,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [oidcConfigured, setOidcConfigured] = useState(true);
   const [devAuthBypass, setDevAuthBypass] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
-  const [wsConnected, setWsConnected] = useState(false);
+  const [wsConnected, setWsConnected] = useState(() => apiClient.isWsConnected());
   const [isOffline, setIsOffline] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [syncIssues, setSyncIssues] = useState<SyncIssue[]>([]);
@@ -240,7 +242,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const drawerDragRef = useRef<{
     updateOpenDrag: (dx: number) => void;
     finishOpenDrag: (dx: number, vx: number) => void;
+    cancelOpenDrag: () => void;
+    isDraggingOpen: () => boolean;
   } | null>(null);
+  const lastBackgroundAtRef = useRef<number | null>(null);
   const [uiPrefs, setUiPrefs] = useState<MobileUIPreferences>(DEFAULT_UI_PREFS);
   const [reminderModalOpen, setReminderModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskRecord | null>(null);
@@ -395,6 +400,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
       applySnapshot(snap);
       setIsOffline(false);
+      if (!apiClient.isWsConnected() && apiClient.getToken()) {
+        apiClient.connectWs({ force: !silent, resetBackoff: true });
+      }
       if (userRef.current) {
         void saveOfflineSnapshot({
           serverUrl: serverUrlRef.current,
@@ -485,6 +493,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const bootstrapSession = useCallback(
     async (url: string, token: string | null) => {
+      serverUrlRef.current = url;
       apiClient.configure(url, token);
       const [cachedUser, queue, issues, guideSeen] = await Promise.all([
         getCachedUser(),
@@ -518,7 +527,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setUser(me.user);
           void setCachedUser(me.user);
           if (!guideSeen) setWelcomeGuideOpen(true);
-          apiClient.connectWs();
+          apiClient.connectWs({ resetBackoff: true });
           await refreshAll(true);
           void refreshPushRegistration();
         } else {
@@ -530,7 +539,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         if (hydratedFromCache && isNetworkError(err)) {
           setIsOffline(true);
-          apiClient.connectWs();
+          apiClient.connectWs({ resetBackoff: true });
         } else {
           setAuthenticated(false);
           setUser(null);
@@ -563,6 +572,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // WebSocket listeners
   useEffect(() => {
+    setWsConnected(apiClient.isWsConnected());
     const offStatus = apiClient.onWsStatus(connected => {
       setWsConnected(connected);
       if (connected) {
@@ -599,8 +609,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Reconnect & refresh when returning to foreground
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
+      if (state === 'background' || state === 'inactive') {
+        if (lastBackgroundAtRef.current === null) {
+          lastBackgroundAtRef.current = Date.now();
+        }
+        return;
+      }
       if (state === 'active' && authenticated) {
-        apiClient.connectWs();
+        const bgDuration =
+          lastBackgroundAtRef.current !== null ? Date.now() - lastBackgroundAtRef.current : 0;
+        lastBackgroundAtRef.current = null;
+        // iOS often leaves TCP sockets half-open after background suspension; force a clean reconnect after >15s
+        const shouldForce = !apiClient.isWsConnected() || bgDuration >= 15_000;
+        apiClient.connectWs({ force: shouldForce, resetBackoff: true });
         void refreshAll(true);
       }
     });
@@ -655,18 +676,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const completeMobileAuth = useCallback(
     async (res: { token: string; user: AuthUser }) => {
+      const activeServerUrl = serverUrlRef.current || apiClient.getServerUrl();
       await setStoredToken(res.token);
       await setCachedUser(res.user);
-      apiClient.configure(serverUrl, res.token);
+      apiClient.configure(activeServerUrl, res.token);
       setUser(res.user);
       setAuthenticated(true);
       const guideSeen = await getWelcomeGuideSeen();
       if (!guideSeen) setWelcomeGuideOpen(true);
-      apiClient.connectWs();
+      apiClient.connectWs({ force: true, resetBackoff: true });
       await refreshAll(true);
       void refreshPushRegistration();
     },
-    [serverUrl, refreshAll, refreshPushRegistration]
+    [refreshAll, refreshPushRegistration]
   );
 
   const exchangeAndLogin = useCallback(
@@ -753,6 +775,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const updateServerUrl = useCallback(
     async (url: string) => {
       const normalized = await setStoredServerUrl(url);
+      serverUrlRef.current = normalized;
       setServerUrl(normalized);
       const token = await getStoredToken();
       await bootstrapSession(normalized, token);
@@ -780,6 +803,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await unregisterPushDeviceAsync();
     await apiClient.logout();
     await Promise.all([setStoredToken(null), setCachedUser(null), clearOfflineCache()]);
+    setDrawerOpen(false);
     setAuthenticated(false);
     setUser(null);
     setTasks([]);
@@ -797,8 +821,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await unregisterPushDeviceAsync();
     await apiClient.deleteAccount();
     apiClient.disconnectWs();
-    apiClient.configure(serverUrl, null);
+    apiClient.configure(serverUrlRef.current || apiClient.getServerUrl(), null);
     await Promise.all([setStoredToken(null), setCachedUser(null), clearOfflineCache()]);
+    setDrawerOpen(false);
     setAuthenticated(false);
     setUser(null);
     setTasks([]);

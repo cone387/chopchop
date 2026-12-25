@@ -53,16 +53,26 @@ export class ChopChopMobileClient {
   private serverUrl = 'https://gochopchop.com';
   private token: string | null = null;
   private ws: WebSocket | null = null;
+  private sseXhr: XMLHttpRequest | null = null;
+  private preferSse = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private sseKeepaliveTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
+  private authCloseRetries = 0;
   private intentionalClose = false;
   private connected = false;
+  private lastWsError: string | null = null;
 
   private readonly eventListeners = new Set<WsEventListener>();
   private readonly statusListeners = new Set<WsStatusListener>();
 
   configure(serverUrl: string, token: string | null) {
-    this.serverUrl = serverUrl.replace(/\/+$/, '');
+    const normalized = serverUrl.replace(/\/+$/, '');
+    if (normalized !== this.serverUrl) {
+      this.preferSse = false;
+    }
+    this.serverUrl = normalized;
     this.token = token;
   }
 
@@ -76,6 +86,10 @@ export class ChopChopMobileClient {
 
   isWsConnected(): boolean {
     return this.connected;
+  }
+
+  getLastWsError(): string | null {
+    return this.lastWsError;
   }
 
   private async request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
@@ -240,16 +254,78 @@ export class ChopChopMobileClient {
     return this.request('/api/ws-ticket', { method: 'POST', timeoutMs: 8_000 });
   }
 
-  connectWs() {
+  private clearConnectTimeout() {
+    if (this.connectTimeoutTimer) {
+      clearTimeout(this.connectTimeoutTimer);
+      this.connectTimeoutTimer = null;
+    }
+  }
+
+  private clearSseKeepalive() {
+    if (this.sseKeepaliveTimer) {
+      clearTimeout(this.sseKeepaliveTimer);
+      this.sseKeepaliveTimer = null;
+    }
+  }
+
+  private hasActiveRealtimeTransport(): boolean {
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return true;
+    }
+    if (this.sseXhr && this.sseXhr.readyState !== 4) {
+      return true;
+    }
+    return false;
+  }
+
+  private closeActiveTransport() {
+    this.clearConnectTimeout();
+    this.clearSseKeepalive();
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      try {
+        prev.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.sseXhr) {
+      const prevXhr = this.sseXhr;
+      this.sseXhr = null;
+      try {
+        prevXhr.abort();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  connectWs(options?: { force?: boolean; resetBackoff?: boolean }) {
     this.intentionalClose = false;
+    if (options?.resetBackoff || options?.force) {
+      this.reconnectAttempt = 0;
+      this.authCloseRetries = 0;
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (!options?.force && this.hasActiveRealtimeTransport()) {
       return;
     }
+    if (this.ws || this.sseXhr) {
+      this.closeActiveTransport();
+      this.emitStatus(false);
+    }
     const seq = ++this.wsConnectSeq;
+    if (this.preferSse && this.token && typeof XMLHttpRequest !== 'undefined') {
+      this.openSse(seq);
+      return;
+    }
     void this.openWsWithTicket(seq);
   }
 
@@ -261,19 +337,160 @@ export class ChopChopMobileClient {
     this.reconnectTimer = setTimeout(() => this.connectWs(), delay);
   }
 
+  private openSse(seq: number) {
+    if (this.intentionalClose || seq !== this.wsConnectSeq) return;
+    if (typeof XMLHttpRequest === 'undefined') {
+      this.preferSse = false;
+      void this.openWsWithTicket(seq);
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    this.sseXhr = xhr;
+    let parsedOffset = 0;
+    let lineBuffer = '';
+    let opened = false;
+
+    const resetKeepaliveWatchdog = () => {
+      this.clearSseKeepalive();
+      this.sseKeepaliveTimer = setTimeout(() => {
+        if (this.sseXhr !== xhr) return;
+        this.lastWsError = '实时通道心跳超时';
+        this.closeActiveTransport();
+        this.emitStatus(false);
+        if (!this.intentionalClose) this.scheduleReconnect();
+      }, 75_000);
+    };
+
+    const processIncremental = () => {
+      const text = xhr.responseText || '';
+      if (text.length <= parsedOffset) return;
+      const chunk = text.slice(parsedOffset);
+      parsedOffset = text.length;
+      resetKeepaliveWatchdog();
+
+      lineBuffer += chunk;
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (!payload) continue;
+        try {
+          const parsed = JSON.parse(payload) as ServerWsEvent;
+          this.eventListeners.forEach(fn => fn(parsed));
+        } catch {
+          // ignore malformed SSE payloads
+        }
+      }
+
+      // Recycle the XHR stream once buffered text exceeds 256 KB so long-lived sessions stay lean
+      if (text.length > 256 * 1024 && this.sseXhr === xhr && !this.intentionalClose) {
+        this.sseXhr = null;
+        this.clearSseKeepalive();
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+        const nextSeq = ++this.wsConnectSeq;
+        this.openSse(nextSeq);
+      }
+    };
+
+    this.clearConnectTimeout();
+    this.connectTimeoutTimer = setTimeout(() => {
+      if (this.sseXhr !== xhr || opened) return;
+      this.lastWsError = '实时通道连接超时';
+      this.closeActiveTransport();
+      this.emitStatus(false);
+      if (!this.intentionalClose) this.scheduleReconnect();
+    }, 12_000);
+
+    try {
+      xhr.open('GET', `${this.serverUrl}/api/events`, true);
+      xhr.setRequestHeader('Accept', 'text/event-stream');
+      if (this.token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${this.token}`);
+      }
+      xhr.onreadystatechange = () => {
+        if (this.sseXhr !== xhr) return;
+        if (xhr.readyState === 2 || xhr.readyState === 3) {
+          if (xhr.status === 200) {
+            if (!opened) {
+              opened = true;
+              this.clearConnectTimeout();
+              this.reconnectAttempt = 0;
+              this.authCloseRetries = 0;
+              this.lastWsError = null;
+              this.emitStatus(true);
+              resetKeepaliveWatchdog();
+            }
+            if (xhr.readyState === 3) {
+              processIncremental();
+            }
+            return;
+          }
+          if (xhr.status === 401) {
+            this.closeActiveTransport();
+            this.lastWsError = '登录状态已失效';
+            this.emitStatus(false);
+            return;
+          }
+          if (xhr.status === 404 || xhr.status === 405) {
+            this.preferSse = false;
+            this.closeActiveTransport();
+            this.emitStatus(false);
+            if (!this.intentionalClose) this.scheduleReconnect();
+            return;
+          }
+        }
+
+        if (xhr.readyState === 4) {
+          if (xhr.status === 200 && opened) {
+            processIncremental();
+          }
+          const status = xhr.status;
+          this.clearConnectTimeout();
+          this.clearSseKeepalive();
+          this.sseXhr = null;
+          this.emitStatus(false);
+          if (this.intentionalClose) return;
+          if (status === 401) {
+            this.lastWsError = '登录状态已失效';
+            return;
+          }
+          if (status === 404 || status === 405) {
+            this.preferSse = false;
+          }
+          this.scheduleReconnect();
+        }
+      };
+      xhr.send();
+    } catch (err) {
+      this.closeActiveTransport();
+      this.lastWsError = err instanceof Error ? err.message : '实时通道初始化失败';
+      this.emitStatus(false);
+      this.scheduleReconnect();
+    }
+  }
+
   private async openWsWithTicket(seq: number) {
     const wsBase = this.serverUrl.replace(/^http/i, 'ws');
     let url = `${wsBase}/ws`;
+    let ticketSucceeded = false;
 
     if (this.token) {
       try {
         const { ticket } = await this.issueWsTicket();
         if (this.intentionalClose || seq !== this.wsConnectSeq) return;
+        ticketSucceeded = true;
         url = `${wsBase}/ws?ticket=${encodeURIComponent(ticket)}`;
       } catch (err) {
         if (this.intentionalClose || seq !== this.wsConnectSeq) return;
         const status = (err as ApiError)?.status;
         if (status === 401) {
+          this.lastWsError = '登录状态已失效';
           this.emitStatus(false);
           return;
         }
@@ -281,6 +498,7 @@ export class ChopChopMobileClient {
           // Fallback for older servers without /api/ws-ticket
           url = `${wsBase}/ws?token=${encodeURIComponent(this.token)}`;
         } else {
+          this.lastWsError = err instanceof Error ? err.message : '获取实时通道凭证失败';
           this.emitStatus(false);
           this.scheduleReconnect();
           return;
@@ -291,13 +509,41 @@ export class ChopChopMobileClient {
     if (this.intentionalClose || seq !== this.wsConnectSeq) return;
 
     try {
+      let wsOpened = false;
       const ws = new WebSocket(url);
       this.ws = ws;
+      this.clearConnectTimeout();
+      this.connectTimeoutTimer = setTimeout(() => {
+        if (this.ws !== ws || ws.readyState !== WebSocket.CONNECTING) return;
+        this.lastWsError = '实时通道握手超时';
+        this.ws = null;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        this.emitStatus(false);
+        if (!this.intentionalClose) {
+          if (!wsOpened && ticketSucceeded && this.token && typeof XMLHttpRequest !== 'undefined') {
+            this.preferSse = true;
+            this.openSse(seq);
+          } else {
+            this.scheduleReconnect();
+          }
+        }
+      }, 12_000);
+
       ws.onopen = () => {
+        if (this.ws !== ws) return;
+        wsOpened = true;
+        this.clearConnectTimeout();
         this.reconnectAttempt = 0;
+        this.authCloseRetries = 0;
+        this.lastWsError = null;
         this.emitStatus(true);
       };
       ws.onmessage = event => {
+        if (this.ws !== ws) return;
         try {
           const parsed = JSON.parse(String(event.data)) as ServerWsEvent;
           this.eventListeners.forEach(fn => fn(parsed));
@@ -305,17 +551,46 @@ export class ChopChopMobileClient {
           // ignore malformed messages
         }
       };
-      ws.onerror = () => {
+      ws.onerror = event => {
+        if (this.ws !== ws) return;
+        const msg = (event as { message?: string } | undefined)?.message;
+        if (msg) this.lastWsError = msg;
         // onclose will handle reconnect
       };
       ws.onclose = event => {
-        if (this.ws === ws) this.ws = null;
+        if (this.ws !== ws) return;
+        this.clearConnectTimeout();
+        this.ws = null;
         this.emitStatus(false);
-        if (this.intentionalClose || event.code === 4401) return;
+        if (this.intentionalClose) return;
+        if (event.code === 4401) {
+          if (this.token && this.authCloseRetries < 2) {
+            this.authCloseRetries += 1;
+            this.scheduleReconnect();
+          } else {
+            this.lastWsError = event.reason || '实时通道鉴权失败';
+          }
+          return;
+        }
+        if (event.reason) this.lastWsError = event.reason;
+        // When HTTPS /api/ws-ticket succeeded yet WebSocket failed before opening (e.g., iOS SocketRocket
+        // TLS 1.2 handshake failure against a TLS 1.3-only edge), switch immediately to HTTPS SSE streaming.
+        if (!wsOpened && ticketSucceeded && this.token && typeof XMLHttpRequest !== 'undefined') {
+          this.preferSse = true;
+          this.openSse(seq);
+          return;
+        }
         this.scheduleReconnect();
       };
-    } catch {
+    } catch (err) {
+      this.clearConnectTimeout();
+      this.lastWsError = err instanceof Error ? err.message : '实时通道初始化失败';
       this.emitStatus(false);
+      if (ticketSucceeded && this.token && typeof XMLHttpRequest !== 'undefined') {
+        this.preferSse = true;
+        this.openSse(seq);
+        return;
+      }
       this.scheduleReconnect();
     }
   }
@@ -323,18 +598,13 @@ export class ChopChopMobileClient {
   disconnectWs() {
     this.intentionalClose = true;
     this.wsConnectSeq += 1;
+    this.reconnectAttempt = 0;
+    this.authCloseRetries = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
+    this.closeActiveTransport();
     this.emitStatus(false);
   }
 
