@@ -16,7 +16,7 @@
     "ios": {
       "bundleIdentifier": "top.cone387.chopchop",
       "buildNumber": "1",
-      "supportsTablet": true,
+      "supportsTablet": false,
       "entitlements": {
         "com.apple.developer.usernotifications.time-sensitive": true
       },
