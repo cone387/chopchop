@@ -82,11 +82,31 @@ jobs:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
 
-      - name: Verify Xcode, CocoaPods & Fastlane
+      - name: Select Xcode 26+ (iOS 26+ SDK) & verify CocoaPods / Fastlane
+        id: xcode
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild -version
+          XCODE_APP=$(node -e '
+            const fs = require("fs");
+            const candidates = fs.readdirSync("/Applications")
+              .map(name => {
+                const m = /^Xcode_(\d+)\.(\d+)(?:\.(\d+))?\.app$/.exec(name);
+                return m ? { name, major: +m[1], minor: +m[2], patch: +(m[3] || 0) } : null;
+              })
+              .filter(x => x && x.major >= 26)
+              .sort((a, b) => (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch));
+            if (!candidates.length) process.exit(1);
+            console.log("/Applications/" + candidates[candidates.length - 1].name);
+          ')
+          echo "Selected Xcode: $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          XCODE_VER=$(xcodebuild -version | sed -n '1p')
+          echo "$XCODE_VER"
+          xcodebuild -showsdks | grep -E "iphoneos" || true
+          echo "xcode_version=${XCODE_VER}" >> "$GITHUB_OUTPUT"
+
           if ! command -v pod >/dev/null 2>&1; then
             brew install cocoapods
           fi
@@ -159,6 +179,7 @@ jobs:
             echo "## Mobile iOS EAS Local Build"
             echo ""
             echo "- **Profile**: \`${{ inputs.profile }}\`"
+            echo "- **Xcode**: \`${{ steps.xcode.outputs.xcode_version || 'unknown' }}\`"
             echo "- **App Version**: \`${{ steps.build.outputs.app_version || 'unknown' }}\`"
             echo "- **IPA Size**: \`${{ steps.build.outputs.ipa_size || 'n/a' }}\`"
             echo "- **Submitted to App Store Connect**: \`${{ inputs.submit == true && inputs.profile == 'production' }}\`"
