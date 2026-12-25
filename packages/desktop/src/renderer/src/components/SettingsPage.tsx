@@ -199,6 +199,7 @@ export default function SettingsPage({
 
   const displayName = user.name || user.preferredUsername || user.email || user.id
   const avatarLetter = displayName.trim().charAt(0).toUpperCase() || 'U'
+  const isMacAppStore = Boolean(updaterState?.storeManaged && IS_MAC)
 
   const handleExportBackup = async () => {
     setBackupBusy(true)
@@ -543,8 +544,12 @@ export default function SettingsPage({
               <div className="cc-setting-card">
                 <div className="cc-setting-row">
                   <div>
-                    <div className="cc-setting-title">多端推送通道（iOS / Android）</div>
-                    <div className="cc-setting-desc">支持 iOS 与 Android 移动端即时推送，登录移动端后自动同步提醒状态，任意一端处理全端停止。</div>
+                    <div className="cc-setting-title">{isMacAppStore ? '多端推送通道（移动端）' : '多端推送通道（iOS / Android）'}</div>
+                    <div className="cc-setting-desc">
+                      {isMacAppStore
+                        ? '支持移动端即时推送，登录移动端后自动同步提醒状态，任意一端处理全端停止。'
+                        : '支持 iOS 与 Android 移动端即时推送，登录移动端后自动同步提醒状态，任意一端处理全端停止。'}
+                    </div>
                   </div>
                   <span className="cc-badge">多端同步支持</span>
                 </div>
@@ -864,7 +869,11 @@ export default function SettingsPage({
                 <div className="cc-setting-desc">
                   版本 {updaterState?.currentVersion ?? '1.0.0'} · 点击上方图标可放大预览
                 </div>
-                <div className="cc-setting-desc">跨端个人待办与持续提醒助手（Desktop · iOS · Android · Web）</div>
+                <div className="cc-setting-desc">
+                  {isMacAppStore
+                    ? '跨端个人待办与持续提醒助手（macOS · iOS · Web）'
+                    : '跨端个人待办与持续提醒助手（Desktop · iOS · Android · Web）'}
+                </div>
                 <div className="cc-about-links">
                   <button type="button" className="cc-inline-link" onClick={() => openLegalDoc('/legal/privacy')}>
                     隐私政策

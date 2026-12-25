@@ -24,29 +24,32 @@ npm run package:win:store -w @chopchop/desktop
 产物位于 `packages/desktop/dist-store/*.appx`，直接上传至 Partner Center 即可（微软商店会自动签名，无需自购 EV 证书）。
 
 ## 3. Mac App Store（App Store Connect）
-在 Apple Developer Portal 为 `top.cone387.chopchop` 创建：
-1. **3rd Party Mac Developer Application** 证书（导出 `.p12` 并 Base64 编码）
-2. **3rd Party Mac Developer Installer** 证书（导出 `.p12` 并 Base64 编码）
-3. **Mac App Store Provisioning Profile**（下载 `.provisionprofile` 并 Base64 编码）
+- **Universal Purchase（同 Bundle ID 挂载）**：`top.cone387.chopchop` 已由 iOS 端（App ID `6849131817`）使用，请在 App Store Connect 现有应用记录中点击 **+ 添加 macOS 平台**，切勿新建独立 macOS App 记录。
+- 在 Apple Developer Portal 为 `top.cone387.chopchop` 创建：
+  1. **Apple Distribution / 3rd Party Mac Developer Application** 证书（导出 `.p12` 并 Base64 编码）
+  2. **Mac Installer Distribution / 3rd Party Mac Developer Installer** 证书（导出 `.p12` 并 Base64 编码）
+  3. **Mac App Store Provisioning Profile**（下载 `.provisionprofile` 并 Base64 编码）
 
 填入 GitHub Actions Secrets：
 
 | Secret 名称 | 说明 |
 | --- | --- |
-| `MAS_CSC_LINK` | 3rd Party Mac Developer Application `.p12` 的 Base64 |
+| `APPLE_TEAM_ID` | Apple Developer 10 位 Team ID（默认 `3GB4JPZU5X`，用于 `ElectronTeamID`） |
+| `MAS_CSC_LINK` | Mac App Distribution / 3rd Party Mac Developer Application `.p12` 的 Base64 |
 | `MAS_CSC_KEY_PASSWORD` | 上述 `.p12` 密码 |
-| `MAS_INSTALLER_CSC_LINK` | 3rd Party Mac Developer Installer `.p12` 的 Base64 |
+| `MAS_INSTALLER_CSC_LINK` | Mac Installer Distribution / 3rd Party Mac Developer Installer `.p12` 的 Base64 |
 | `MAS_INSTALLER_CSC_KEY_PASSWORD` | 上述 `.p12` 密码 |
 | `MAS_PROVISIONING_PROFILE_BASE64` | `.provisionprofile` 文件的 Base64 |
 
-本地或 CI 打包命令：
+本地或 CI 打包命令（CI 自动用 `github.run_number` 或手动 `mas_build_number` 递增 `CFBundleVersion`，并自动打包 `PrivacyInfo.xcprivacy` 与 `ITSAppUsesNonExemptEncryption=false`）：
 ```bash
-npm run package:mac:store -w @chopchop/desktop
+MAS_BUILD_NUMBER=1 npm run package:mac:store -w @chopchop/desktop
 ```
-产物为 `packages/desktop/dist-store/*.pkg`，使用 Apple **Transporter** 上传至 App Store Connect。
+产物为 `packages/desktop/dist-store/mas-universal/*.pkg`，使用 Apple **Transporter** 上传至 App Store Connect。
 
 > **Apple 审核提示**：
 > - 桌面端已内置「先本地试用（免登录）」模式与「设置 → 账号与同步 → 永久注销账号并清空数据」，可满足 Guideline 5.1.1(v)。
+> - MAS 版本浏览器 SSO 自动回退为 `chopchop://` 深度链接 + 一次性登录码兜底，无需 `com.apple.security.network.server` 入站监听权限。
 > - 若登录页（Authentik）配置了 Google / GitHub 等第三方社交登录，请同时在 Authentik 中启用 **Sign in with Apple**，以满足 Guideline 4.8。
 
 ## 4. 官网直装版（自有静态源 `https://gochopchop.com/downloads/desktop/` + `electron-updater`）

@@ -1,9 +1,14 @@
 /* global module, process */
+const isDarwin = process.platform === 'darwin'
+const appleTeamId = (process.env.APPLE_TEAM_ID || '3GB4JPZU5X').trim()
+const masBuildNumber = (process.env.MAS_BUILD_NUMBER || '').trim()
+
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
   appId: 'top.cone387.chopchop',
   productName: 'ChopChop',
   copyright: 'Copyright © 2026 ChopChop',
+  ...(isDarwin && masBuildNumber ? { buildVersion: masBuildNumber } : {}),
   electronVersion: '35.7.5',
   directories: {
     buildResources: 'resources',
@@ -15,7 +20,15 @@ module.exports = {
       from: 'resources',
       to: '.',
       filter: ['**/*', '!appx/**']
-    }
+    },
+    ...(isDarwin
+      ? [
+          {
+            from: 'packaging/PrivacyInfo.xcprivacy',
+            to: 'PrivacyInfo.xcprivacy'
+          }
+        ]
+      : [])
   ],
   protocols: [
     {
@@ -45,6 +58,11 @@ module.exports = {
     icon: 'resources/icon.png',
     category: 'public.app-category.productivity',
     hardenedRuntime: false,
+    extendInfo: {
+      ElectronTeamID: appleTeamId,
+      ITSAppUsesNonExemptEncryption: false,
+      LSMultipleInstancesProhibited: true
+    },
     target: [
       {
         target: 'mas',

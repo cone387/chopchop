@@ -15,6 +15,11 @@ on:
           - direct
           - store
           - all
+      mas_build_number:
+        description: 'Optional CFBundleVersion integer for Mac App Store (defaults to github.run_number)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -310,12 +315,17 @@ jobs:
       - name: Decode Mac App Store Provisioning Profile
         if: inputs.distribution == 'store' || inputs.distribution == 'all'
         env:
+          MAS_CSC_LINK: ${{ secrets.MAS_CSC_LINK }}
+          MAS_INSTALLER_CSC_LINK: ${{ secrets.MAS_INSTALLER_CSC_LINK }}
           MAS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MAS_PROVISIONING_PROFILE_BASE64 }}
         shell: bash
         run: |
-          if [ -n "$MAS_PROVISIONING_PROFILE_BASE64" ]; then
-            echo "$MAS_PROVISIONING_PROFILE_BASE64" | base64 --decode > packages/desktop/packaging/embedded.provisionprofile
+          set -euo pipefail
+          if [ -z "$MAS_CSC_LINK" ] || [ -z "$MAS_INSTALLER_CSC_LINK" ] || [ -z "$MAS_PROVISIONING_PROFILE_BASE64" ]; then
+            echo "::error::Missing required MAS secrets (MAS_CSC_LINK, MAS_INSTALLER_CSC_LINK, MAS_PROVISIONING_PROFILE_BASE64)."
+            exit 1
           fi
+          echo "$MAS_PROVISIONING_PROFILE_BASE64" | base64 --decode > packages/desktop/packaging/embedded.provisionprofile
       - name: Package Mac App Store (MAS Universal PKG)
         if: inputs.distribution == 'store' || inputs.distribution == 'all'
         env:
@@ -323,6 +333,8 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.MAS_CSC_KEY_PASSWORD }}
           CSC_INSTALLER_LINK: ${{ secrets.MAS_INSTALLER_CSC_LINK }}
           CSC_INSTALLER_KEY_PASSWORD: ${{ secrets.MAS_INSTALLER_CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAS_BUILD_NUMBER: ${{ inputs.mas_build_number || github.run_number }}
           MAS_PROVISIONING_PROFILE: packaging/embedded.provisionprofile
         run: npm run package:mac:store -w @chopchop/desktop
       - name: Upload Mac App Store PKG to Draft Release

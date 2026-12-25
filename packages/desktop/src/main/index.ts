@@ -765,11 +765,13 @@ function saveSafetyBackup(content: string): string {
 // App lifecycle
 // ---------------------------------------------------------------------------
 
-const gotLock = app.requestSingleInstanceLock()
+const gotLock = process.mas ? true : app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.setAsDefaultProtocolClient('chopchop')
+  if (!process.mas) {
+    app.setAsDefaultProtocolClient('chopchop')
+  }
 
   app.on('second-instance', (_event, argv) => {
     const deepLink = argv.find(arg => arg.startsWith('chopchop://'))
@@ -821,13 +823,15 @@ if (!gotLock) {
 
     ipcMain.handle('auth:openLogin', async () => {
       const cfg = loadDesktopConfig()
-      const state = randomBytes(24).toString('base64url')
-      const port = await startLoopbackAuthServer(state)
       loginPendingUntil = Date.now() + LOGIN_TIMEOUT_MS
       const loginUrl = new URL(`${cfg.serverUrl}/auth/login`)
       loginUrl.searchParams.set('client', 'desktop')
-      loginUrl.searchParams.set('desktop_port', String(port))
-      loginUrl.searchParams.set('desktop_state', state)
+      if (!process.mas) {
+        const state = randomBytes(24).toString('base64url')
+        const port = await startLoopbackAuthServer(state)
+        loginUrl.searchParams.set('desktop_port', String(port))
+        loginUrl.searchParams.set('desktop_state', state)
+      }
       await shell.openExternal(loginUrl.toString())
       return { ok: true }
     })
