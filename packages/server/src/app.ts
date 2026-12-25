@@ -58,6 +58,8 @@ export async function createChopChopApp(options: {
   push?: PushDispatcher
   headlessFetch?: typeof fetch
   enableScheduler?: boolean
+  siteDistDir?: string
+  webDistDir?: string
 }): Promise<ChopChopAppContext> {
   const { config, pool } = options
   const app = Fastify({ logger: true, bodyLimit: 12 * 1024 * 1024 })
@@ -282,7 +284,10 @@ export async function createChopChopApp(options: {
       path: '/',
       maxAge: 30 * 24 * 60 * 60
     })
-    return reply.redirect(redirectTo || '/')
+    const safeRedirect = redirectTo && redirectTo.startsWith('/') && !redirectTo.startsWith('//')
+      ? redirectTo
+      : '/app'
+    return reply.redirect(safeRedirect)
   })
 
   app.post('/auth/exchange', async req => {
@@ -692,21 +697,63 @@ export async function createChopChopApp(options: {
     return { ok: true }
   })
 
-  // ---- Web SPA Static Hosting ----
-  const webDistDir = process.env.WEB_DIST_DIR
+  // ---- Official Website (/) & Web SPA (/app) Static Hosting ----
+  const siteDistDir = options.siteDistDir
+    ? resolve(options.siteDistDir)
+    : process.env.SITE_DIST_DIR
+    ? resolve(process.env.SITE_DIST_DIR)
+    : resolve(process.cwd(), 'packages/website/dist')
+  const webDistDir = options.webDistDir
+    ? resolve(options.webDistDir)
+    : process.env.WEB_DIST_DIR
     ? resolve(process.env.WEB_DIST_DIR)
     : resolve(process.cwd(), 'packages/desktop/dist-web')
-  if (existsSync(webDistDir)) {
+
+  const hasSite = existsSync(siteDistDir)
+  const hasWeb = existsSync(webDistDir)
+
+  if (hasSite) {
     await app.register(fastifyStatic, {
-      root: webDistDir,
+      root: siteDistDir,
       prefix: '/'
     })
+  }
+  if (hasWeb) {
+    await app.register(fastifyStatic, {
+      root: webDistDir,
+      prefix: '/app/',
+      decorateReply: !hasSite
+    })
+    app.get('/app', (_req, reply) => reply.sendFile('index.html', webDistDir))
+    if (!hasSite) {
+      app.get('/', (_req, reply) => reply.redirect('/app/'))
+    }
+  }
+  if (hasSite || hasWeb) {
+    const looksLikeAsset = (pathname: string) => /\.[a-z0-9]{1,8}$/i.test(pathname)
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.url.startsWith('/auth/') || req.url.startsWith('/legal/') || req.url.startsWith('/ws') || req.url === '/healthz') {
+      const pathname = req.url.split('?')[0]
+      if (
+        pathname.startsWith('/api/') ||
+        pathname.startsWith('/auth/') ||
+        pathname.startsWith('/legal/') ||
+        pathname.startsWith('/ws') ||
+        pathname === '/healthz'
+      ) {
         reply.code(404).send({ error: 'Not Found' })
         return
       }
-      return reply.sendFile('index.html')
+      if (hasWeb && (pathname === '/app' || pathname.startsWith('/app/'))) {
+        if (looksLikeAsset(pathname)) {
+          reply.code(404).send({ error: 'Not Found' })
+          return
+        }
+        return reply.sendFile('index.html', webDistDir)
+      }
+      if (hasSite && !looksLikeAsset(pathname)) {
+        return reply.sendFile('index.html', siteDistDir)
+      }
+      reply.code(404).send({ error: 'Not Found' })
     })
   }
 

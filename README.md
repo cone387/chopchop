@@ -13,8 +13,9 @@
 ## 目录结构
 
 - `packages/shared`：共享类型、自然语言与重复任务调度引擎
-- `packages/server`：Fastify + PostgreSQL + Redis + WebSocket 实时同步与持续提醒调度服务端
-- `packages/desktop`：Electron 桌面端（Windows / macOS）与 Web SPA
+- `packages/server`：Fastify + PostgreSQL + Redis + WebSocket 实时同步与持续提醒调度服务端（同时托管 `/` 官网宣传页与 `/app` 网页版应用）
+- `packages/desktop`：Electron 桌面端（Windows / macOS）与 Web SPA（构建挂载于 `/app/`）
+- `packages/website`：对外官网介绍与下载宣传页（构建挂载于 `/`）
 - `mobile`：Expo React Native 移动端（iOS / Android）
 - `deploy`：Docker Compose 与 Nginx 反向代理配置
 - `docs`：商店上架清单（[store-release-checklist.md](docs/store-release-checklist.md)）与重复任务场景说明
@@ -30,6 +31,7 @@ cp .env.example .env   # 按需填写数据库连接与 OIDC 参数（chmod 600�
 npm run build -w @chopchop/shared
 npm run dev:server
 npm run dev:desktop
+npm run dev:website
 ```
 
 ## 质量校验与测试
@@ -40,6 +42,7 @@ npm run lint
 npm test
 npm run build
 npm run build:web -w @chopchop/desktop
+npm run build:website
 ```
 
 ## 环境变量说明

@@ -39,6 +39,7 @@ const LEGAL_STYLE = `
   ul { padding-left: 20px; }
   a { color: #d6282f; text-decoration: none; }
   a:hover { text-decoration: underline; }
+  .back-link { display: inline-block; margin-bottom: 18px; font-size: 13.5px; font-weight: 600; }
 `
 
 function wrapLegalPage(title: string, bodyHtml: string): string {
@@ -52,6 +53,7 @@ function wrapLegalPage(title: string, bodyHtml: string): string {
 </head>
 <body>
   <article>
+    <a class="back-link" href="/">← 返回 ChopChop 官网</a>
     ${bodyHtml}
   </article>
 </body>

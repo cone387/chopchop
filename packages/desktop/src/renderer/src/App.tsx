@@ -506,7 +506,7 @@ export default function App() {
       if (window.chopchopDesktop) {
         await window.chopchopDesktop.openLogin()
       } else {
-        window.location.href = `${chopchopClient.getServerUrl()}/auth/login?client=web`
+        window.location.href = `${chopchopClient.getServerUrl()}/auth/login?client=web&redirect=${encodeURIComponent('/app')}`
       }
     } catch (err) {
       setAuthError(`无法打开登录页面：${err instanceof Error ? err.message : String(err)}`)

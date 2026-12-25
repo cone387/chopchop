@@ -1,0 +1,25 @@
+{
+  "name": "chopchop-promo-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ChopChop 30 秒产品宣传视频（Remotion，支持 16:9 横屏与 9:16 竖屏双画幅）",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "dev": "remotion studio src/index.ts",
+    "render:16x9": "remotion render src/index.ts chopchop-promo-16x9 ../videos/chopchop-promo-16x9.mp4",
+    "render:9x16": "remotion render src/index.ts chopchop-promo-9x16 ../videos/chopchop-promo-9x16.mp4",
+    "still:poster": "remotion still src/index.ts chopchop-promo-poster ../packages/website/public/media/promo-poster.jpg --image-format=jpeg --jpeg-quality=92"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "typescript": "5.6.3"
+  }
+}

@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createStores, fakePush, newUserId, at } from './test/pgHarness.js'
 import { createChopChopApp, type ChopChopAppContext } from './app.js'
@@ -5,8 +8,19 @@ import { loadConfig } from './config.js'
 
 let ctx: ChopChopAppContext
 let closeDb: () => Promise<void>
+let tempRoot: string
 
 beforeAll(async () => {
+  tempRoot = mkdtempSync(join(tmpdir(), 'chopchop-static-'))
+  const siteDir = join(tempRoot, 'site')
+  const webDir = join(tempRoot, 'web')
+  mkdirSync(join(siteDir, 'assets'), { recursive: true })
+  mkdirSync(join(webDir, 'assets'), { recursive: true })
+  writeFileSync(join(siteDir, 'index.html'), '<!doctype html><title>ChopChop Official Site</title>')
+  writeFileSync(join(siteDir, 'assets', 'site.js'), 'console.log("site")')
+  writeFileSync(join(webDir, 'index.html'), '<!doctype html><title>ChopChop Web App</title>')
+  writeFileSync(join(webDir, 'assets', 'app.js'), 'console.log("app")')
+
   const stores = await createStores(5)
   closeDb = stores.close
   const config = loadConfig({
@@ -24,7 +38,9 @@ beforeAll(async () => {
     config,
     pool: stores.pool,
     push: fakePush().push,
-    enableScheduler: false
+    enableScheduler: false,
+    siteDistDir: siteDir,
+    webDistDir: webDir
   })
   await ctx.app.ready()
 })
@@ -32,6 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await ctx.app.close()
   await closeDb()
+  rmSync(tempRoot, { recursive: true, force: true })
 })
 
 describe('ToC compliance & security hardening', () => {
@@ -159,5 +176,37 @@ describe('ToC compliance & security hardening', () => {
     const dueUsers = await ctx.taskStore.listUsersWithDueWork(now)
     expect(dueUsers).toContain(dueUser)
     expect(dueUsers).not.toContain(idleUser)
+  })
+
+  it('hosts official marketing site at / and Web SPA at /app without leaking missing assets', async () => {
+    const home = await ctx.app.inject({ method: 'GET', url: '/' })
+    expect(home.statusCode).toBe(200)
+    expect(home.body).toContain('ChopChop Official Site')
+
+    const siteAsset = await ctx.app.inject({ method: 'GET', url: '/assets/site.js' })
+    expect(siteAsset.statusCode).toBe(200)
+    expect(siteAsset.body).toContain('console.log("site")')
+
+    const appExact = await ctx.app.inject({ method: 'GET', url: '/app' })
+    expect(appExact.statusCode).toBe(200)
+    expect(appExact.body).toContain('ChopChop Web App')
+
+    const appSlash = await ctx.app.inject({ method: 'GET', url: '/app/' })
+    expect(appSlash.statusCode).toBe(200)
+    expect(appSlash.body).toContain('ChopChop Web App')
+
+    const appAsset = await ctx.app.inject({ method: 'GET', url: '/app/assets/app.js' })
+    expect(appAsset.statusCode).toBe(200)
+    expect(appAsset.body).toContain('console.log("app")')
+
+    const appNested = await ctx.app.inject({ method: 'GET', url: '/app/tasks/today' })
+    expect(appNested.statusCode).toBe(200)
+    expect(appNested.body).toContain('ChopChop Web App')
+
+    const missingAppAsset = await ctx.app.inject({ method: 'GET', url: '/app/assets/missing.js' })
+    expect(missingAppAsset.statusCode).toBe(404)
+
+    const missingApi = await ctx.app.inject({ method: 'GET', url: '/api/nonexistent' })
+    expect(missingApi.statusCode).toBe(404)
   })
 })

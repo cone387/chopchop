@@ -5,7 +5,7 @@ import { cspPlugin } from './csp'
 
 export default defineConfig({
   root: resolve(__dirname, 'src/renderer'),
-  base: '/',
+  base: '/app/',
   plugins: [react(), cspPlugin()],
   resolve: {
     alias: {

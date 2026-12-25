@@ -17,7 +17,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['packages/desktop/src/renderer/**/*.{ts,tsx}'],
+    files: ['packages/desktop/src/renderer/**/*.{ts,tsx}', 'packages/website/src/**/*.{ts,tsx}'],
     languageOptions: {
       globals: {
         ...globals.browser
@@ -31,7 +31,7 @@ export default tseslint.config(
     }
   },
   {
-    files: ['packages/desktop/src/main/**/*.ts', 'packages/desktop/src/preload/**/*.ts', 'packages/server/src/**/*.ts', 'packages/shared/src/**/*.ts'],
+    files: ['packages/desktop/src/main/**/*.ts', 'packages/desktop/src/preload/**/*.ts', 'packages/server/src/**/*.ts', 'packages/shared/src/**/*.ts', 'packages/website/vite.config.ts'],
     languageOptions: {
       globals: {
         ...globals.node

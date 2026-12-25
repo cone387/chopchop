@@ -15,3 +15,7 @@ coverage/
 Thumbs.db
 tmp/
 .tmp/
+videos/
+*.mp4
+!packages/website/public/media/promo-16x9.mp4
+packages/desktop/electron.vite.config.*.mjs

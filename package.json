@@ -7,12 +7,14 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck -w @chopchop/shared && npm run typecheck -w @chopchop/server && npm run typecheck -w @chopchop/desktop",
+    "typecheck": "npm run typecheck -w @chopchop/shared && npm run typecheck -w @chopchop/server && npm run typecheck -w @chopchop/desktop && npm run typecheck -w @chopchop/website",
     "lint": "eslint packages",
     "test": "vitest run packages",
-    "build": "npm run build -w @chopchop/shared && npm run build -w @chopchop/server && npm run build -w @chopchop/desktop",
+    "build": "npm run build -w @chopchop/shared && npm run build -w @chopchop/server && npm run build -w @chopchop/desktop && npm run build -w @chopchop/website",
     "dev:server": "npm run dev -w @chopchop/server",
     "dev:desktop": "npm run dev -w @chopchop/desktop",
+    "dev:website": "npm run dev -w @chopchop/website",
+    "build:website": "npm run build -w @chopchop/website",
     "dev:mobile": "npm --prefix mobile start",
     "typecheck:mobile": "npm --prefix mobile run typecheck",
     "test:mobile": "npm --prefix mobile test"
