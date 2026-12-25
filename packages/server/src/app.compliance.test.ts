@@ -181,9 +181,32 @@ describe('ToC compliance & security hardening', () => {
   it('hosts official marketing site at / and Web SPA at /app without leaking missing assets', async () => {
     const home = await ctx.app.inject({ method: 'GET', url: '/' })
     expect(home.statusCode).toBe(200)
+    expect(home.headers['cache-control']).toBe('no-store')
     expect(home.body).toContain('ChopChop Official Site')
 
-    const about = await ctx.app.inject({ method: 'GET', url: '/about' })
+    const signedCookie = ctx.auth.signSessionCookie({ id: 'signed-in-user', name: 'Alice' })
+    const homeAuthed = await ctx.app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { cookie: `${ctx.auth.cookieName}=${signedCookie}` }
+    })
+    expect(homeAuthed.statusCode).toBe(302)
+    expect(homeAuthed.headers.location).toBe('/app')
+    expect(homeAuthed.headers['cache-control']).toBe('no-store')
+
+    const homeTampered = await ctx.app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { cookie: `${ctx.auth.cookieName}=invalid.signature` }
+    })
+    expect(homeTampered.statusCode).toBe(200)
+    expect(homeTampered.body).toContain('ChopChop Official Site')
+
+    const about = await ctx.app.inject({
+      method: 'GET',
+      url: '/about',
+      headers: { cookie: `${ctx.auth.cookieName}=${signedCookie}` }
+    })
     expect(about.statusCode).toBe(200)
     expect(about.body).toContain('ChopChop Official Site')
 

@@ -53,7 +53,7 @@ function wrapLegalPage(title: string, bodyHtml: string): string {
 </head>
 <body>
   <article>
-    <a class="back-link" href="/">← 返回 ChopChop 官网</a>
+    <a class="back-link" href="/about">← 返回 ChopChop 官网</a>
     ${bodyHtml}
   </article>
 </body>

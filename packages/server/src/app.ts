@@ -717,6 +717,17 @@ export async function createChopChopApp(options: {
       root: siteDistDir,
       prefix: '/'
     })
+    app.get('/', (req, reply) => {
+      reply.header('Cache-Control', 'no-store')
+      reply.header('Vary', 'Cookie')
+      const signedInUser = auth.verifySessionCookie(req.cookies?.[auth.cookieName])
+      if (signedInUser && hasWeb) {
+        return reply.redirect('/app')
+      }
+      return reply.sendFile('index.html', siteDistDir, { cacheControl: false })
+    })
+    app.get('/about', (_req, reply) => reply.sendFile('index.html', siteDistDir))
+    app.get('/about/', (_req, reply) => reply.sendFile('index.html', siteDistDir))
   }
   if (hasWeb) {
     await app.register(fastifyStatic, {
@@ -751,7 +762,7 @@ export async function createChopChopApp(options: {
         return reply.sendFile('index.html', webDistDir)
       }
       if (hasSite && !looksLikeAsset(pathname)) {
-        return reply.sendFile('index.html', siteDistDir)
+        return reply.sendFile('index.html', siteDistDir, { cacheControl: false })
       }
       reply.code(404).send({ error: 'Not Found' })
     })
