@@ -181,7 +181,12 @@ function applyConfigPatch(patch: Partial<DesktopConfig>, strict = false): Deskto
       diagnostics.warn(`setLoginItemSettings failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
-  if (patch.trayFlashEnabled !== undefined) {
+  if (patch.deviceToken === null && prev.deviceToken !== null) {
+    activeReminderCount = 0
+    overdueTaskCount = 0
+    unplannedTaskCount = 0
+    syncTrayState()
+  } else if (patch.trayFlashEnabled !== undefined) {
     syncTrayState()
   }
   if (patch.shortcuts) {

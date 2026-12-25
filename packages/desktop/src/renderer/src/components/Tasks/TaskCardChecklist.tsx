@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState } from 'r
 import { formatTaskDue, type TaskRecord } from '@chopchop/shared'
 import { playChecklistTickSound, playTaskReopenSound } from '../../utils/sound'
 
-export const ChecklistDisplayContext = createContext({ scope: '', expanded: false })
+export const ChecklistDisplayContext = createContext<{ scope: string; expanded: boolean; onTaskUpdated?: (task: TaskRecord) => void }>({ scope: '', expanded: false })
 
 export default function TaskCardChecklist({ task }: { task: TaskRecord }) {
   const defaults = useContext(ChecklistDisplayContext)
@@ -71,7 +71,8 @@ export default function TaskCardChecklist({ task }: { task: TaskRecord }) {
       playTaskReopenSound()
     }
     try {
-      await window.electronAPI.tasks.setChecklistItemDone(task.id, itemId, done)
+      const updated = await window.electronAPI.tasks.setChecklistItemDone(task.id, itemId, done)
+      if (updated) defaults.onTaskUpdated?.(updated)
     } catch (reason) {
       setOptimisticDone(prev => {
         const next = { ...prev }

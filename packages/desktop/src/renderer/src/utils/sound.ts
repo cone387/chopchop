@@ -79,6 +79,15 @@ export function playTaskReopenSound(): void {
   ], 350)
 }
 
+/** Restrained, low muted cue when abandoning or cancelling a task. */
+export function playTaskCloseSound(): void {
+  if (!isCompletionSoundEnabled()) return
+  playNotes([
+    { freq: 440.0, start: 0, dur: 0.08, gain: 0.032, type: 'sine' },         // A4
+    { freq: 349.23, start: 0.055, dur: 0.12, gain: 0.028, type: 'sine' }     // F4
+  ], 300)
+}
+
 /** Ultra-light tactile tick for checklist items, with a warm resolution when all items finish. */
 export function playChecklistTickSound(allDone = false): void {
   if (!isCompletionSoundEnabled()) return

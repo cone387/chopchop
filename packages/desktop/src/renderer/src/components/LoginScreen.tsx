@@ -10,6 +10,7 @@ interface Props {
   serverUrl: string
   error: string
   loading: boolean
+  onClearError?(): void
   onSaveServerUrl(url: string): Promise<void>
   onPasswordLogin(email: string, password: string): Promise<{ mfaRequired: boolean; mfaToken?: string }>
   onSendLoginOtp(email: string): Promise<{ otpToken: string; cooldownSeconds: number }>
@@ -30,6 +31,7 @@ export default function LoginScreen({
   serverUrl,
   error,
   loading,
+  onClearError,
   onSaveServerUrl,
   onPasswordLogin,
   onSendLoginOtp,
@@ -41,7 +43,8 @@ export default function LoginScreen({
   onExchangeCode,
   onStartGuestMode
 }: Props) {
-  const isCustomInitial = normalizeUrl(serverUrl) !== OFFICIAL_SERVER_URL
+  const isDesktop = Boolean(window.chopchopDesktop)
+  const isCustomInitial = isDesktop && normalizeUrl(serverUrl) !== OFFICIAL_SERVER_URL
   const [mode, setMode] = useState<AuthMode>('password')
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
@@ -63,8 +66,15 @@ export default function LoginScreen({
   const [legalAgreed, setLegalAgreed] = useState(false)
   const [pendingConsentAction, setPendingConsentAction] = useState<(() => void) | null>(null)
 
-  const isDesktop = Boolean(window.chopchopDesktop)
   const isPrimaryLogin = mode === 'password' || mode === 'otp'
+
+  useEffect(() => {
+    setUrlInput(serverUrl)
+    if (isDesktop) {
+      const custom = normalizeUrl(serverUrl) !== OFFICIAL_SERVER_URL
+      setUseCustomServer(custom)
+    }
+  }, [isDesktop, serverUrl])
 
   useEffect(() => {
     if (cooldown <= 0) return
@@ -77,6 +87,7 @@ export default function LoginScreen({
   const switchMode = (next: AuthMode) => {
     setMode(next)
     setLocalError('')
+    onClearError?.()
     setNotice('')
     setPassword('')
     setOtpCode('')
@@ -84,6 +95,7 @@ export default function LoginScreen({
   }
 
   const ensureServer = async (): Promise<boolean> => {
+    if (!isDesktop) return true
     const wanted = useCustomServer ? normalizeUrl(urlInput) : OFFICIAL_SERVER_URL
     if (useCustomServer && !/^https?:\/\/[^\s/]+/i.test(wanted)) {
       setLocalError('请输入完整的服务器地址，例如 https://todo.example.com')
@@ -248,7 +260,9 @@ export default function LoginScreen({
   }
 
   const shownError = localError || error
-  const activeServerUrl = (useCustomServer ? normalizeUrl(urlInput) : OFFICIAL_SERVER_URL) || OFFICIAL_SERVER_URL
+  const activeServerUrl = isDesktop
+    ? ((useCustomServer ? normalizeUrl(urlInput) : OFFICIAL_SERVER_URL) || OFFICIAL_SERVER_URL)
+    : (normalizeUrl(serverUrl) || OFFICIAL_SERVER_URL)
 
   const openLegalDoc = (path: '/legal/terms' | '/legal/privacy') => {
     const target = `${activeServerUrl}${path}`
@@ -273,6 +287,22 @@ export default function LoginScreen({
             <button type="button" className="cc-login-btn" onClick={() => void runOidcLogin()}>
               重新打开登录页面
             </button>
+            {isDesktop && (
+              <form className="cc-manual-form" onSubmit={e => void handleManualSubmit(e)}>
+                <label htmlFor="cc-manual-code" className="cc-login-field-label">浏览器没有自动跳回？粘贴一次性登录码</label>
+                <input
+                  id="cc-manual-code"
+                  type="text"
+                  value={manualCode}
+                  onChange={e => setManualCode(e.target.value)}
+                  placeholder="粘贴回调页显示的一次性登录码"
+                  autoComplete="off"
+                />
+                <button type="submit" className="cc-login-btn" disabled={loading || !manualCode.trim()}>
+                  确认登录
+                </button>
+              </form>
+            )}
             <button type="button" className="cc-login-link" onClick={() => setWaitingForBrowser(false)}>
               返回邮箱登录
             </button>
@@ -464,7 +494,7 @@ export default function LoginScreen({
           </>
         )}
 
-        {showAdvanced && (
+        {showAdvanced && !waitingForBrowser && (
           <div className="cc-login-advanced">
             {isDesktop && (
               <label className="cc-login-check">
@@ -473,6 +503,8 @@ export default function LoginScreen({
                   checked={useCustomServer}
                   onChange={e => {
                     setUseCustomServer(e.target.checked)
+                    setLocalError('')
+                    onClearError?.()
                     if (!e.target.checked) setUrlInput(OFFICIAL_SERVER_URL)
                   }}
                 />
@@ -499,22 +531,6 @@ export default function LoginScreen({
             >
               使用浏览器 SSO 登录
             </button>
-            {isDesktop && (
-              <form className="cc-manual-form" onSubmit={e => void handleManualSubmit(e)}>
-                <label htmlFor="cc-manual-code" className="cc-login-field-label">浏览器没有自动跳回？粘贴一次性登录码</label>
-                <input
-                  id="cc-manual-code"
-                  type="text"
-                  value={manualCode}
-                  onChange={e => setManualCode(e.target.value)}
-                  placeholder="粘贴回调页显示的一次性登录码"
-                  autoComplete="off"
-                />
-                <button type="submit" className="cc-login-btn" disabled={loading || !manualCode.trim()}>
-                  确认登录
-                </button>
-              </form>
-            )}
           </div>
         )}
 

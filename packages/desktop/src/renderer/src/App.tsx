@@ -140,6 +140,15 @@ export default function App() {
       setBooting(false)
       return
     }
+    const isLocalServer = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url)
+    if (window.chopchopDesktop && !token && !isLocalServer) {
+      setUser(null)
+      setIsGuestMode(false)
+      setAuthError('')
+      chopchopClient.disconnectWs()
+      setBooting(false)
+      return
+    }
     try {
       const me = await chopchopClient.getMe()
       if (me.authenticated && me.user) {
@@ -367,6 +376,7 @@ export default function App() {
   }, [completeAuthSession])
 
   const handleSendLoginOtp = useCallback(async (email: string) => {
+    setAuthError('')
     return chopchopClient.sendLoginOtp(email)
   }, [])
 
@@ -440,20 +450,30 @@ export default function App() {
     void loadReminders()
   }, [loadReminders])
 
+  const clearDesktopTrayIndicators = useCallback(() => {
+    window.chopchopDesktop?.setActiveReminderCount(0)
+    window.chopchopDesktop?.setTrayTaskCounts?.({ overdueCount: 0, unplannedCount: 0 })
+  }, [])
+
+  useEffect(() => {
+    if (!user) clearDesktopTrayIndicators()
+  }, [user, clearDesktopTrayIndicators])
+
   const handleSwitchToCloudLogin = useCallback(() => {
     chopchopClient.exitGuestMode(false)
+    clearDesktopTrayIndicators()
     setIsGuestMode(false)
     setActivePage('tasks')
     setSearchOpen(false)
     setReminderDrawerOpen(false)
     setReminders([])
     setUser(null)
-  }, [])
+  }, [clearDesktopTrayIndicators])
 
   const handleDeleteAccount = useCallback(async () => {
     await chopchopClient.deleteAccount()
     await handleUpdateConfig({ deviceToken: null })
-    window.chopchopDesktop?.setActiveReminderCount(0)
+    clearDesktopTrayIndicators()
     setActivePage('tasks')
     setSearchOpen(false)
     setReminderDrawerOpen(false)
@@ -461,7 +481,7 @@ export default function App() {
     setIsGuestMode(false)
     setUser(null)
     setAppNotice({ text: '账号及云端全部数据已永久删除。' })
-  }, [handleUpdateConfig])
+  }, [handleUpdateConfig, clearDesktopTrayIndicators])
 
   useEffect(() => {
     const unsubCode = window.chopchopDesktop?.onAuthCode(code => {
@@ -478,7 +498,7 @@ export default function App() {
       if (!userRef.current) return
       chopchopClient.expireSession()
       void handleUpdateConfig({ deviceToken: null })
-      window.chopchopDesktop?.setActiveReminderCount(0)
+      clearDesktopTrayIndicators()
       setReminders([])
       setReminderDrawerOpen(false)
       setSearchOpen(false)
@@ -497,6 +517,7 @@ export default function App() {
     if (!next || next.serverUrl !== wanted) {
       throw new Error('服务器地址无效，请输入以 https:// 开头的完整地址。')
     }
+    setAuthError('')
     chopchopClient.configure({ serverUrl: next.serverUrl, token: null })
   }
 
@@ -528,7 +549,7 @@ export default function App() {
     setSearchOpen(false)
     await chopchopClient.logout()
     await handleUpdateConfig({ deviceToken: null })
-    window.chopchopDesktop?.setActiveReminderCount(0)
+    clearDesktopTrayIndicators()
     setReminders([])
     setUser(null)
   }
@@ -913,6 +934,7 @@ export default function App() {
           serverUrl={config.serverUrl}
           error={authError}
           loading={authLoading}
+          onClearError={() => setAuthError('')}
           onSaveServerUrl={handleSaveServerUrl}
           onPasswordLogin={handlePasswordLogin}
           onSendLoginOtp={handleSendLoginOtp}

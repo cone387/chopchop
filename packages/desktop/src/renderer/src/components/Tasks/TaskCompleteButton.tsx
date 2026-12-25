@@ -5,6 +5,7 @@ interface TaskCompleteButtonProps {
   done: boolean
   status?: TaskStatus
   completing?: boolean
+  closingStatus?: 'abandoned' | 'cancelled'
   reopening?: boolean
   disabled?: boolean
   title?: string
@@ -26,23 +27,33 @@ export default function TaskCompleteButton({
   done,
   status,
   completing = false,
+  closingStatus,
   reopening = false,
   disabled = false,
   title,
   ariaLabel,
   onClick
 }: TaskCompleteButtonProps) {
-  const effectiveStatus: TaskStatus = completing ? 'done' : reopening ? 'open' : (status ?? (done ? 'done' : 'open'))
-  const checked = (isTaskClosedStatus(effectiveStatus) && !reopening) || completing
+  const effectiveStatus: TaskStatus = completing
+    ? 'done'
+    : closingStatus
+      ? closingStatus
+      : reopening
+        ? 'open'
+        : (status ?? (done ? 'done' : 'open'))
+  const checked = (isTaskClosedStatus(effectiveStatus) && !reopening) || completing || Boolean(closingStatus)
+  const reopeningFrom = reopening ? (status ?? (done ? 'done' : undefined)) : undefined
   return (
     <button
       type="button"
       className="tasks-complete"
-      disabled={disabled || completing || reopening}
+      disabled={disabled || completing || Boolean(closingStatus) || reopening}
       data-done={checked || undefined}
       data-status={effectiveStatus}
       data-completing={completing || undefined}
+      data-closing={closingStatus || undefined}
       data-reopening={reopening || undefined}
+      data-reopening-from={reopeningFrom}
       title={title}
       aria-label={ariaLabel}
       onClick={onClick}

@@ -101,6 +101,15 @@ describe('sortTasks', () => {
     const input = [base({ id: 'x' }), base({ id: 'y' })]
     expect(sortTasks(input, 'smart', now)).not.toBe(input)
   })
+
+  test('created 和 updated 排序在时间戳相同时具有确定性顺序，不受输入数组顺序影响', () => {
+    const tA = base({ id: 'a', createdAt: 5_000, updatedAt: 9_000 })
+    const tB = base({ id: 'b', createdAt: 5_000, updatedAt: 9_000 })
+    expect(ids(sortTasks([tB, tA], 'created', now))).toEqual(['a', 'b'])
+    expect(ids(sortTasks([tA, tB], 'created', now))).toEqual(['a', 'b'])
+    expect(ids(sortTasks([tB, tA], 'updated', now))).toEqual(['a', 'b'])
+    expect(ids(sortTasks([tA, tB], 'updated', now))).toEqual(['a', 'b'])
+  })
 })
 
 describe('nextRecurrenceDueAt', () => {

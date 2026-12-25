@@ -458,13 +458,13 @@ export function sortTasks(tasks: TaskRecord[], mode: TaskSortMode, now: number):
       copy.sort((a, b) => (a.startAt ?? Infinity) - (b.startAt ?? Infinity) || compareTasks(a, b, now))
       break
     case 'updated':
-      copy.sort((a, b) => b.updatedAt - a.updatedAt)
+      copy.sort((a, b) => b.updatedAt - a.updatedAt || compareTasks(a, b, now))
       break
     case 'priority':
       copy.sort((a, b) => TASK_PRIORITY_ORDER[a.priority] - TASK_PRIORITY_ORDER[b.priority] || compareTasks(a, b, now))
       break
     case 'created':
-      copy.sort((a, b) => b.createdAt - a.createdAt)
+      copy.sort((a, b) => b.createdAt - a.createdAt || compareTasks(a, b, now))
       break
     case 'title':
       copy.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN') || compareTasks(a, b, now))

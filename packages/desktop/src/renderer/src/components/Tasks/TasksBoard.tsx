@@ -8,6 +8,7 @@ import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
 import TaskCompleteButton from './TaskCompleteButton'
 import TaskContextMenu from './TaskContextMenu'
 import type { TaskDisplayGroup } from './taskViewPreferences'
+import type { ClosingTaskEntry, ExitingTaskEntry } from './useTaskCommands'
 
 import { groupTasks, taskGroupMove, type BoardColumn, type BoardGroupMode } from './taskGrouping'
 export { groupTasks, type BoardGroupMode } from './taskGrouping'
@@ -49,15 +50,19 @@ interface TasksBoardProps {
   onDuplicate: (task: TaskRecord) => void
   completingTasks?: Record<string, TaskRecord>
   completingMode?: 'exit' | 'stay'
+  closingTasks?: Record<string, ClosingTaskEntry>
   reopeningTasks?: Record<string, TaskRecord>
   reopeningMode?: 'exit' | 'stay'
+  exitingTasks?: Record<string, ExitingTaskEntry>
   highlightedTaskId?: string | null
   onMove: (id: string, patch: TaskUpdateInput, targetId: string | null, after: boolean, groupId?: string) => Promise<void>
 }
 
-export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onSetStatus, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', reopeningTasks = {}, reopeningMode = 'stay', highlightedTaskId = null, onMove, onCreate, onReopen }: TasksBoardProps) {
+export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'week', onSource, orderScope, tasks, projects, fields, groupingFields, customGroups, renderGroupActions, onRenameGroup, onNewGroup, savedOrder, onOrder, hideNote, hideEmptyGroups = true, groupMode, sortMode, doneCounts, groupFieldId, onOpenProject, onEditField, onEdit, onRemove, onComplete, onSetStatus, onPostpone, onPriority, onDuplicate, completingTasks = {}, completingMode = 'exit', closingTasks = {}, reopeningTasks = {}, reopeningMode = 'stay', exitingTasks = {}, highlightedTaskId = null, onMove, onCreate, onReopen }: TasksBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null)
   const positions = useRef(new Map<string, DOMRect>())
+  const flipAnimations = useRef(new WeakMap<HTMLElement, Animation>())
+  const hadCollapsingExitRef = useRef(false)
   const scrollFrame = useRef<number | null>(null)
   const scrollSpeed = useRef(0)
   const dragPreview = useRef<HTMLElement | null>(null)
@@ -82,54 +87,36 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
   const columns = hideEmptyGroups && orderedColumns.some(c => c.tasks.length > 0 || c.totalCount > 0)
     ? orderedColumns.filter(c => (groupMode === 'custom' && Boolean(c.key)) || c.tasks.length > 0 || c.totalCount > 0)
     : orderedColumns
-  // Animate layout changes without changing the board's grouping or sort order.
+  const boardSignature = columns.map(c => `${c.key}:${c.tasks.map(t => t.id).join(',')}`).join('|')
+  const lastBoardSignatureRef = useRef(boardSignature)
+
+  // Measure actual rendered card height before CSS exit collapse starts so easing has no dead-zone stall,
+  // and run container-relative FLIP only on real structural moves without fighting CSS collapse transitions.
   useLayoutEffect(() => {
-    const next = new Map<string, DOMRect>()
     const board = boardRef.current
     if (!board) return
-    const elements = Array.from(board.querySelectorAll<HTMLElement>('[data-motion-key]')).filter(element => !element.closest('.tasks-drag-preview'))
-    // Read layout without an earlier preview animation's transform applied.
-    elements.forEach(element => element.getAnimations().forEach(animation => animation.cancel()))
-    if (measuredScope.current !== scope) {
+    const scopeChanged = measuredScope.current !== scope
+    if (scopeChanged) {
       positions.current.clear()
+      hadCollapsingExitRef.current = false
       measuredScope.current = scope
+      lastBoardSignatureRef.current = boardSignature
     }
-    // Hidden pages have zero-size boxes. Never animate from those on return.
     if (!active || !board.getClientRects().length) {
       positions.current.clear()
       return
     }
-    elements.forEach(element => {
-      if (element.closest('.tasks-drag-preview')) return
-      const key = element.dataset.motionKey!
-      const bounds = element.getBoundingClientRect()
-      const boardBounds = board.getBoundingClientRect()
-      const rect = new DOMRect(bounds.left - boardBounds.left + board.scrollLeft, bounds.top - boardBounds.top + board.scrollTop, bounds.width, bounds.height)
-      const old = positions.current.get(key)
-      next.set(key, rect)
-      if (old && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        const parentKey = element.parentElement?.closest<HTMLElement>('[data-column-key]')?.dataset.motionKey
-        const oldParent = parentKey ? positions.current.get(parentKey) : undefined
-        const newParent = parentKey ? next.get(parentKey) : undefined
-        const x = old.left - rect.left - (oldParent && newParent ? oldParent.left - newParent.left : 0)
-        const y = old.top - rect.top - (oldParent && newParent ? oldParent.top - newParent.top : 0)
-        if (Math.abs(x) > 1 || Math.abs(y) > 1) {
-          element.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: 'translate(0, 0)' }], {
-            duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)'
-          })
-        }
-      }
-    })
-    positions.current = next
-  }, [active, tasks, savedOrder, scope, previewOrder])
 
-  // Measure actual rendered card height before CSS exit collapse starts so easing has no dead-zone stall.
-  useLayoutEffect(() => {
-    const board = boardRef.current
-    if (!board) return
     const cards = board.querySelectorAll<HTMLElement>('.tasks-board-card[data-task-id]')
+    let hasCollapsingExit = false
     cards.forEach(card => {
-      if (card.dataset.completing === 'exit' || card.dataset.reopening === 'exit') {
+      const isCollapsing =
+        card.dataset.completing === 'exit' ||
+        card.dataset.closing === 'exit' ||
+        card.dataset.reopening === 'exit' ||
+        Boolean(card.dataset.exiting)
+      if (isCollapsing) {
+        hasCollapsingExit = true
         if (!card.style.getPropertyValue('--exit-height')) {
           const h = Math.ceil(Math.max(card.offsetHeight, card.scrollHeight + 2))
           if (h > 0) card.style.setProperty('--exit-height', `${h}px`)
@@ -138,7 +125,77 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
         card.style.removeProperty('--exit-height')
       }
     })
-  }, [completingTasks, reopeningTasks])
+
+    const signatureChanged = lastBoardSignatureRef.current !== boardSignature
+    lastBoardSignatureRef.current = boardSignature
+    const suppressFlip =
+      scopeChanged ||
+      hasCollapsingExit ||
+      hadCollapsingExitRef.current ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    hadCollapsingExitRef.current = hasCollapsingExit
+
+    const elements = Array.from(board.querySelectorAll<HTMLElement>('[data-motion-key]')).filter(element => !element.closest('.tasks-drag-preview'))
+    if (!signatureChanged && !scopeChanged) {
+      if (!hasCollapsingExit) {
+        const boardBounds = board.getBoundingClientRect()
+        const refreshed = new Map<string, DOMRect>()
+        elements.forEach(element => {
+          const key = element.dataset.motionKey!
+          const running = flipAnimations.current.get(element)
+          if (running && running.playState === 'running') {
+            const prev = positions.current.get(key)
+            if (prev) refreshed.set(key, prev)
+            return
+          }
+          const bounds = element.getBoundingClientRect()
+          refreshed.set(key, new DOMRect(bounds.left - boardBounds.left + board.scrollLeft, bounds.top - boardBounds.top + board.scrollTop, bounds.width, bounds.height))
+        })
+        positions.current = refreshed
+      }
+      return
+    }
+
+    // Cancel only our own FLIP animations so CSS exit/highlight animations remain intact.
+    elements.forEach(element => {
+      const prevAnim = flipAnimations.current.get(element)
+      if (prevAnim) {
+        prevAnim.cancel()
+        flipAnimations.current.delete(element)
+      }
+    })
+
+    const next = new Map<string, DOMRect>()
+    const boardBounds = board.getBoundingClientRect()
+    elements.forEach(element => {
+      if (element.dataset.completing || element.dataset.closing || element.dataset.reopening || element.dataset.exiting) return
+      const key = element.dataset.motionKey!
+      const bounds = element.getBoundingClientRect()
+      const rect = new DOMRect(bounds.left - boardBounds.left + board.scrollLeft, bounds.top - boardBounds.top + board.scrollTop, bounds.width, bounds.height)
+      const old = positions.current.get(key)
+      next.set(key, rect)
+      if (!suppressFlip && old) {
+        const parentKey = element.parentElement?.closest<HTMLElement>('[data-column-key]')?.dataset.motionKey
+        const oldParent = parentKey ? positions.current.get(parentKey) : undefined
+        const newParent = parentKey ? next.get(parentKey) : undefined
+        const x = old.left - rect.left - (oldParent && newParent ? oldParent.left - newParent.left : 0)
+        const y = old.top - rect.top - (oldParent && newParent ? oldParent.top - newParent.top : 0)
+        if (Math.abs(x) > 1 || Math.abs(y) > 1) {
+          const anim = element.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: 'translate(0, 0)' }], {
+            duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)'
+          })
+          flipAnimations.current.set(element, anim)
+          anim.onfinish = () => {
+            if (flipAnimations.current.get(element) === anim) flipAnimations.current.delete(element)
+          }
+          anim.oncancel = () => {
+            if (flipAnimations.current.get(element) === anim) flipAnimations.current.delete(element)
+          }
+        }
+      }
+    })
+    positions.current = next
+  }, [active, boardSignature, savedOrder, scope, previewOrder, completingTasks, closingTasks, reopeningTasks, exitingTasks, completingMode, reopeningMode])
 
   const stopScroll = () => {
     if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
@@ -275,9 +332,12 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
         <ul role="list" className="tasks-board-cards">
           {items.map(task => {
             const isCompleting = task.id in completingTasks
+            const closingEntry = closingTasks[task.id]
             const isReopening = task.id in reopeningTasks
+            const exitingEntry = exitingTasks[task.id]
+            const isTransitioning = isCompleting || Boolean(closingEntry) || isReopening || Boolean(exitingEntry)
             const isClosed = isTaskClosed(task)
-            return <li key={task.id} className="tasks-board-card" data-status={task.status} data-completed={(isClosed && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={highlightedTaskId === task.id || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isCompleting && !isReopening} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
+            return <li key={task.id} className="tasks-board-card" data-status={task.status} data-completed={(isClosed && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-closing={closingEntry ? completingMode : undefined} data-closing-status={closingEntry ? closingEntry.targetStatus : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-exiting={exitingEntry ? exitingEntry.reason : undefined} data-highlighted={highlightedTaskId === task.id || undefined} onDragEnd={finishColumnDrag} draggable={!savingTask && !isTransitioning} tabIndex={0} data-task-id={task.id} data-card-insert={cardTarget?.id === task.id && draggingTask !== task.id ? (cardTarget.after ? 'after' : 'before') : undefined} data-saving={savingTask === task.id || undefined}
               onContextMenu={event => {
                 if ((event.target as Element).closest('input, textarea, select')) return
                 event.preventDefault()
@@ -293,7 +353,7 @@ export default function TasksBoard({ renderOverdueCount, active, weekPeriod = 'w
                 if (target) void commitTask(task.id, {}, target.id, after)
               }} data-priority={task.priority} data-motion-key={`task:${task.id}`} data-task-dragging={draggingTask === task.id || undefined}
               onDragStart={event => { if (savingRef.current) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; setPreview(event, event.currentTarget); setDraggingTask(task.id) }}>
-              <TaskCompleteButton done={isClosed} status={task.status} completing={isCompleting} reopening={isReopening} ariaLabel={`${isClosed ? '恢复' : '完成'} ${task.title}`} onClick={() => isClosed ? onReopen(task.id) : onComplete(task.id)} />
+              <TaskCompleteButton done={isClosed} status={task.status} completing={isCompleting} closingStatus={closingEntry?.targetStatus} reopening={isReopening} disabled={isTransitioning} ariaLabel={`${isClosed ? '恢复' : '完成'} ${task.title}`} onClick={() => isClosed ? onReopen(task.id) : onComplete(task.id)} />
               <div className="tasks-board-card-body">
                 <span className="tasks-board-card-head">
 

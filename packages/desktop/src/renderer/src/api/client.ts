@@ -86,6 +86,8 @@ type WsStatusListener = (connected: boolean) => void
 type NetworkStateListener = (state: NetworkState) => void
 type SyncFailedListener = (failed: FailedMutation[]) => void
 
+declare const __CHOPCHOP_DEV_PROXY_TARGET__: string | undefined
+
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const WS_RECONNECT_BASE_MS = 2_000
 const WS_RECONNECT_MAX_MS = 30_000
@@ -489,8 +491,35 @@ export class ChopChopClient {
 
   // ---- HTTP ----
 
+  /**
+   * In `electron-vite dev` (desktop dev mode), the renderer is served from `http://localhost:5173`,
+   * so direct cross-origin fetches to production `https://gochopchop.com` are rejected by CORS.
+   * When targeting the configured Vite proxy target in dev mode, route HTTP/WS through the
+   * same-origin Vite dev proxy while keeping `this.serverUrl` intact for storage scopes and links.
+   */
+  private shouldUseDevProxy(): boolean {
+    if (typeof window === 'undefined') return false
+    if (!import.meta.env?.DEV) return false
+    const loc = window.location
+    if (!loc || (loc.protocol !== 'http:' && loc.protocol !== 'https:')) return false
+    const proxyTarget = typeof __CHOPCHOP_DEV_PROXY_TARGET__ === 'string'
+      ? __CHOPCHOP_DEV_PROXY_TARGET__.replace(/\/+$/, '')
+      : ''
+    return Boolean(proxyTarget) && this.serverUrl === proxyTarget && loc.origin !== proxyTarget
+  }
+
+  private resolveHttpUrl(path: string): string {
+    return this.shouldUseDevProxy() ? path : `${this.serverUrl}${path}`
+  }
+
+  private resolveWsBaseUrl(): string {
+    const base = this.shouldUseDevProxy() ? window.location.origin : this.serverUrl
+    return `${base.replace(/^http/, 'ws')}/ws`
+  }
+
   private async request<T>(path: string, init: RequestOptions = {}): Promise<T> {
     const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, skipAuthHandling = false, ...fetchInit } = init
+    const isDesktop = typeof window !== 'undefined' && Boolean(window.chopchopDesktop)
     const headers: Record<string, string> = {
       ...(fetchInit.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...(this.token ? { Authorization: `Bearer ${this.token}` } : {})
@@ -504,10 +533,10 @@ export class ChopChopClient {
     try {
       let res: Response
       try {
-        res = await fetch(`${this.serverUrl}${path}`, {
+        res = await fetch(this.resolveHttpUrl(path), {
           ...fetchInit,
           signal: controller.signal,
-          credentials: 'include',
+          credentials: isDesktop ? 'omit' : 'include',
           headers: { ...headers, ...(fetchInit.headers as Record<string, string> | undefined) }
         })
       } catch (err) {
@@ -1057,7 +1086,7 @@ export class ChopChopClient {
   }
 
   private async buildWsUrl(): Promise<string | null> {
-    const wsBase = `${this.serverUrl.replace(/^http/, 'ws')}/ws`
+    const wsBase = this.resolveWsBaseUrl()
     if (!this.token) return wsBase
     // Exchange the long-lived device token for a short-lived single-use ticket so it never appears in URLs / logs.
     try {

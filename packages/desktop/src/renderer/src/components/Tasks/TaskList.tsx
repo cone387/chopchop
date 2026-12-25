@@ -1,10 +1,11 @@
 import { useState, useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction, type MutableRefObject, type ReactNode } from 'react'
-import { TASK_STATUS_LABELS, isTaskClosed, type TaskDeleteMode, type TaskRecord, type TaskProject, type TaskSelectField, type TaskSource, type TaskStatus, type TaskStatusScope } from '@chopchop/shared'
+import { TASK_STATUS_LABELS, isTaskClosed, isTaskClosedStatus, type TaskDeleteMode, type TaskRecord, type TaskProject, type TaskSelectField, type TaskSource, type TaskStatus, type TaskStatusScope } from '@chopchop/shared'
 import type { TaskSelection as Selection } from './taskData'
 import type useTaskLayoutOrder from './useTaskLayoutOrder'
 import type { BoardGroupMode } from './TasksBoard'
 import type { BoardColumn } from './taskGrouping'
 import type { EditableTaskField } from './TaskFieldEditor'
+import type { ClosingTaskEntry, ExitingTaskEntry } from './useTaskCommands'
 import TaskCardMeta, { TaskCardDue } from './TaskCardMeta'
 import TaskCompleteButton from './TaskCompleteButton'
 import TaskContextMenu from './TaskContextMenu'
@@ -40,8 +41,10 @@ interface TaskListModel {
   onDuplicate(task: TaskRecord): void
   completingTasks: Record<string, TaskRecord>
   completingMode: 'exit' | 'stay'
+  closingTasks: Record<string, ClosingTaskEntry>
   reopeningTasks: Record<string, TaskRecord>
   reopeningMode: 'exit' | 'stay'
+  exitingTasks: Record<string, ExitingTaskEntry>
   onEdit(task: TaskRecord): void
   hiddenFields: string[]
   projects: TaskProject[]
@@ -61,12 +64,19 @@ const dueLabel = (at: number): string =>
 
 /** List presentation and drag feedback; all mutations are single-task callbacks. */
 export default function TaskList({ model }: { model: TaskListModel }) {
-  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect, onRangeSelect, taskRefs, actionPending, complete, reopen, setStatus, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, reopeningTasks, reopeningMode, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
+  const { listGrouped, listColumns, listTasks, selection, columnOrderScope, columnIds, layoutOrder, boardGroupMode, groupFieldId, collapsedGroups, setCollapsedGroups, focusTaskId, highlightedTaskId, selectedTaskIds, onToggleSelect, onRangeSelect, taskRefs, actionPending, complete, reopen, setStatus, remove, onPostpone, onPriority, onDuplicate, completingTasks, completingMode, closingTasks, reopeningTasks, reopeningMode, exitingTasks, hiddenFields, projects, displayFields, editField, openProject, setSourcePreview, canMoveToColumn, canReorderListTask, moveListTask, taskGroupKey, renameDisplayGroup, renderDisplayGroupActions, onEdit } = model
   const listRootRef = useRef<HTMLDivElement>(null)
   const positionsRef = useRef(new Map<string, number>())
-  const hadExitMotionRef = useRef(false)
+  const flipAnimationsRef = useRef(new WeakMap<HTMLElement, Animation>())
+  const hadCollapsingExitRef = useRef(false)
   const scopeKey = `${selection}:${listGrouped}:${boardGroupMode}:${groupFieldId ?? ''}`
   const lastScopeRef = useRef(scopeKey)
+  const collapsedSig = JSON.stringify(collapsedGroups)
+  const lastCollapsedSigRef = useRef(collapsedSig)
+  const motionSignature = listGrouped
+    ? listColumns.map(col => `${col.key}:${col.tasks.map(t => t.id).join(',')}`).join('|')
+    : listTasks.map(t => t.id).join(',')
+  const lastSignatureRef = useRef(motionSignature)
   const [listDraggingTask, setListDraggingTask] = useState<string | null>(null)
   const [listCardTarget, setListCardTarget] = useState<{ id: string; after: boolean } | null>(null)
   const [listDropGroup, setListDropGroup] = useState<string | null>(null)
@@ -76,63 +86,127 @@ export default function TaskList({ model }: { model: TaskListModel }) {
   const selectionMode = Boolean(selectedTaskIds && selectedTaskIds.size > 0)
   const canDrag = selection !== 'done' && !selectionMode
 
-  // FLIP animation for smooth vertical repositioning when sorting, postponing, or completing tasks.
+  // Container-relative FLIP animation: immune to scroll offsets, unrelated re-renders, and CSS exit collapses.
   useLayoutEffect(() => {
     const root = listRootRef.current
     if (!root) return
-    if (lastScopeRef.current !== scopeKey) {
+    const scopeChanged = lastScopeRef.current !== scopeKey
+    if (scopeChanged) {
       positionsRef.current.clear()
+      hadCollapsingExitRef.current = false
       lastScopeRef.current = scopeKey
+      lastSignatureRef.current = motionSignature
+      lastCollapsedSigRef.current = collapsedSig
     }
     if (!root.getClientRects().length) {
       positionsRef.current.clear()
       return
     }
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    const hasExitMotion =
-      Object.keys(completingTasks).length > 0 || Object.keys(reopeningTasks).length > 0
-    const suppressFlip = hasExitMotion || hadExitMotionRef.current
-    hadExitMotionRef.current = hasExitMotion
 
-    const next = new Map<string, number>()
     const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-list-motion-key]'))
+    let hasCollapsingExit = false
     rows.forEach(row => {
-      if (row.dataset.completing === 'exit' || row.dataset.reopening === 'exit') {
+      const isCollapsing =
+        row.dataset.completing === 'exit' ||
+        row.dataset.closing === 'exit' ||
+        row.dataset.reopening === 'exit' ||
+        Boolean(row.dataset.exiting)
+      if (isCollapsing) {
+        hasCollapsingExit = true
         if (!row.style.getPropertyValue('--exit-height')) {
           const h = Math.ceil(Math.max(row.offsetHeight, row.scrollHeight + 2))
           if (h > 0) row.style.setProperty('--exit-height', `${h}px`)
         }
-        return
-      }
-      if (row.style.getPropertyValue('--exit-height')) {
+      } else if (row.style.getPropertyValue('--exit-height')) {
         row.style.removeProperty('--exit-height')
       }
-      if (row.dataset.completing || row.dataset.reopening) return
+    })
+
+    const signatureChanged = lastSignatureRef.current !== motionSignature
+    const collapsedChanged = lastCollapsedSigRef.current !== collapsedSig
+    lastSignatureRef.current = motionSignature
+    lastCollapsedSigRef.current = collapsedSig
+
+    const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+    const suppressFlip =
+      reduced ||
+      scopeChanged ||
+      collapsedChanged ||
+      hasCollapsingExit ||
+      hadCollapsingExitRef.current ||
+      Boolean(listDraggingTask)
+    hadCollapsingExitRef.current = hasCollapsingExit
+
+    // Unrelated re-renders (toasts, WS silent reload with identical order, quick-add input)
+    // must never restart or disturb running FLIP animations.
+    if (!signatureChanged && !collapsedChanged && !scopeChanged) {
+      if (!hasCollapsingExit) {
+        const rootTop = root.getBoundingClientRect().top
+        const refreshed = new Map<string, number>()
+        rows.forEach(row => {
+          if (row.dataset.completing || row.dataset.closing || row.dataset.reopening || row.dataset.exiting) return
+          const key = row.dataset.listMotionKey!
+          const running = flipAnimationsRef.current.get(row)
+          if (running && running.playState === 'running') {
+            const prev = positionsRef.current.get(key)
+            if (prev !== undefined) refreshed.set(key, prev)
+            return
+          }
+          refreshed.set(key, row.getBoundingClientRect().top - rootTop)
+        })
+        positionsRef.current = refreshed
+      }
+      return
+    }
+
+    // Cancel only prior FLIP animations (preserving CSS exit / highlight animations) before measuring layout.
+    rows.forEach(row => {
+      const prevAnim = flipAnimationsRef.current.get(row)
+      if (prevAnim) {
+        prevAnim.cancel()
+        flipAnimationsRef.current.delete(row)
+      }
+    })
+
+    const rootTop = root.getBoundingClientRect().top
+    const next = new Map<string, number>()
+    rows.forEach(row => {
+      if (row.dataset.completing || row.dataset.closing || row.dataset.reopening || row.dataset.exiting) return
       const key = row.dataset.listMotionKey!
-      const top = row.getBoundingClientRect().top
+      const top = row.getBoundingClientRect().top - rootTop
       next.set(key, top)
       const prevTop = positionsRef.current.get(key)
-      if (!reduced && !suppressFlip && prevTop !== undefined && !listDraggingTask) {
+      if (!suppressFlip && prevTop !== undefined) {
         const dy = prevTop - top
         if (Math.abs(dy) > 1 && Math.abs(dy) < 900) {
-          row.animate(
+          const anim = row.animate(
             [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
             { duration: 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' }
           )
+          flipAnimationsRef.current.set(row, anim)
+          anim.onfinish = () => {
+            if (flipAnimationsRef.current.get(row) === anim) flipAnimationsRef.current.delete(row)
+          }
+          anim.oncancel = () => {
+            if (flipAnimationsRef.current.get(row) === anim) flipAnimationsRef.current.delete(row)
+          }
         }
       }
     })
     positionsRef.current = next
-  }, [listTasks, listColumns, scopeKey, collapsedGroups, listDraggingTask, completingTasks, reopeningTasks])
+  }, [motionSignature, scopeKey, collapsedSig, listDraggingTask, completingTasks, closingTasks, reopeningTasks, exitingTasks, completingMode, reopeningMode])
 
   const renderTask = (task: TaskRecord) => {
     const isCompleting = task.id in completingTasks
+    const closingEntry = closingTasks[task.id]
     const isReopening = task.id in reopeningTasks
+    const exitingEntry = exitingTasks[task.id]
+    const isTransitioning = isCompleting || Boolean(closingEntry) || isReopening || Boolean(exitingEntry)
     const isClosed = isTaskClosed(task)
     const isSelected = Boolean(selectedTaskIds?.has(task.id))
     const isHighlighted = highlightedTaskId === task.id
-    return <li key={task.id} data-task-id={task.id} data-list-motion-key={`list:${task.id}`} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} aria-selected={selectionMode ? isSelected : undefined} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}${isSelected ? ' tasks-item-selected' : ''}`} data-priority={task.priority} data-status={task.status} data-completed={(isClosed && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-highlighted={isHighlighted || undefined} data-task-dragging={listDraggingTask === task.id || undefined}
-          draggable={canDrag}
+    return <li key={task.id} data-task-id={task.id} data-list-motion-key={`list:${task.id}`} ref={element => { taskRefs.current[task.id] = element }} tabIndex={0} aria-label={`任务：${task.title}，按 Enter 编辑`} aria-selected={selectionMode ? isSelected : undefined} className={`tasks-item${task.id === focusTaskId ? ' tasks-item-focused' : ''}${isSelected ? ' tasks-item-selected' : ''}`} data-priority={task.priority} data-status={task.status} data-completed={(isClosed && !isReopening) || undefined} data-completing={isCompleting ? completingMode : undefined} data-closing={closingEntry ? completingMode : undefined} data-closing-status={closingEntry ? closingEntry.targetStatus : undefined} data-reopening={isReopening ? reopeningMode : undefined} data-exiting={exitingEntry ? exitingEntry.reason : undefined} data-highlighted={isHighlighted || undefined} data-task-dragging={listDraggingTask === task.id || undefined}
+          draggable={canDrag && !isTransitioning}
           data-card-insert={listCardTarget?.id === task.id ? (listCardTarget.after ? 'after' : 'before') : undefined}
           onDragStart={event => { if (!canDrag) { event.preventDefault(); return }; event.stopPropagation(); event.dataTransfer.setData('application/x-chopchop-list-task', task.id); event.dataTransfer.effectAllowed = 'move'; setListDraggingTask(task.id) }}
           onDragEnd={finishListDrag}
@@ -220,7 +294,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
               {isSelected ? '✓' : ''}
             </button>
           )}
-          <TaskCompleteButton done={isClosed} status={task.status} completing={isCompleting} reopening={isReopening} disabled={actionPending} ariaLabel={`${isClosed ? '恢复' : '完成'} ${task.title}`} onClick={() => isClosed ? reopen(task.id) : complete(task.id)} />
+          <TaskCompleteButton done={isClosed} status={task.status} completing={isCompleting} closingStatus={closingEntry?.targetStatus} reopening={isReopening} disabled={actionPending || isTransitioning} ariaLabel={`${isClosed ? '恢复' : '完成'} ${task.title}`} onClick={() => isClosed ? reopen(task.id) : complete(task.id)} />
           <div className="tasks-item-body">
             <div className="tasks-item-head">
               <button
@@ -335,7 +409,7 @@ export default function TaskList({ model }: { model: TaskListModel }) {
               moveListTask(id, null, true, column.key)
             }}>
           <details className="tasks-content-group" data-group-key={column.key}
-            open={!(collapsedGroups[`${columnOrderScope}:${column.key}`] ?? (boardGroupMode === 'status' && column.key === 'done'))}
+            open={!(collapsedGroups[`${columnOrderScope}:${column.key}`] ?? (boardGroupMode === 'status' && isTaskClosedStatus(column.key)))}
             onToggle={event => {
               const collapsed = !event.currentTarget.open, key = `${columnOrderScope}:${column.key}`
               setCollapsedGroups(current => current[key] === collapsed ? current : { ...current, [key]: collapsed })

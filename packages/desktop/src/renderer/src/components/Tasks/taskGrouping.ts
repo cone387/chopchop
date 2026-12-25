@@ -144,6 +144,11 @@ export function groupTasks(tasks: TaskRecord[], projects: TaskProject[], fields:
     return undefined
   }
   return columns.map(column => ({ ...column, tasks: tasks.filter(task => columnOf(task) === column.key) }))
-    .map(column => ({ ...column, totalCount: doneCounts ? column.tasks.filter(task => isTaskActive(task)).length + (doneCounts[column.key] ?? 0) : column.tasks.length }))
-    .filter(column => !column.hideEmpty || column.totalCount > 0)
+    .map(column => {
+      if (!doneCounts) return { ...column, totalCount: column.tasks.length }
+      const activeCount = column.tasks.filter(task => isTaskActive(task)).length
+      const loadedClosedCount = column.tasks.length - activeCount
+      return { ...column, totalCount: activeCount + Math.max(loadedClosedCount, doneCounts[column.key] ?? 0) }
+    })
+    .filter(column => !column.hideEmpty || column.totalCount > 0 || column.tasks.length > 0)
 }

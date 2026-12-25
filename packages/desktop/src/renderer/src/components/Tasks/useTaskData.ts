@@ -11,11 +11,13 @@ interface TaskDataQuery extends Pick<TaskViewPreferences, 'groupMode' | 'groupFi
   temporaryPriorities: TaskPriority[]
   temporaryProjects: string[]
   temporaryDue: TaskDueRange
+  /** When true, background sync reloads (WS self-echo / reconciliation) wait until active animations and in-flight mutations finish. */
+  isSyncDeferred?: () => boolean
   onError(message: string): void
 }
 
 export function useTaskData({ selection, setSelection, query, groupMode, groupFieldId, customGroups,
-  effectiveStatus, temporaryPriorities, temporaryProjects, temporaryDue, onError }: TaskDataQuery, active: boolean) {
+  effectiveStatus, temporaryPriorities, temporaryProjects, temporaryDue, isSyncDeferred, onError }: TaskDataQuery, active: boolean) {
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [doneTasks, setDoneTasks] = useState<TaskRecord[]>([])
   const [totalDone, setTotalDone] = useState(0)
@@ -26,6 +28,10 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
   const hasLoadedRef = useRef(false)
   const requests = useRef(new LatestTaskRequest())
   const changeSeq = useRef(0)
+  const pendingSyncRef = useRef(false)
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isSyncDeferredRef = useRef(isSyncDeferred)
+  isSyncDeferredRef.current = isSyncDeferred
   const [projects, setProjects] = useState<TaskProject[]>([])
   const [views, setViews] = useState<TaskView[]>([])
   const [fields, setFields] = useState<TaskSelectField[]>([])
@@ -44,9 +50,18 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
   const activeRef = useRef(active)
   activeRef.current = active
   const [doneCountsResult, setDoneCountsResult] = useState<{ key: string; counts: Record<string, number> } | null>(null)
-  const doneCounts = effectiveStatus !== 'open' && doneCountsResult?.key === countsKey ? doneCountsResult.counts : undefined
+  // Only rely on server-side doneGroupCounts when closed tasks are paginated; when all matching
+  // closed tasks are loaded locally, compute live counts directly so optimistic changes never lag or flash.
+  const hasMoreDone = effectiveStatus !== 'open' && doneTasks.length < matchedDone
+  const doneCounts = hasMoreDone && doneCountsResult?.key === countsKey && Object.keys(doneCountsResult.counts).length > 0
+    ? doneCountsResult.counts
+    : undefined
 
-  const reload = useCallback((silent = false) => {
+  const reload = useCallback((silent = false, deferWhileBusy = false) => {
+    if (deferWhileBusy && isSyncDeferredRef.current?.()) {
+      pendingSyncRef.current = true
+      return
+    }
     loadedRequestKey.current = ''
     if (!silent && !hasLoadedRef.current) setLoading(true)
     const includeDone = effectiveStatus !== 'open'
@@ -56,6 +71,13 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
       doneSelection: selection, doneGrouping: includeDone ? JSON.parse(groupingQuery) : undefined,
       includeDone, includeDoneViewCounts: false
     }), window.electronAPI.tasks.projects(), window.electronAPI.tasks.views(), window.electronAPI.tasks.fields(), window.electronAPI.tasks.groups()]), ([list, projectList, viewList, fieldList, groupList]) => {
+      // If a local animation or mutation began while this background sync was in flight,
+      // skip applying the potentially stale snapshot and reconcile once the transition settles.
+      if (deferWhileBusy && isSyncDeferredRef.current?.()) {
+        pendingSyncRef.current = true
+        return
+      }
+      pendingSyncRef.current = false
       loadedRequestKey.current = requestKey
       hasLoadedRef.current = true
       setHasLoaded(true)
@@ -77,13 +99,44 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
   const reloadRef = useRef(reload)
   reloadRef.current = reload
 
+  const scheduleBackgroundSync = useCallback((delayMs = 180) => {
+    if (!activeRef.current) {
+      requests.current.invalidate()
+      return
+    }
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current)
+    syncTimerRef.current = setTimeout(() => {
+      syncTimerRef.current = null
+      if (isSyncDeferredRef.current?.()) {
+        pendingSyncRef.current = true
+        return
+      }
+      pendingSyncRef.current = false
+      reloadRef.current(true, true)
+    }, delayMs)
+  }, [])
+
+  const flushPendingSync = useCallback(() => {
+    if (!pendingSyncRef.current || !activeRef.current || isSyncDeferredRef.current?.()) return
+    pendingSyncRef.current = false
+    scheduleBackgroundSync(70)
+  }, [scheduleBackgroundSync])
+
+  const requestDeferredSync = useCallback(() => {
+    if (isSyncDeferredRef.current?.()) {
+      pendingSyncRef.current = true
+      return
+    }
+    scheduleBackgroundSync(70)
+  }, [scheduleBackgroundSync])
+
   const calendarDay = useRef(new TaskCalendar(Date.now()))
   useEffect(() => {
     if (!active) return
     let timer: ReturnType<typeof setTimeout>
     const checkDay = () => {
       const { changed, delay } = calendarDay.current.check(Date.now())
-      if (changed) reloadRef.current(true)
+      if (changed) reloadRef.current(true, true)
       clearTimeout(timer)
       timer = setTimeout(checkDay, delay)
     }
@@ -105,35 +158,41 @@ export function useTaskData({ selection, setSelection, query, groupMode, groupFi
     return () => { clearTimeout(timer); requests.current.invalidate() }
   }, [active, reload, requestKey])
 
-  // Debounce WebSocket change bursts and sync silently without visual flicker.
+  // Debounce WebSocket change bursts and defer background sync while local animations/mutations are active.
   useEffect(() => {
-    let syncTimer: ReturnType<typeof setTimeout> | null = null
     const unsubscribe = window.electronAPI.tasks.onChanged(() => {
       changeSeq.current++
       loadedRequestKey.current = ''
       if (activeRef.current) {
-        if (syncTimer) clearTimeout(syncTimer)
-        syncTimer = setTimeout(() => {
-          syncTimer = null
-          reloadRef.current(true)
-        }, 180)
+        if (isSyncDeferredRef.current?.()) {
+          pendingSyncRef.current = true
+          if (syncTimerRef.current) {
+            clearTimeout(syncTimerRef.current)
+            syncTimerRef.current = null
+          }
+        } else {
+          scheduleBackgroundSync(180)
+        }
       } else {
         requests.current.invalidate()
       }
     })
     return () => {
-      if (syncTimer) clearTimeout(syncTimer)
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = null
+      }
       unsubscribe()
     }
-  }, [])
+  }, [scheduleBackgroundSync])
 
   useEffect(() => () => { requests.current.invalidate() }, [])
   useEffect(() => { setDoneLimit(50) }, [query, filterPriorities, filterProjects, filterDue, selection])
 
   return {
-    tasks, setTasks, doneTasks, setDoneTasks, totalDone, matchedDone, doneLimit, setDoneLimit,
+    tasks, setTasks, doneTasks, setDoneTasks, totalDone, setTotalDone, matchedDone, setMatchedDone, doneLimit, setDoneLimit,
     loading, hasLoaded, projects, setProjects, views, setViews, fields, groups, setGroups,
     quarantineNotice, activeView, filterPriorities, filterProjects, filterDue, doneCounts,
-    changeSeq, reload, reloadRef
+    changeSeq, reload, reloadRef, flushPendingSync, requestDeferredSync
   }
 }

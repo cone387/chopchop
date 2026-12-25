@@ -369,4 +369,48 @@ describe('guest mode, offline reminder fallback, and account deletion', () => {
     expect(client.hasToken()).toBe(false)
     expect(readSnapshot(scope)).toBeNull()
   })
+
+  it('uses desktop client payload and credentials=omit for headless auth in Electron', async () => {
+    ;(window as unknown as Record<string, unknown>).chopchopDesktop = {
+      setActiveReminderCount: vi.fn()
+    }
+    try {
+      const client = new ChopChopClient()
+      client.configure({ serverUrl: SERVER, token: null })
+      const seenCredentials: Array<RequestCredentials | undefined> = []
+      const seenBodies: Array<Record<string, unknown>> = []
+      installFetch({
+        'POST /auth/password-login': init => {
+          seenCredentials.push(init.credentials)
+          seenBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+          return json({ token: 'cc_desktop_tok', user: USER })
+        },
+        'POST /auth/otp-login/send': init => {
+          seenCredentials.push(init.credentials)
+          seenBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+          return json({ ok: true, otpToken: 'otp-1', cooldownSeconds: 60 })
+        },
+        'POST /auth/otp-login/verify': init => {
+          seenCredentials.push(init.credentials)
+          seenBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>)
+          return json({ token: 'cc_otp_tok', user: USER })
+        }
+      })
+
+      const pwRes = await client.loginWithPassword('u@example.com', 'secret123')
+      expect('token' in pwRes && pwRes.token).toBe('cc_desktop_tok')
+      expect(client.hasToken()).toBe(true)
+
+      const otpSend = await client.sendLoginOtp('u@example.com')
+      expect(otpSend.otpToken).toBe('otp-1')
+      const otpVerify = await client.verifyLoginOtp('otp-1', '123456')
+      expect(otpVerify.token).toBe('cc_otp_tok')
+
+      expect(seenCredentials).toEqual(['omit', 'omit', 'omit'])
+      expect(seenBodies[0]).toMatchObject({ email: 'u@example.com', client: 'desktop', deviceName: 'ChopChop Desktop' })
+      expect(seenBodies[2]).toMatchObject({ otpToken: 'otp-1', code: '123456', client: 'desktop', deviceName: 'ChopChop Desktop' })
+    } finally {
+      delete (window as unknown as Record<string, unknown>).chopchopDesktop
+    }
+  })
 })

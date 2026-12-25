@@ -17,6 +17,9 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin({ exclude: ['@chopchop/shared'] })]
   },
   renderer: {
+    define: {
+      __CHOPCHOP_DEV_PROXY_TARGET__: JSON.stringify(proxyTarget.replace(/\/+$/, ''))
+    },
     server: {
       proxy: {
         '/api': { target: proxyTarget, changeOrigin: true, secure: true },

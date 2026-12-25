@@ -16,13 +16,14 @@ interface Options {
   effectiveStatus: 'open' | 'done' | 'all'
   matchesKeywordAndFilter(task: TaskRecord): boolean
   matchesSelection(task: TaskRecord, selection: Selection): boolean
+  onTaskSaved(saved: TaskRecord, meta: { isCreate: boolean; statusScope: TaskStatusScope; statusChanged: boolean }): void
   reload(): void
   onError(message: string): void
   onNotice(message: string): void
   confirm?: ReturnType<typeof useConfirm>
 }
 export function useTaskDrafts({ active, preferences, menusRef, fields, projectBusy, selection, effectiveStatus,
-  matchesKeywordAndFilter, matchesSelection, reload, onError, onNotice, confirm }: Options) {
+  matchesKeywordAndFilter, matchesSelection, onTaskSaved, reload, onError, onNotice, confirm }: Options) {
   const customGroups = preferences.value.customGroups
   const [draft, updateDraft] = useState<Draft | null>(null)
   const draftRevision = useRef(0)
@@ -94,15 +95,17 @@ export function useTaskDrafts({ active, preferences, menusRef, fields, projectBu
       }
       setBusy(true); onError('')
       try {
+        const isCreate = !savingDraft.id
+        const statusChanged = Boolean(savingDraft.id && savingDraft.status && savingDraft.originalStatus && savingDraft.status !== savingDraft.originalStatus)
         const saved = await saveTaskDraft(savingDraft, fields, window.electronAPI.tasks, statusScope)
         if (savingDraft.displayGroupId !== undefined) preferences.update(selection, current => ({ ...current, customGroups: assignTaskToGroup(current.customGroups, saved.id, savingDraft.displayGroupId!) }))
+        onTaskSaved(saved, { isCreate, statusScope, statusChanged })
         if (revision !== draftRevision.current) { reload(); return }
         setDraft(null)
         const hidden = !matchesKeywordAndFilter(saved) || (isTaskActive(saved)
           ? effectiveStatus === 'done' || selection === 'done' || !matchesSelection(saved, selection)
           : effectiveStatus === 'open' || (selection !== 'done' && !matchesSelection(saved, selection)))
         onNotice(hidden ? '该任务不符合当前视图或筛选条件，暂不在此显示。' : '')
-        reload()
       } catch (reason) {
         if (revision === draftRevision.current) onError(String(reason))
       } finally {
