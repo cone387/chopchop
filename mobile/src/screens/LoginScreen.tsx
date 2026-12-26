@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as WebBrowser from 'expo-web-browser';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../theme/theme';
 import { useApp } from '../context/AppContext';
@@ -27,12 +28,16 @@ export default function LoginScreen() {
   const { colors } = useTheme();
   const {
     serverUrl,
+    legalAgreed,
+    setLegalAgreed,
+    rememberedEmail,
     updateServerUrl,
     loginWithPassword,
     sendLoginOtp,
     verifyLoginOtp,
     verifyMfa,
     registerWithEmail,
+    verifyRegisterOtp,
     forgotPassword,
     loginWithOidc,
     loginWithCode,
@@ -43,13 +48,22 @@ export default function LoginScreen() {
   const defaultUrl = getDefaultServerUrl();
   const isCustomInitial = serverUrl !== defaultUrl;
   const [mode, setMode] = useState<AuthMode>('password');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(rememberedEmail);
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
   const [otpToken, setOtpToken] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [sendingOtp, setSendingOtp] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+
+  const [registerToken, setRegisterToken] = useState('');
+  const [registerCode, setRegisterCode] = useState('');
+  const [sendingRegisterOtp, setSendingRegisterOtp] = useState(false);
+  const [registerCooldown, setRegisterCooldown] = useState(0);
+  const [registerLinkSent, setRegisterLinkSent] = useState(false);
+
   const [mfaToken, setMfaToken] = useState('');
   const [mfaCode, setMfaCode] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
@@ -60,15 +74,37 @@ export default function LoginScreen() {
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [legalAgreed, setLegalAgreed] = useState(false);
   const [pendingConsentAction, setPendingConsentAction] = useState<(() => void) | null>(null);
+
+  const passwordInputRef = useRef<TextInput>(null);
+  const nameInputRef = useRef<TextInput>(null);
+  const otpCodeInputRef = useRef<TextInput>(null);
+  const registerCodeInputRef = useRef<TextInput>(null);
 
   const displayError = localError || error;
   const isPrimaryLogin = mode === 'password' || mode === 'otp';
   const activeServerUrl = ((selfHosted ? urlInput : defaultUrl).trim().replace(/\/+$/, '')) || defaultUrl;
 
-  const openLegalDoc = (path: '/legal/terms' | '/legal/privacy') => {
-    void Linking.openURL(`${activeServerUrl}${path}`);
+  const prevRememberedEmailRef = useRef(rememberedEmail);
+  useEffect(() => {
+    if (rememberedEmail !== prevRememberedEmailRef.current) {
+      prevRememberedEmailRef.current = rememberedEmail;
+      setEmail(rememberedEmail);
+    }
+  }, [rememberedEmail]);
+
+  const openLegalDoc = async (path: '/legal/terms' | '/legal/privacy', fromModal = false) => {
+    const url = `${activeServerUrl}${path}`;
+    if (fromModal) {
+      // iOS UIKit cannot present SFSafariViewController over an active React Native Modal.
+      void Linking.openURL(url).catch(() => {});
+      return;
+    }
+    try {
+      await WebBrowser.openBrowserAsync(url);
+    } catch {
+      void Linking.openURL(url).catch(() => {});
+    }
   };
 
   const requireLegalConsent = (action: () => void) => {
@@ -95,20 +131,54 @@ export default function LoginScreen() {
     return () => clearInterval(timer);
   }, [cooldown]);
 
-  const switchMode = (next: AuthMode) => {
+  useEffect(() => {
+    if (registerCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setRegisterCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [registerCooldown]);
+
+  const handleEmailChange = (next: string) => {
+    setEmail(next);
+    if (otpToken) {
+      setOtpToken('');
+      setOtpCode('');
+    }
+    if (registerToken || registerLinkSent) {
+      setRegisterToken('');
+      setRegisterCode('');
+      setRegisterLinkSent(false);
+    }
+  };
+
+  const handlePasswordChange = (next: string) => {
+    setPassword(next);
+    if (mode === 'register' && (registerToken || registerLinkSent)) {
+      setRegisterToken('');
+      setRegisterCode('');
+      setRegisterLinkSent(false);
+    }
+  };
+
+  const switchMode = (next: AuthMode, keepNotice: string | null = null) => {
     setMode(next);
     setLocalError(null);
-    setNotice(null);
+    setNotice(keepNotice);
     clearError();
     setPassword('');
+    setShowPassword(false);
     setOtpCode('');
+    setRegisterCode('');
+    setRegisterToken('');
+    setRegisterLinkSent(false);
     setMfaCode('');
   };
 
   const ensureActiveServer = async (): Promise<boolean> => {
     const wanted = (selfHosted ? urlInput : defaultUrl).trim().replace(/\/+$/, '');
     if (selfHosted && !/^https?:\/\/[^\s/]+/i.test(wanted)) {
-      setLocalError('请输入完整的服务器地址，例如 https://todo.example.com');
+      setLocalError('请输入完整的服务器地址，例如 https://todo.yourdomain.com');
       return false;
     }
     if (wanted && wanted !== serverUrl) {
@@ -133,6 +203,7 @@ export default function LoginScreen() {
       setOtpToken(res.otpToken);
       setCooldown(res.cooldownSeconds || 60);
       setNotice('6 位登录验证码已发送到你的邮箱，10 分钟内有效。');
+      setTimeout(() => otpCodeInputRef.current?.focus(), 100);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '验证码发送失败，请稍后重试');
     } finally {
@@ -149,10 +220,69 @@ export default function LoginScreen() {
     requireLegalConsent(() => { void runSendOtp(); });
   };
 
+  const runSendRegisterOtp = async () => {
+    setLocalError(null);
+    setNotice(null);
+    clearError();
+    const trimmed = email.trim();
+    if (!EMAIL_RE.test(trimmed)) {
+      setLocalError('请输入正确的邮箱地址');
+      return;
+    }
+    if (password.length < 8) {
+      setLocalError('请先填写至少 8 位密码，再获取注册验证码');
+      return;
+    }
+    setSendingRegisterOtp(true);
+    try {
+      if (!(await ensureActiveServer())) return;
+      const res = await registerWithEmail({
+        email: trimmed,
+        name: name.trim() || undefined,
+        password,
+      });
+      if (res.verificationMethod === 'otp' && res.registerToken) {
+        setRegisterToken(res.registerToken);
+        setRegisterLinkSent(false);
+        setRegisterCooldown(res.cooldownSeconds || 60);
+        setNotice(res.message);
+        setTimeout(() => registerCodeInputRef.current?.focus(), 100);
+      } else if (res.verificationMethod === 'none' || !res.requiresEmailVerification) {
+        switchMode('password', res.message);
+      } else {
+        setRegisterToken('');
+        setRegisterLinkSent(true);
+        setRegisterCooldown(res.cooldownSeconds || 60);
+        setNotice(res.message);
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '注册验证码发送失败，请稍后重试');
+    } finally {
+      setSendingRegisterOtp(false);
+    }
+  };
+
+  const handleSendRegisterOtp = () => {
+    const trimmed = email.trim();
+    if (!EMAIL_RE.test(trimmed)) {
+      setLocalError('请输入正确的邮箱地址');
+      return;
+    }
+    if (password.length < 8) {
+      setLocalError('请先填写至少 8 位密码，再获取注册验证码');
+      return;
+    }
+    requireLegalConsent(() => { void runSendRegisterOtp(); });
+  };
+
   const runSubmit = async () => {
     setLocalError(null);
     setNotice(null);
     clearError();
+    if (mode === 'register' && registerLinkSent && !registerToken) {
+      switchMode('password', '激活完成后即可使用该邮箱直接登录。');
+      return;
+    }
     setBusy(true);
     try {
       if (!(await ensureActiveServer())) return;
@@ -197,13 +327,15 @@ export default function LoginScreen() {
           setLocalError('请填写正确的邮箱地址和至少 8 位密码');
           return;
         }
-        const res = await registerWithEmail({
-          email: trimmedEmail,
-          name: name.trim() || undefined,
-          password,
-        });
-        setNotice(res.message);
-        setPassword('');
+        if (!registerToken) {
+          setLocalError('请先点击「获取验证码」验证你的邮箱');
+          return;
+        }
+        if (!/^\d{6}$/.test(registerCode.trim())) {
+          setLocalError('请输入 6 位数字验证码');
+          return;
+        }
+        await verifyRegisterOtp(registerToken, registerCode.trim());
       } else {
         if (!EMAIL_RE.test(trimmedEmail)) {
           setLocalError('请输入正确的邮箱地址');
@@ -220,7 +352,7 @@ export default function LoginScreen() {
   };
 
   const handleSubmit = () => {
-    if (mode === 'mfa' || mode === 'forgot') {
+    if (mode === 'mfa' || mode === 'forgot' || (mode === 'register' && registerLinkSent && !registerToken)) {
       void runSubmit();
       return;
     }
@@ -246,7 +378,7 @@ export default function LoginScreen() {
     requireLegalConsent(() => { void runOidcLogin(); });
   };
 
-  const handleCodeLogin = async () => {
+  const runCodeLogin = async () => {
     if (!codeInput.trim()) {
       setLocalError('请粘贴一次性登录码');
       return;
@@ -262,6 +394,10 @@ export default function LoginScreen() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleCodeLogin = () => {
+    requireLegalConsent(() => { void runCodeLogin(); });
   };
 
   const handleToggleSelfHosted = async (next: boolean) => {
@@ -280,6 +416,8 @@ export default function LoginScreen() {
       }
     }
   };
+
+  const canSendRegisterOtp = !sendingRegisterOtp && registerCooldown === 0 && Boolean(email.trim());
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.bgPrimary }]}>
@@ -356,12 +494,22 @@ export default function LoginScreen() {
                     { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
                   ]}
                   value={email}
-                  onChangeText={setEmail}
-                  placeholder="name@example.com"
+                  onChangeText={handleEmailChange}
+                  placeholder="you@gochopchop.com"
                   placeholderTextColor={colors.textMuted}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  spellCheck={false}
                   keyboardType="email-address"
+                  textContentType={mode === 'password' || mode === 'register' ? 'username' : 'emailAddress'}
+                  autoComplete={mode === 'password' ? 'username' : 'email'}
+                  clearButtonMode="while-editing"
+                  returnKeyType={mode === 'password' || mode === 'register' ? 'next' : 'done'}
+                  onSubmitEditing={() => {
+                    if (mode === 'password' || mode === 'register') {
+                      passwordInputRef.current?.focus();
+                    }
+                  }}
                 />
               </View>
             ) : null}
@@ -369,19 +517,44 @@ export default function LoginScreen() {
             {mode === 'password' ? (
               <View style={styles.fieldBlock}>
                 <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>密码</Text>
-                <TextInput
+                <View
                   style={[
-                    styles.input,
-                    { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                    styles.passwordWrap,
+                    { backgroundColor: colors.bgInput, borderColor: colors.border },
                   ]}
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="请输入密码"
-                  placeholderTextColor={colors.textMuted}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
+                >
+                  <TextInput
+                    ref={passwordInputRef}
+                    style={[styles.passwordInput, { color: colors.textPrimary }]}
+                    value={password}
+                    onChangeText={handlePasswordChange}
+                    placeholder="请输入密码"
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    textContentType="password"
+                    autoComplete="current-password"
+                    returnKeyType="go"
+                    onSubmitEditing={handleSubmit}
+                  />
+                  <Pressable
+                    style={styles.eyeBtn}
+                    onPress={() => setShowPassword(v => !v)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+                    accessibilityState={{ selected: showPassword }}
+                    testID="toggle-password-visibility"
+                  >
+                    <Ionicons
+                      name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                      size={20}
+                      color={colors.textMuted}
+                    />
+                  </Pressable>
+                </View>
               </View>
             ) : null}
 
@@ -390,6 +563,7 @@ export default function LoginScreen() {
                 <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>邮箱验证码</Text>
                 <View style={styles.otpRow}>
                   <TextInput
+                    ref={otpCodeInputRef}
                     style={[
                       styles.input,
                       styles.flex,
@@ -400,7 +574,11 @@ export default function LoginScreen() {
                     placeholder="6 位数字验证码"
                     placeholderTextColor={colors.textMuted}
                     keyboardType="number-pad"
+                    textContentType="oneTimeCode"
+                    autoComplete="one-time-code"
                     maxLength={6}
+                    returnKeyType="go"
+                    onSubmitEditing={handleSubmit}
                   />
                   <Pressable
                     style={[
@@ -435,6 +613,10 @@ export default function LoginScreen() {
                   placeholder="请输入 6 位动态验证码"
                   placeholderTextColor={colors.textMuted}
                   keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  autoComplete="one-time-code"
+                  returnKeyType="go"
+                  onSubmitEditing={handleSubmit}
                 />
               </View>
             ) : null}
@@ -443,24 +625,51 @@ export default function LoginScreen() {
               <>
                 <View style={styles.fieldBlock}>
                   <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>密码（至少 8 位）</Text>
-                  <TextInput
+                  <View
                     style={[
-                      styles.input,
-                      { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                      styles.passwordWrap,
+                      { backgroundColor: colors.bgInput, borderColor: colors.border },
                     ]}
-                    value={password}
-                    onChangeText={setPassword}
-                    placeholder="请输入至少 8 位密码"
-                    placeholderTextColor={colors.textMuted}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
+                  >
+                    <TextInput
+                      ref={passwordInputRef}
+                      style={[styles.passwordInput, { color: colors.textPrimary }]}
+                      value={password}
+                      onChangeText={handlePasswordChange}
+                      placeholder="请输入至少 8 位密码"
+                      placeholderTextColor={colors.textMuted}
+                      secureTextEntry={!showPassword}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      spellCheck={false}
+                      textContentType="newPassword"
+                      autoComplete="new-password"
+                      passwordRules="minlength: 8;"
+                      returnKeyType="next"
+                      onSubmitEditing={() => nameInputRef.current?.focus()}
+                    />
+                    <Pressable
+                      style={styles.eyeBtn}
+                      onPress={() => setShowPassword(v => !v)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={showPassword ? '隐藏密码' : '显示密码'}
+                      accessibilityState={{ selected: showPassword }}
+                      testID="toggle-password-visibility"
+                    >
+                      <Ionicons
+                        name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                        size={20}
+                        color={colors.textMuted}
+                      />
+                    </Pressable>
+                  </View>
                 </View>
 
                 <View style={styles.fieldBlock}>
                   <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>昵称（选填）</Text>
                   <TextInput
+                    ref={nameInputRef}
                     style={[
                       styles.input,
                       { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
@@ -469,8 +678,55 @@ export default function LoginScreen() {
                     onChangeText={setName}
                     placeholder="怎么称呼你"
                     placeholderTextColor={colors.textMuted}
+                    textContentType="nickname"
+                    autoComplete="nickname"
                     maxLength={64}
+                    returnKeyType="done"
                   />
+                </View>
+
+                <View style={styles.fieldBlock}>
+                  <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>邮箱验证码</Text>
+                  <View style={styles.otpRow}>
+                    <TextInput
+                      ref={registerCodeInputRef}
+                      style={[
+                        styles.input,
+                        styles.flex,
+                        { backgroundColor: colors.bgInput, color: colors.textPrimary, borderColor: colors.border },
+                      ]}
+                      value={registerCode}
+                      onChangeText={v => setRegisterCode(v.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 位数字验证码"
+                      placeholderTextColor={colors.textMuted}
+                      keyboardType="number-pad"
+                      textContentType="oneTimeCode"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      returnKeyType="go"
+                      onSubmitEditing={handleSubmit}
+                    />
+                    <Pressable
+                      style={[
+                        styles.otpBtn,
+                        {
+                          borderColor: colors.border,
+                          backgroundColor: colors.bgInput,
+                          opacity: canSendRegisterOtp ? 1 : 0.55,
+                        },
+                      ]}
+                      disabled={!canSendRegisterOtp}
+                      onPress={handleSendRegisterOtp}
+                    >
+                      <Text style={[styles.otpBtnText, { color: colors.accent }]}>
+                        {sendingRegisterOtp
+                          ? '发送中…'
+                          : registerCooldown > 0
+                          ? `${registerCooldown}s`
+                          : '获取验证码'}
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
               </>
             ) : null}
@@ -504,7 +760,9 @@ export default function LoginScreen() {
                   {mode === 'mfa'
                     ? '验证并登录'
                     : mode === 'register'
-                    ? '发送验证邮件并注册'
+                    ? registerLinkSent && !registerToken
+                      ? '前往登录'
+                      : '完成注册并登录'
                     : mode === 'forgot'
                     ? '发送重置密码邮件'
                     : '登录'}
@@ -568,7 +826,7 @@ export default function LoginScreen() {
                       ]}
                       value={urlInput}
                       onChangeText={setUrlInput}
-                      placeholder="https://todo.example.com"
+                      placeholder="https://todo.yourdomain.com"
                       placeholderTextColor={colors.textMuted}
                       autoCapitalize="none"
                       autoCorrect={false}
@@ -615,7 +873,7 @@ export default function LoginScreen() {
                         opacity: busy || !codeInput.trim() ? 0.55 : 1,
                       },
                     ]}
-                    onPress={() => void handleCodeLogin()}
+                    onPress={handleCodeLogin}
                     disabled={busy || !codeInput.trim()}
                   >
                     <Text
@@ -634,7 +892,7 @@ export default function LoginScreen() {
             <View style={styles.legalRow}>
               <Pressable
                 style={styles.legalCheck}
-                onPress={() => setLegalAgreed(v => !v)}
+                onPress={() => setLegalAgreed(!legalAgreed)}
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: legalAgreed }}
               >
@@ -645,11 +903,11 @@ export default function LoginScreen() {
                 />
                 <Text style={[styles.legalText, { color: colors.textMuted }]}>已阅读并同意</Text>
               </Pressable>
-              <Pressable onPress={() => openLegalDoc('/legal/terms')}>
+              <Pressable onPress={() => void openLegalDoc('/legal/terms')}>
                 <Text style={[styles.legalLink, { color: colors.textSecondary }]}>服务条款</Text>
               </Pressable>
               <Text style={[styles.legalText, { color: colors.textMuted }]}>与</Text>
-              <Pressable onPress={() => openLegalDoc('/legal/privacy')}>
+              <Pressable onPress={() => void openLegalDoc('/legal/privacy')}>
                 <Text style={[styles.legalLink, { color: colors.textSecondary }]}>隐私政策</Text>
               </Pressable>
             </View>
@@ -671,11 +929,11 @@ export default function LoginScreen() {
             <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>服务条款与隐私政策</Text>
             <Text style={[styles.modalDesc, { color: colors.textSecondary }]}>
               继续使用 ChopChop 前，请阅读并同意
-              <Text style={{ color: colors.accent }} onPress={() => openLegalDoc('/legal/terms')}>
+              <Text style={{ color: colors.accent }} onPress={() => void openLegalDoc('/legal/terms', true)}>
                 《服务条款》
               </Text>
               与
-              <Text style={{ color: colors.accent }} onPress={() => openLegalDoc('/legal/privacy')}>
+              <Text style={{ color: colors.accent }} onPress={() => void openLegalDoc('/legal/privacy', true)}>
                 《隐私政策》
               </Text>
               。
@@ -778,6 +1036,26 @@ const styles = StyleSheet.create({
   otpBtnText: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  passwordWrap: {
+    height: 42,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  passwordInput: {
+    flex: 1,
+    height: '100%',
+    paddingLeft: 12,
+    paddingRight: 6,
+    fontSize: 14,
+  },
+  eyeBtn: {
+    width: 40,
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   noticeBox: {
     flexDirection: 'row',

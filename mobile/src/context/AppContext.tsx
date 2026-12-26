@@ -27,12 +27,16 @@ import { apiClient, isNetworkError, type ApiError } from '../services/api';
 import {
   DEFAULT_UI_PREFS,
   getCachedUser,
+  getLegalConsentAgreed,
   getMobileUIPrefs,
+  getRememberedEmail,
   getStoredServerUrl,
   getStoredToken,
   getWelcomeGuideSeen,
   setCachedUser,
+  setLegalConsentAgreed,
   setMobileUIPrefs,
+  setRememberedEmail,
   setStoredServerUrl,
   setStoredToken,
   setWelcomeGuideSeen,
@@ -72,6 +76,8 @@ interface AppContextValue {
   authenticated: boolean;
   user: AuthUser | null;
   serverUrl: string;
+  legalAgreed: boolean;
+  rememberedEmail: string;
   oidcConfigured: boolean;
   devAuthBypass: boolean;
   aiConfigured: boolean;
@@ -123,11 +129,20 @@ interface AppContextValue {
 
   // Auth actions
   updateServerUrl: (url: string) => Promise<void>;
+  setLegalAgreed: (agreed: boolean) => void;
+  saveRememberedEmail: (email: string) => void;
   loginWithPassword: (email: string, password: string) => Promise<{ mfaRequired: boolean; mfaToken?: string }>;
   sendLoginOtp: (email: string) => Promise<{ otpToken: string; cooldownSeconds: number }>;
   verifyLoginOtp: (otpToken: string, code: string) => Promise<void>;
   verifyMfa: (mfaToken: string, code: string) => Promise<void>;
-  registerWithEmail: (input: { email: string; name?: string; password: string }) => Promise<{ message: string }>;
+  registerWithEmail: (input: { email: string; name?: string; password: string }) => Promise<{
+    verificationMethod?: 'otp' | 'link' | 'none';
+    requiresEmailVerification: boolean;
+    registerToken?: string;
+    cooldownSeconds?: number;
+    message: string;
+  }>;
+  verifyRegisterOtp: (registerToken: string, code: string) => Promise<void>;
   forgotPassword: (email: string) => Promise<{ message: string }>;
   loginWithOidc: () => Promise<void>;
   loginWithCode: (code: string) => Promise<void>;
@@ -208,6 +223,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authenticated, setAuthenticated] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [serverUrl, setServerUrl] = useState('https://gochopchop.com');
+  const [legalAgreed, setLegalAgreedState] = useState(false);
+  const [rememberedEmail, setRememberedEmailState] = useState('');
   const [oidcConfigured, setOidcConfigured] = useState(true);
   const [devAuthBypass, setDevAuthBypass] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
@@ -491,6 +508,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return status;
   }, []);
 
+  const setLegalAgreed = useCallback((agreed: boolean) => {
+    setLegalAgreedState(agreed);
+    void setLegalConsentAgreed(agreed);
+  }, []);
+
+  const saveRememberedEmail = useCallback((email: string) => {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) return;
+    setRememberedEmailState(normalized);
+    void setRememberedEmail(normalized);
+  }, []);
+
   const bootstrapSession = useCallback(
     async (url: string, token: string | null) => {
       serverUrlRef.current = url;
@@ -503,6 +532,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ]);
       setPendingSyncCount(queue.length);
       setSyncIssues(issues);
+
+      // Avoid blocking cold launch on a network call (or showing a startup timeout error) when not signed in.
+      const isLocalServer = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(url);
+      if (!token && !isLocalServer) {
+        setAuthenticated(false);
+        setUser(null);
+        setIsOffline(false);
+        apiClient.disconnectWs();
+        return;
+      }
 
       // Hydrate cached data immediately if we have a stored token & user
       let hydratedFromCache = false;
@@ -526,6 +565,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setAuthenticated(true);
           setUser(me.user);
           void setCachedUser(me.user);
+          if (me.user.email) {
+            saveRememberedEmail(me.user.email);
+          }
           if (!guideSeen) setWelcomeGuideOpen(true);
           apiClient.connectWs({ resetBackoff: true });
           await refreshAll(true);
@@ -547,21 +589,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [applySnapshot, refreshAll, refreshPushRegistration]
+    [applySnapshot, refreshAll, refreshPushRegistration, saveRememberedEmail]
   );
 
   // Initial bootstrap
   useEffect(() => {
     let active = true;
     (async () => {
-      const [url, token, prefs] = await Promise.all([
+      const [url, token, prefs, savedLegalAgreed, savedEmail] = await Promise.all([
         getStoredServerUrl(),
         getStoredToken(),
         getMobileUIPrefs(),
+        getLegalConsentAgreed(),
+        getRememberedEmail(),
       ]);
       if (!active) return;
       setServerUrl(url);
       setUiPrefs(prefs);
+      setLegalAgreedState(savedLegalAgreed);
+      setRememberedEmailState(savedEmail);
       await bootstrapSession(url, token);
       if (active) setReady(true);
     })();
@@ -679,6 +725,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const activeServerUrl = serverUrlRef.current || apiClient.getServerUrl();
       await setStoredToken(res.token);
       await setCachedUser(res.user);
+      if (res.user.email) {
+        saveRememberedEmail(res.user.email);
+      }
       apiClient.configure(activeServerUrl, res.token);
       setUser(res.user);
       setAuthenticated(true);
@@ -688,7 +737,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await refreshAll(true);
       void refreshPushRegistration();
     },
-    [refreshAll, refreshPushRegistration]
+    [refreshAll, refreshPushRegistration, saveRememberedEmail]
   );
 
   const exchangeAndLogin = useCallback(
@@ -707,19 +756,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setError(null);
       const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
       const res = await apiClient.loginWithPassword(email, password, deviceName);
+      saveRememberedEmail(email);
       if ('mfaRequired' in res && res.mfaRequired) {
         return { mfaRequired: true, mfaToken: res.mfaToken };
       }
       await completeMobileAuth(res as { token: string; user: AuthUser });
       return { mfaRequired: false };
     },
-    [completeMobileAuth]
+    [completeMobileAuth, saveRememberedEmail]
   );
 
-  const sendLoginOtp = useCallback(async (email: string) => {
-    setError(null);
-    return apiClient.sendLoginOtp(email);
-  }, []);
+  const sendLoginOtp = useCallback(
+    async (email: string) => {
+      setError(null);
+      const res = await apiClient.sendLoginOtp(email);
+      saveRememberedEmail(email);
+      return res;
+    },
+    [saveRememberedEmail]
+  );
 
   const verifyLoginOtp = useCallback(
     async (otpToken: string, code: string) => {
@@ -744,9 +799,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const registerWithEmail = useCallback(
     async (input: { email: string; name?: string; password: string }) => {
       setError(null);
-      return apiClient.registerWithEmail(input);
+      const res = await apiClient.registerWithEmail(input);
+      saveRememberedEmail(input.email);
+      return res;
     },
-    []
+    [saveRememberedEmail]
+  );
+
+  const verifyRegisterOtp = useCallback(
+    async (registerToken: string, code: string) => {
+      setError(null);
+      const deviceName = `ChopChop ${Platform.OS === 'ios' ? 'iOS' : 'Android'}`;
+      const res = await apiClient.verifyRegisterOtp(registerToken, code, deviceName);
+      await completeMobileAuth(res);
+    },
+    [completeMobileAuth]
   );
 
   const forgotPassword = useCallback(async (email: string) => {
@@ -800,6 +867,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [exchangeAndLogin]);
 
   const logout = useCallback(async () => {
+    if (userRef.current?.email) {
+      saveRememberedEmail(userRef.current.email);
+    }
     await unregisterPushDeviceAsync();
     await apiClient.logout();
     await Promise.all([setStoredToken(null), setCachedUser(null), clearOfflineCache()]);
@@ -815,14 +885,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setIsOffline(false);
     setPushStatus(null);
     void updateAppBadgeCount(0);
-  }, []);
+  }, [saveRememberedEmail]);
 
   const deleteAccount = useCallback(async () => {
     await unregisterPushDeviceAsync();
     await apiClient.deleteAccount();
     apiClient.disconnectWs();
     apiClient.configure(serverUrlRef.current || apiClient.getServerUrl(), null);
-    await Promise.all([setStoredToken(null), setCachedUser(null), clearOfflineCache()]);
+    await Promise.all([setStoredToken(null), setCachedUser(null), setRememberedEmail(null), clearOfflineCache()]);
+    setRememberedEmailState('');
     setDrawerOpen(false);
     setAuthenticated(false);
     setUser(null);
@@ -1373,6 +1444,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authenticated,
       user,
       serverUrl,
+      legalAgreed,
+      rememberedEmail,
       oidcConfigured,
       devAuthBypass,
       aiConfigured,
@@ -1413,11 +1486,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setEditingTask,
       clearError: () => setError(null),
       updateServerUrl,
+      setLegalAgreed,
+      saveRememberedEmail,
       loginWithPassword,
       sendLoginOtp,
       verifyLoginOtp,
       verifyMfa,
       registerWithEmail,
+      verifyRegisterOtp,
       forgotPassword,
       loginWithOidc,
       loginWithCode: exchangeAndLogin,
@@ -1465,6 +1541,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       authenticated,
       user,
       serverUrl,
+      legalAgreed,
+      rememberedEmail,
       oidcConfigured,
       devAuthBypass,
       aiConfigured,
@@ -1496,11 +1574,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       reminderModalOpen,
       editingTask,
       updateServerUrl,
+      setLegalAgreed,
+      saveRememberedEmail,
       loginWithPassword,
       sendLoginOtp,
       verifyLoginOtp,
       verifyMfa,
       registerWithEmail,
+      verifyRegisterOtp,
       forgotPassword,
       loginWithOidc,
       exchangeAndLogin,

@@ -414,7 +414,6 @@ export default function App() {
   }, [completeAuthSession])
 
   const handleRegisterWithEmail = useCallback(async (input: { email: string; name?: string; password: string }) => {
-    setAuthLoading(true)
     setAuthError('')
     try {
       return await chopchopClient.registerWithEmail(input)
@@ -422,10 +421,24 @@ export default function App() {
       const msg = err instanceof Error ? err.message : '注册失败，请重试。'
       setAuthError(msg)
       throw err
+    }
+  }, [])
+
+  const handleVerifyRegisterOtp = useCallback(async (registerToken: string, code: string) => {
+    setAuthLoading(true)
+    setAuthError('')
+    try {
+      chopchopClient.exitGuestMode(false)
+      const res = await chopchopClient.verifyRegisterOtp(registerToken, code)
+      await completeAuthSession(res)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '注册验证失败，请重试。'
+      setAuthError(msg)
+      throw err
     } finally {
       setAuthLoading(false)
     }
-  }, [])
+  }, [completeAuthSession])
 
   const handleForgotPassword = useCallback(async (email: string) => {
     setAuthLoading(true)
@@ -475,6 +488,7 @@ export default function App() {
   const handleDeleteAccount = useCallback(async () => {
     await chopchopClient.deleteAccount()
     await handleUpdateConfig({ deviceToken: null })
+    try { localStorage.removeItem('chopchop:remembered-email:v1') } catch { /* ignore */ }
     clearDesktopTrayIndicators()
     setActivePage('tasks')
     setSearchOpen(false)
@@ -549,6 +563,9 @@ export default function App() {
     })) return
     setActivePage('tasks')
     setSearchOpen(false)
+    if (userRef.current?.email) {
+      try { localStorage.setItem('chopchop:remembered-email:v1', userRef.current.email.trim().toLowerCase()) } catch { /* ignore */ }
+    }
     await chopchopClient.logout()
     await handleUpdateConfig({ deviceToken: null })
     clearDesktopTrayIndicators()
@@ -953,6 +970,7 @@ export default function App() {
           onVerifyLoginOtp={handleVerifyLoginOtp}
           onVerifyMfa={handleVerifyMfa}
           onRegister={handleRegisterWithEmail}
+          onVerifyRegisterOtp={handleVerifyRegisterOtp}
           onForgotPassword={handleForgotPassword}
           onOpenOidcLogin={handleOpenOidcLogin}
           onExchangeCode={handleExchangeCode}

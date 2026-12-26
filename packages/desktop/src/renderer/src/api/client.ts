@@ -857,12 +857,37 @@ export class ChopChopClient {
     email: string
     name?: string
     password: string
-  }): Promise<{ ok: boolean; requiresEmailVerification: boolean; message: string }> {
-    return this.request<{ ok: boolean; requiresEmailVerification: boolean; message: string }>('/auth/register', {
+  }): Promise<{
+    ok: boolean
+    verificationMethod?: 'otp' | 'link' | 'none'
+    requiresEmailVerification: boolean
+    registerToken?: string
+    cooldownSeconds?: number
+    message: string
+  }> {
+    return this.request<{
+      ok: boolean
+      verificationMethod?: 'otp' | 'link' | 'none'
+      requiresEmailVerification: boolean
+      registerToken?: string
+      cooldownSeconds?: number
+      message: string
+    }>('/auth/register', {
       method: 'POST',
       skipAuthHandling: true,
       body: JSON.stringify(input)
     })
+  }
+
+  async verifyRegisterOtp(registerToken: string, code: string): Promise<{ token?: string; user: AuthUser }> {
+    const client = window.chopchopDesktop ? 'desktop' : 'web'
+    const res = await this.request<{ token?: string; user: AuthUser }>('/auth/register/verify', {
+      method: 'POST',
+      skipAuthHandling: true,
+      body: JSON.stringify({ registerToken, code, client, deviceName: 'ChopChop Desktop' })
+    })
+    this.applyAuthenticatedSession(res)
+    return res
   }
 
   async forgotPassword(email: string): Promise<{ ok: boolean; message: string }> {

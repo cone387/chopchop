@@ -3,8 +3,18 @@ import ChopChopLogo from './ChopChopLogo'
 
 const OFFICIAL_SERVER_URL = 'https://gochopchop.com'
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+const LEGAL_CONSENT_STORAGE_KEY = 'chopchop:legal-agreed:v1'
+const REMEMBERED_EMAIL_STORAGE_KEY = 'chopchop:remembered-email:v1'
 
 type AuthMode = 'password' | 'otp' | 'mfa' | 'register' | 'forgot'
+
+interface RegisterResponse {
+  verificationMethod?: 'otp' | 'link' | 'none'
+  requiresEmailVerification?: boolean
+  registerToken?: string
+  cooldownSeconds?: number
+  message: string
+}
 
 interface Props {
   serverUrl: string
@@ -16,7 +26,8 @@ interface Props {
   onSendLoginOtp(email: string): Promise<{ otpToken: string; cooldownSeconds: number }>
   onVerifyLoginOtp(otpToken: string, code: string): Promise<void>
   onVerifyMfa(mfaToken: string, code: string): Promise<void>
-  onRegister(input: { email: string; name?: string; password: string }): Promise<{ message: string }>
+  onRegister(input: { email: string; name?: string; password: string }): Promise<RegisterResponse>
+  onVerifyRegisterOtp(registerToken: string, code: string): Promise<void>
   onForgotPassword(email: string): Promise<{ message: string }>
   onOpenOidcLogin(): Promise<void>
   onExchangeCode(code: string): Promise<void>
@@ -25,6 +36,62 @@ interface Props {
 
 function normalizeUrl(value: string): string {
   return value.trim().replace(/\/+$/, '')
+}
+
+function readStoredLegalConsent(): boolean {
+  try {
+    return localStorage.getItem(LEGAL_CONSENT_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeStoredLegalConsent(agreed: boolean): void {
+  try {
+    if (agreed) {
+      localStorage.setItem(LEGAL_CONSENT_STORAGE_KEY, '1')
+    } else {
+      localStorage.removeItem(LEGAL_CONSENT_STORAGE_KEY)
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readRememberedEmail(): string {
+  try {
+    return localStorage.getItem(REMEMBERED_EMAIL_STORAGE_KEY)?.trim() || ''
+  } catch {
+    return ''
+  }
+}
+
+function writeRememberedEmail(email: string): void {
+  const normalized = email.trim().toLowerCase()
+  if (!normalized) return
+  try {
+    localStorage.setItem(REMEMBERED_EMAIL_STORAGE_KEY, normalized)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function EyeIcon({ open }: { open: boolean }) {
+  if (open) {
+    return (
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+        <line x1="1" y1="1" x2="23" y2="23" />
+      </svg>
+    )
+  }
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  )
 }
 
 export default function LoginScreen({
@@ -38,6 +105,7 @@ export default function LoginScreen({
   onVerifyLoginOtp,
   onVerifyMfa,
   onRegister,
+  onVerifyRegisterOtp,
   onForgotPassword,
   onOpenOidcLogin,
   onExchangeCode,
@@ -46,13 +114,22 @@ export default function LoginScreen({
   const isDesktop = Boolean(window.chopchopDesktop)
   const isCustomInitial = isDesktop && normalizeUrl(serverUrl) !== OFFICIAL_SERVER_URL
   const [mode, setMode] = useState<AuthMode>('password')
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(() => readRememberedEmail())
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+
   const [otpToken, setOtpToken] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [sendingOtp, setSendingOtp] = useState(false)
   const [cooldown, setCooldown] = useState(0)
+
+  const [registerToken, setRegisterToken] = useState('')
+  const [registerCode, setRegisterCode] = useState('')
+  const [sendingRegisterOtp, setSendingRegisterOtp] = useState(false)
+  const [registerCooldown, setRegisterCooldown] = useState(0)
+  const [registerLinkSent, setRegisterLinkSent] = useState(false)
+
   const [mfaToken, setMfaToken] = useState('')
   const [mfaCode, setMfaCode] = useState('')
   const [notice, setNotice] = useState('')
@@ -63,10 +140,15 @@ export default function LoginScreen({
   const [manualCode, setManualCode] = useState('')
   const [waitingForBrowser, setWaitingForBrowser] = useState(false)
   const [localError, setLocalError] = useState('')
-  const [legalAgreed, setLegalAgreed] = useState(false)
+  const [legalAgreed, setLegalAgreedState] = useState(() => readStoredLegalConsent())
   const [pendingConsentAction, setPendingConsentAction] = useState<(() => void) | null>(null)
 
   const isPrimaryLogin = mode === 'password' || mode === 'otp'
+
+  const setLegalAgreed = (agreed: boolean) => {
+    setLegalAgreedState(agreed)
+    writeStoredLegalConsent(agreed)
+  }
 
   useEffect(() => {
     setUrlInput(serverUrl)
@@ -84,13 +166,47 @@ export default function LoginScreen({
     return () => window.clearInterval(timer)
   }, [cooldown])
 
-  const switchMode = (next: AuthMode) => {
+  useEffect(() => {
+    if (registerCooldown <= 0) return
+    const timer = window.setInterval(() => {
+      setRegisterCooldown(prev => (prev <= 1 ? 0 : prev - 1))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [registerCooldown])
+
+  const handleEmailChange = (next: string) => {
+    setEmail(next)
+    if (otpToken) {
+      setOtpToken('')
+      setOtpCode('')
+    }
+    if (registerToken || registerLinkSent) {
+      setRegisterToken('')
+      setRegisterCode('')
+      setRegisterLinkSent(false)
+    }
+  }
+
+  const handlePasswordChange = (next: string) => {
+    setPassword(next)
+    if (mode === 'register' && (registerToken || registerLinkSent)) {
+      setRegisterToken('')
+      setRegisterCode('')
+      setRegisterLinkSent(false)
+    }
+  }
+
+  const switchMode = (next: AuthMode, keepNotice = '') => {
     setMode(next)
     setLocalError('')
     onClearError?.()
-    setNotice('')
+    setNotice(keepNotice)
     setPassword('')
+    setShowPassword(false)
     setOtpCode('')
+    setRegisterCode('')
+    setRegisterToken('')
+    setRegisterLinkSent(false)
     setMfaCode('')
   }
 
@@ -98,7 +214,7 @@ export default function LoginScreen({
     if (!isDesktop) return true
     const wanted = useCustomServer ? normalizeUrl(urlInput) : OFFICIAL_SERVER_URL
     if (useCustomServer && !/^https?:\/\/[^\s/]+/i.test(wanted)) {
-      setLocalError('请输入完整的服务器地址，例如 https://todo.example.com')
+      setLocalError('请输入完整的服务器地址，例如 https://todo.yourdomain.com')
       return false
     }
     if (wanted && wanted !== normalizeUrl(serverUrl)) {
@@ -140,6 +256,7 @@ export default function LoginScreen({
     setSendingOtp(true)
     try {
       const res = await onSendLoginOtp(trimmed)
+      writeRememberedEmail(trimmed)
       setOtpToken(res.otpToken)
       setCooldown(res.cooldownSeconds || 60)
       setNotice('6 位登录验证码已发送到你的邮箱，10 分钟内有效。')
@@ -159,9 +276,67 @@ export default function LoginScreen({
     requireLegalConsent(() => { void runSendOtp() })
   }
 
+  const runSendRegisterOtp = async () => {
+    setLocalError('')
+    setNotice('')
+    const trimmed = email.trim()
+    if (!EMAIL_RE.test(trimmed)) {
+      setLocalError('请输入正确的邮箱地址。')
+      return
+    }
+    if (password.length < 8) {
+      setLocalError('请先填写至少 8 位密码，再获取注册验证码。')
+      return
+    }
+    if (!await ensureServer()) return
+    setSendingRegisterOtp(true)
+    try {
+      const res = await onRegister({
+        email: trimmed,
+        name: name.trim() || undefined,
+        password
+      })
+      writeRememberedEmail(trimmed)
+      if (res.verificationMethod === 'otp' && res.registerToken) {
+        setRegisterToken(res.registerToken)
+        setRegisterLinkSent(false)
+        setRegisterCooldown(res.cooldownSeconds || 60)
+        setNotice(res.message)
+      } else if (res.verificationMethod === 'none' || res.requiresEmailVerification === false) {
+        switchMode('password', res.message)
+      } else {
+        setRegisterToken('')
+        setRegisterLinkSent(true)
+        setRegisterCooldown(res.cooldownSeconds || 60)
+        setNotice(res.message)
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '注册验证码发送失败，请稍后重试。')
+    } finally {
+      setSendingRegisterOtp(false)
+    }
+  }
+
+  const handleSendRegisterOtp = () => {
+    const trimmed = email.trim()
+    if (!EMAIL_RE.test(trimmed)) {
+      setLocalError('请输入正确的邮箱地址。')
+      return
+    }
+    if (password.length < 8) {
+      setLocalError('请先填写至少 8 位密码，再获取注册验证码。')
+      return
+    }
+    requireLegalConsent(() => { void runSendRegisterOtp() })
+  }
+
   const runSubmit = async () => {
     setLocalError('')
     setNotice('')
+    if (mode === 'register' && registerLinkSent && !registerToken) {
+      switchMode('password', '激活完成后即可使用该邮箱直接登录。')
+      return
+    }
     if (!await ensureServer()) return
 
     try {
@@ -176,6 +351,7 @@ export default function LoginScreen({
           return
         }
         const res = await onPasswordLogin(trimmedEmail, password)
+        writeRememberedEmail(trimmedEmail)
         if (res.mfaRequired && res.mfaToken) {
           setMfaToken(res.mfaToken)
           setMfaCode('')
@@ -195,6 +371,7 @@ export default function LoginScreen({
           return
         }
         await onVerifyLoginOtp(otpToken, otpCode.trim())
+        writeRememberedEmail(trimmedEmail)
       } else if (mode === 'mfa') {
         if (!mfaCode.trim()) {
           setLocalError('请输入 6 位动态验证码。')
@@ -206,13 +383,16 @@ export default function LoginScreen({
           setLocalError('请填写正确的邮箱地址和至少 8 位密码。')
           return
         }
-        const res = await onRegister({
-          email: trimmedEmail,
-          name: name.trim() || undefined,
-          password
-        })
-        setNotice(res.message)
-        setPassword('')
+        if (!registerToken) {
+          setLocalError('请先点击「获取验证码」验证你的邮箱。')
+          return
+        }
+        if (!/^\d{6}$/.test(registerCode.trim())) {
+          setLocalError('请输入 6 位数字验证码。')
+          return
+        }
+        await onVerifyRegisterOtp(registerToken, registerCode.trim())
+        writeRememberedEmail(trimmedEmail)
       } else {
         if (!EMAIL_RE.test(trimmedEmail)) {
           setLocalError('请输入正确的邮箱地址。')
@@ -228,7 +408,7 @@ export default function LoginScreen({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
-    if (mode === 'mfa' || mode === 'forgot') {
+    if (mode === 'mfa' || mode === 'forgot' || (mode === 'register' && registerLinkSent && !registerToken)) {
       void runSubmit()
       return
     }
@@ -349,10 +529,10 @@ export default function LoginScreen({
                     id="cc-login-email"
                     type="email"
                     value={email}
-                    onChange={e => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    autoComplete="email"
-                    autoFocus
+                    onChange={e => handleEmailChange(e.target.value)}
+                    placeholder="you@gochopchop.com"
+                    autoComplete={mode === 'password' ? 'username' : 'email'}
+                    autoFocus={!email}
                   />
                 </div>
               )}
@@ -360,14 +540,26 @@ export default function LoginScreen({
               {mode === 'password' && (
                 <div className="cc-login-field">
                   <label htmlFor="cc-login-password">密码</label>
-                  <input
-                    id="cc-login-password"
-                    type="password"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    placeholder="请输入密码"
-                    autoComplete="current-password"
-                  />
+                  <div className="cc-login-password-wrap">
+                    <input
+                      id="cc-login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={e => handlePasswordChange(e.target.value)}
+                      placeholder="请输入密码"
+                      autoComplete="current-password"
+                      autoFocus={Boolean(email)}
+                    />
+                    <button
+                      type="button"
+                      className="cc-login-password-toggle"
+                      aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword(v => !v)}
+                    >
+                      <EyeIcon open={showPassword} />
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -417,14 +609,25 @@ export default function LoginScreen({
                 <>
                   <div className="cc-login-field">
                     <label htmlFor="cc-reg-password">密码（至少 8 位）</label>
-                    <input
-                      id="cc-reg-password"
-                      type="password"
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
-                      placeholder="请输入至少 8 位密码"
-                      autoComplete="new-password"
-                    />
+                    <div className="cc-login-password-wrap">
+                      <input
+                        id="cc-reg-password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={password}
+                        onChange={e => handlePasswordChange(e.target.value)}
+                        placeholder="请输入至少 8 位密码"
+                        autoComplete="new-password"
+                      />
+                      <button
+                        type="button"
+                        className="cc-login-password-toggle"
+                        aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                        aria-pressed={showPassword}
+                        onClick={() => setShowPassword(v => !v)}
+                      >
+                        <EyeIcon open={showPassword} />
+                      </button>
+                    </div>
                   </div>
                   <div className="cc-login-field">
                     <label htmlFor="cc-reg-name">昵称（选填）</label>
@@ -438,6 +641,29 @@ export default function LoginScreen({
                       autoComplete="nickname"
                     />
                   </div>
+                  <div className="cc-login-field">
+                    <label htmlFor="cc-reg-code">邮箱验证码</label>
+                    <div className="cc-login-code-row">
+                      <input
+                        id="cc-reg-code"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={registerCode}
+                        onChange={e => setRegisterCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="6 位数字验证码"
+                        autoComplete="one-time-code"
+                      />
+                      <button
+                        type="button"
+                        className="cc-login-code-btn"
+                        disabled={sendingRegisterOtp || registerCooldown > 0 || !email.trim()}
+                        onClick={handleSendRegisterOtp}
+                      >
+                        {sendingRegisterOtp ? '发送中…' : registerCooldown > 0 ? `${registerCooldown}s` : '获取验证码'}
+                      </button>
+                    </div>
+                  </div>
                 </>
               )}
 
@@ -447,7 +673,9 @@ export default function LoginScreen({
                   : mode === 'mfa'
                   ? '验证并登录'
                   : mode === 'register'
-                  ? '发送验证邮件并注册'
+                  ? registerLinkSent && !registerToken
+                    ? '前往登录'
+                    : '完成注册并登录'
                   : mode === 'forgot'
                   ? '发送重置密码邮件'
                   : '登录'}
@@ -519,7 +747,7 @@ export default function LoginScreen({
                   type="url"
                   value={urlInput}
                   onChange={e => setUrlInput(e.target.value)}
-                  placeholder="https://todo.example.com"
+                  placeholder="https://todo.yourdomain.com"
                 />
               </div>
             )}

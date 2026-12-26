@@ -205,10 +205,28 @@ export class ChopChopMobileClient {
     email: string;
     name?: string;
     password: string;
-  }): Promise<{ ok: boolean; requiresEmailVerification: boolean; message: string }> {
+  }): Promise<{
+    ok: boolean;
+    verificationMethod?: 'otp' | 'link' | 'none';
+    requiresEmailVerification: boolean;
+    registerToken?: string;
+    cooldownSeconds?: number;
+    message: string;
+  }> {
     return this.request('/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  }
+
+  async verifyRegisterOtp(
+    registerToken: string,
+    code: string,
+    deviceName = 'ChopChop Mobile'
+  ): Promise<{ token: string; user: AuthUser }> {
+    return this.request('/auth/register/verify', {
+      method: 'POST',
+      body: JSON.stringify({ registerToken, code, client: 'mobile', deviceName }),
     });
   }
 

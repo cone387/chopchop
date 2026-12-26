@@ -2377,6 +2377,40 @@
   min-width: 0;
 }
 
+.cc-login-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.cc-login-password-wrap input {
+  padding-right: 40px;
+}
+
+.cc-login-password-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.cc-login-password-toggle:hover {
+  color: var(--text-primary);
+  background: var(--hover-bg);
+}
+
 .cc-login-code-btn {
   flex: none;
   padding: 0 var(--space-4-5);

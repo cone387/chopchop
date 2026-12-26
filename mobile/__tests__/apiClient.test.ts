@@ -101,6 +101,65 @@ describe('ChopChopMobileClient', () => {
     expect(group).toMatchObject({ icon: 'briefcase', color: 'blue' });
   });
 
+  test('supports 6-digit email OTP registration and verification', async () => {
+    const mockFetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          verificationMethod: 'otp',
+          requiresEmailVerification: true,
+          registerToken: 'reg_tok_123',
+          cooldownSeconds: 60,
+          message: '6 位注册验证码已发送到你的邮箱，10 分钟内有效。',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          token: 'cc_new_device_tok',
+          user: { id: 'u_new', email: 'new@gochopchop.com', name: 'New' },
+        }),
+      });
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    const client = new ChopChopMobileClient();
+    client.configure('https://gochopchop.com', null);
+
+    const reg = await client.registerWithEmail({
+      email: 'new@gochopchop.com',
+      password: 'StrongPassword123',
+      name: 'New',
+    });
+    expect(reg.verificationMethod).toBe('otp');
+    expect(reg.registerToken).toBe('reg_tok_123');
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
+      'https://gochopchop.com/auth/register',
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    const verified = await client.verifyRegisterOtp('reg_tok_123', '654321', 'ChopChop iOS');
+    expect(verified.token).toBe('cc_new_device_tok');
+    expect(verified.user.email).toBe('new@gochopchop.com');
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      2,
+      'https://gochopchop.com/auth/register/verify',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          registerToken: 'reg_tok_123',
+          code: '654321',
+          client: 'mobile',
+          deviceName: 'ChopChop iOS',
+        }),
+      })
+    );
+  });
+
   describe('WebSocket lifecycle and resilience', () => {
     const originalWebSocket = global.WebSocket;
 

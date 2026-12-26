@@ -11,6 +11,8 @@ const PUSH_TOKEN_KEY = 'chopchop_push_token';
 const UI_PREF_KEY = 'chopchop_mobile_ui_pref';
 const CACHED_USER_KEY = 'chopchop_cached_user';
 const WELCOME_SEEN_KEY = 'chopchop_welcome_guide_seen';
+const LEGAL_CONSENT_KEY = 'chopchop_legal_consent_v1';
+const REMEMBERED_EMAIL_KEY = 'chopchop_remembered_email';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type PalettePreference = 'red' | 'default' | 'blue' | 'green' | 'orange' | 'pink' | 'purple';
@@ -157,5 +159,46 @@ export async function setWelcomeGuideSeen(seen: boolean): Promise<void> {
     await AsyncStorage.setItem(WELCOME_SEEN_KEY, '1');
   } else {
     await AsyncStorage.removeItem(WELCOME_SEEN_KEY);
+  }
+}
+
+export async function getLegalConsentAgreed(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(LEGAL_CONSENT_KEY)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function setLegalConsentAgreed(agreed: boolean): Promise<void> {
+  try {
+    if (agreed) {
+      await AsyncStorage.setItem(LEGAL_CONSENT_KEY, '1');
+    } else {
+      await AsyncStorage.removeItem(LEGAL_CONSENT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function getRememberedEmail(): Promise<string> {
+  try {
+    return (await AsyncStorage.getItem(REMEMBERED_EMAIL_KEY))?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export async function setRememberedEmail(email: string | null): Promise<void> {
+  try {
+    const normalized = email?.trim().toLowerCase() || '';
+    if (normalized) {
+      await AsyncStorage.setItem(REMEMBERED_EMAIL_KEY, normalized);
+    } else {
+      await AsyncStorage.removeItem(REMEMBERED_EMAIL_KEY);
+    }
+  } catch {
+    // ignore storage errors
   }
 }

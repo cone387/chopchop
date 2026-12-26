@@ -7,6 +7,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const MFA_SESSION_TTL_MS = 5 * 60 * 1000
 const OTP_SESSION_TTL_MS = 10 * 60 * 1000
 const OTP_COOLDOWN_MS = 60 * 1000
+const REGISTER_SESSION_TTL_MS = 10 * 60 * 1000
+const REGISTER_COOLDOWN_MS = 60 * 1000
 const FETCH_TIMEOUT_MS = 12_000
 const MAX_REDIRECT_HOPS = 8
 
@@ -96,6 +98,16 @@ interface PendingOtpSession {
   expiresAt: number
 }
 
+interface PendingRegisterSession {
+  jar: CookieJar
+  executorUrl: string
+  origin: string
+  stageComponent: 'ak-stage-authenticator-email' | 'ak-stage-authenticator-validate'
+  email: string
+  password: string
+  expiresAt: number
+}
+
 interface AuthentikGroupSummary {
   pk: string
   name: string
@@ -108,6 +120,8 @@ interface AuthentikUserRecord {
   email?: string
   uid?: string
   type?: string
+  is_active?: boolean
+  last_login?: string | null
   is_superuser?: boolean
   groups?: string[]
   groups_obj?: AuthentikGroupSummary[]
@@ -116,6 +130,15 @@ interface AuthentikUserRecord {
 export type HeadlessLoginResult =
   | { mfaRequired: false; user: AuthUser }
   | { mfaRequired: true; mfaToken: string; deviceClasses: string[] }
+
+export interface HeadlessRegisterResult {
+  ok: true
+  verificationMethod: 'otp' | 'link' | 'none'
+  requiresEmailVerification: boolean
+  registerToken?: string
+  cooldownSeconds?: number
+  message: string
+}
 
 function requireValidEmail(raw: string): string {
   const email = (raw || '').trim().toLowerCase()
@@ -130,7 +153,14 @@ function translateAuthentikError(raw: string): string {
   if (lower.includes('failed to authenticate') || lower.includes('invalid password') || lower.includes('unable to log in')) {
     return '邮箱或密码不正确。'
   }
-  if (lower.includes('invalid code') || lower.includes('invalid token') || lower.includes('code is not valid') || lower.includes('token is invalid')) {
+  if (
+    lower.includes('invalid code') ||
+    lower.includes('invalid token') ||
+    lower.includes('code is not valid') ||
+    lower.includes('token is invalid') ||
+    lower.includes('code does not match') ||
+    lower.includes('incorrect code')
+  ) {
     return '验证码不正确或已过期，请重试。'
   }
   if (lower.includes('already exists') || lower.includes('unique') || lower.includes('already taken')) {
@@ -175,7 +205,9 @@ function extractFlowError(body: FlowExecutorResponse): string | null {
 export class AuthentikHeadlessService {
   private readonly pendingMfa = new Map<string, PendingMfaSession>()
   private readonly pendingOtp = new Map<string, PendingOtpSession>()
+  private readonly pendingRegister = new Map<string, PendingRegisterSession>()
   private readonly otpSendCooldown = new Map<string, number>()
+  private readonly registerSendCooldown = new Map<string, number>()
   private readonly fetchImpl: typeof fetch
 
   constructor(
@@ -323,8 +355,104 @@ export class AuthentikHeadlessService {
     for (const [k, v] of this.pendingOtp.entries()) {
       if (v.expiresAt < now) this.pendingOtp.delete(k)
     }
+    for (const [k, v] of this.pendingRegister.entries()) {
+      if (v.expiresAt < now) this.pendingRegister.delete(k)
+    }
     for (const [email, until] of this.otpSendCooldown.entries()) {
       if (until < now) this.otpSendCooldown.delete(email)
+    }
+    for (const [email, until] of this.registerSendCooldown.entries()) {
+      if (until < now) this.registerSendCooldown.delete(email)
+    }
+  }
+
+  private isChopChopOnlyManagedUser(target: AuthentikUserRecord): boolean {
+    const appGroupName = this.config.authentikAppGroup
+    const groupsObj = Array.isArray(target.groups_obj) ? target.groups_obj : []
+    const isProtectedType = target.type === 'service_account' || target.type === 'internal_service_account'
+    const hasSuperuserGroup = groupsObj.some(g => Boolean(g.is_superuser))
+    const hasOtherAppGroup = groupsObj.some(g => g.name !== appGroupName)
+    const unknownGroups = !Array.isArray(target.groups_obj) && Array.isArray(target.groups) && target.groups.length > 0
+    return !target.is_superuser && !isProtectedType && !hasSuperuserGroup && !hasOtherAppGroup && !unknownGroups
+  }
+
+  private async findAuthentikUserByEmail(email: string): Promise<{ apiOrigin: string; target: AuthentikUserRecord } | null> {
+    const apiToken = this.config.authentikApiToken
+    if (!apiToken || !this.auth.isOidcConfigured()) return null
+    const apiOrigin = this.config.authentikApiBaseUrl || this.getAuthentikOrigin()
+    const searchRes = await this.fetchImpl(
+      `${apiOrigin}/api/v3/core/users/?email=${encodeURIComponent(email)}`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiToken}`
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      }
+    )
+    if (!searchRes.ok) return null
+    const payload = (await searchRes.json()) as { results?: AuthentikUserRecord[] }
+    const candidates = Array.isArray(payload.results) ? payload.results : []
+    const target = candidates.find(
+      c => c.email?.trim().toLowerCase() === email || c.username?.trim().toLowerCase() === email
+    )
+    return target ? { apiOrigin, target } : null
+  }
+
+  /**
+   * Best-effort cleanup for stale unactivated accounts left behind by abandoned enrollment attempts.
+   * Guardrail: ONLY deletes ChopChop-only users that are inactive AND have never logged in (`last_login == null`).
+   */
+  private async cleanupUnverifiedEnrollmentUser(email: string): Promise<void> {
+    const apiToken = this.config.authentikApiToken
+    if (!apiToken || !this.auth.isOidcConfigured()) return
+    try {
+      const found = await this.findAuthentikUserByEmail(email)
+      if (!found) return
+      const { apiOrigin, target } = found
+      if (target.is_active !== false || target.last_login || !this.isChopChopOnlyManagedUser(target)) {
+        return
+      }
+      await this.fetchImpl(`${apiOrigin}/api/v3/core/users/${target.pk}/`, {
+        method: 'DELETE',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiToken}`
+        },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      })
+    } catch {
+      // Best-effort cleanup; never block normal enrollment flow.
+    }
+  }
+
+  /**
+   * Fallback activation after Authentik's Email Authenticator OTP stage has already succeeded,
+   * in case the enrollment flow omitted the activation policy or UserLoginStage.
+   */
+  private async activateUserViaApiIfNeeded(email: string): Promise<void> {
+    const apiToken = this.config.authentikApiToken
+    if (!apiToken || !this.auth.isOidcConfigured()) return
+    try {
+      const found = await this.findAuthentikUserByEmail(email)
+      if (!found) return
+      const { apiOrigin, target } = found
+      if (target.is_active !== false || !this.isChopChopOnlyManagedUser(target)) {
+        return
+      }
+      await this.fetchImpl(`${apiOrigin}/api/v3/core/users/${target.pk}/`, {
+        method: 'PATCH',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ is_active: true }),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      })
+    } catch {
+      // Best-effort fallback.
     }
   }
 
@@ -607,13 +735,25 @@ export class AuthentikHeadlessService {
   async register(
     input: { email: string; name?: string; password: string },
     clientIp?: string
-  ): Promise<{ ok: true; requiresEmailVerification: boolean; message: string }> {
+  ): Promise<HeadlessRegisterResult> {
     const email = requireValidEmail(input.email)
     const password = input.password || ''
     if (password.length < 8) {
       throw new HeadlessAuthError('密码长度至少需要 8 位。', 400)
     }
+    this.cleanupExpiredSessions()
+
+    const now = Date.now()
+    const cooldownUntil = this.registerSendCooldown.get(email) ?? 0
+    if (cooldownUntil > now) {
+      const waitSec = Math.max(1, Math.ceil((cooldownUntil - now) / 1000))
+      throw new HeadlessAuthError(`验证码发送太频繁，请在 ${waitSec} 秒后重试。`, 429)
+    }
+
     const displayName = (input.name || '').trim() || email.split('@')[0] || 'ChopChop 用户'
+
+    // If a previous signup attempt for this email was abandoned before email verification, remove the stale inactive record.
+    await this.cleanupUnverifiedEnrollmentUser(email)
 
     const origin = this.getAuthentikOrigin()
     const jar = new CookieJar()
@@ -625,7 +765,7 @@ export class AuthentikHeadlessService {
     }
 
     // Use email directly as username so ChopChop stays strictly email-based.
-    const next = await this.requestJson(executorUrl, jar, origin, {
+    let next = await this.requestJson(executorUrl, jar, origin, {
       method: 'POST',
       clientIp,
       body: {
@@ -643,10 +783,103 @@ export class AuthentikHeadlessService {
       throw new HeadlessAuthError(errMsg, 400)
     }
 
-    if (next.component === 'ak-stage-email') {
+    // If Authentik prompts to pick a configuration stage for Email OTP during enrollment, pick it automatically.
+    if (
+      next.component === 'ak-stage-authenticator-validate' &&
+      !(next.device_challenges ?? []).some(c => c.device_class === 'email') &&
+      (next.configuration_stages?.length ?? 0) > 0
+    ) {
+      next = await this.requestJson(executorUrl, jar, origin, {
+        method: 'POST',
+        clientIp,
+        body: {
+          component: 'ak-stage-authenticator-validate',
+          selected_stage: next.configuration_stages![0].pk
+        }
+      })
+      const cfgErr = extractFlowError(next)
+      if (cfgErr) throw new HeadlessAuthError(cfgErr, 400)
+    }
+
+    if (next.component === 'ak-stage-authenticator-email') {
+      if (next.email_required) {
+        next = await this.requestJson(executorUrl, jar, origin, {
+          method: 'POST',
+          clientIp,
+          body: {
+            component: 'ak-stage-authenticator-email',
+            email
+          }
+        })
+        const sendErr = extractFlowError(next)
+        if (sendErr) throw new HeadlessAuthError(sendErr, 400)
+      }
+      const registerToken = randomBytes(24).toString('base64url')
+      this.pendingRegister.set(registerToken, {
+        jar,
+        executorUrl,
+        origin,
+        stageComponent: 'ak-stage-authenticator-email',
+        email,
+        password,
+        expiresAt: now + REGISTER_SESSION_TTL_MS
+      })
+      this.registerSendCooldown.set(email, now + REGISTER_COOLDOWN_MS)
       return {
         ok: true,
+        verificationMethod: 'otp',
         requiresEmailVerification: true,
+        registerToken,
+        cooldownSeconds: Math.round(REGISTER_COOLDOWN_MS / 1000),
+        message: '6 位注册验证码已发送到你的邮箱，10 分钟内有效。'
+      }
+    }
+
+    if (next.component === 'ak-stage-authenticator-validate') {
+      const emailChallenge = (next.device_challenges ?? []).find(c => c.device_class === 'email')
+      if (!emailChallenge) {
+        throw new HeadlessAuthError('注册邮箱验证服务配置异常，请稍后重试。', 503)
+      }
+      next = await this.requestJson(executorUrl, jar, origin, {
+        method: 'POST',
+        clientIp,
+        body: {
+          component: 'ak-stage-authenticator-validate',
+          selected_challenge: emailChallenge
+        }
+      })
+      const selectErr = extractFlowError(next)
+      if (selectErr && selectErr.toLowerCase() !== 'empty response') {
+        throw new HeadlessAuthError(selectErr, 400)
+      }
+      const registerToken = randomBytes(24).toString('base64url')
+      this.pendingRegister.set(registerToken, {
+        jar,
+        executorUrl,
+        origin,
+        stageComponent: 'ak-stage-authenticator-validate',
+        email,
+        password,
+        expiresAt: now + REGISTER_SESSION_TTL_MS
+      })
+      this.registerSendCooldown.set(email, now + REGISTER_COOLDOWN_MS)
+      return {
+        ok: true,
+        verificationMethod: 'otp',
+        requiresEmailVerification: true,
+        registerToken,
+        cooldownSeconds: Math.round(REGISTER_COOLDOWN_MS / 1000),
+        message: '6 位注册验证码已发送到你的邮箱，10 分钟内有效。'
+      }
+    }
+
+    if (next.component === 'ak-stage-email') {
+      this.registerSendCooldown.set(email, now + REGISTER_COOLDOWN_MS)
+      return {
+        ok: true,
+        verificationMethod: 'link',
+        requiresEmailVerification: true,
+        cooldownSeconds: Math.round(REGISTER_COOLDOWN_MS / 1000),
         message: '验证邮件已发送至你的邮箱，请打开邮件点击激活链接，激活后即可直接登录。'
       }
     }
@@ -654,12 +887,62 @@ export class AuthentikHeadlessService {
     if (next.component === 'xak-flow-redirect') {
       return {
         ok: true,
+        verificationMethod: 'none',
         requiresEmailVerification: false,
         message: '账号注册成功，请直接登录。'
       }
     }
 
     throw new HeadlessAuthError('注册未能完成，请检查填写信息后重试。', 400)
+  }
+
+  async verifyRegisterOtp(registerToken: string, code: string, clientIp?: string): Promise<AuthUser> {
+    this.cleanupExpiredSessions()
+    const session = this.pendingRegister.get(registerToken)
+    if (!session || session.expiresAt < Date.now()) {
+      this.pendingRegister.delete(registerToken)
+      throw new HeadlessAuthError('注册验证码已过期，请重新获取。', 401)
+    }
+    const trimmedCode = (code || '').trim()
+    if (!/^\d{6}$/.test(trimmedCode)) {
+      throw new HeadlessAuthError('请输入 6 位数字验证码。', 400)
+    }
+
+    const next = await this.requestJson(session.executorUrl, session.jar, session.origin, {
+      method: 'POST',
+      clientIp,
+      body: {
+        component: session.stageComponent,
+        code: trimmedCode
+      }
+    })
+
+    const errMsg = extractFlowError(next)
+    if (errMsg) {
+      throw new HeadlessAuthError(errMsg, 401)
+    }
+
+    if (next.component === 'xak-flow-redirect') {
+      this.pendingRegister.delete(registerToken)
+      this.registerSendCooldown.delete(session.email)
+      try {
+        const authUrl = await this.auth.createAuthorizationUrl('web')
+        const callbackUrl = await this.followToOidcCallback(authUrl, session.jar, session.origin, clientIp)
+        const { user } = await this.auth.handleCallback(callbackUrl)
+        return user
+      } catch (err) {
+        // Fallback if the Authentik enrollment flow didn't attach UserLoginStage or activation policy:
+        // OTP verification already succeeded, so activate via API (if configured) and complete sign-in.
+        await this.activateUserViaApiIfNeeded(session.email)
+        const loginRes = await this.loginWithPassword(session.email, session.password, clientIp)
+        if (!loginRes.mfaRequired) {
+          return loginRes.user
+        }
+        throw err
+      }
+    }
+
+    throw new HeadlessAuthError('注册验证码校验未通过，请重试。', 401)
   }
 
   async forgotPassword(rawEmail: string, clientIp?: string): Promise<{ ok: true; message: string }> {
@@ -742,12 +1025,8 @@ export class AuthentikHeadlessService {
 
     const appGroupName = this.config.authentikAppGroup
     const groupsObj = Array.isArray(target.groups_obj) ? target.groups_obj : []
-    const isProtectedType = target.type === 'service_account' || target.type === 'internal_service_account'
-    const hasSuperuserGroup = groupsObj.some(g => Boolean(g.is_superuser))
-    const hasOtherAppGroup = groupsObj.some(g => g.name !== appGroupName)
-    const unknownGroups = !Array.isArray(target.groups_obj) && Array.isArray(target.groups) && target.groups.length > 0
 
-    if (!target.is_superuser && !isProtectedType && !hasSuperuserGroup && !hasOtherAppGroup && !unknownGroups) {
+    if (this.isChopChopOnlyManagedUser(target)) {
       const delRes = await this.fetchImpl(`${apiOrigin}/api/v3/core/users/${target.pk}/`, {
         method: 'DELETE',
         headers: apiHeaders(false),

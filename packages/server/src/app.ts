@@ -236,6 +236,12 @@ export async function createChopChopApp(options: {
     )
   })
 
+  app.post('/auth/register/verify', async (req, reply) => {
+    const body = (req.body as { registerToken?: string; code?: string; client?: string; deviceName?: string } | undefined) ?? {}
+    const user = await headlessAuth.verifyRegisterOtp(body.registerToken ?? '', body.code ?? '', getClientIp(req))
+    return completeNativeAuth(user, reply, body.client, body.deviceName)
+  })
+
   app.post('/auth/forgot-password', async req => {
     const body = (req.body as { email?: string; identifier?: string } | undefined) ?? {}
     return headlessAuth.forgotPassword(body.email ?? body.identifier ?? '', getClientIp(req))

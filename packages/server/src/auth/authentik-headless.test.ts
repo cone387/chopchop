@@ -177,7 +177,7 @@ describe('AuthentikHeadlessService (email-only + native Email OTP)', () => {
     expect(user2.id).toBe('sub_cone_1')
   })
 
-  it('registers strictly using email as username and supports forgot-password', async () => {
+  it('registers strictly using email as username (legacy email-link fallback) and supports forgot-password', async () => {
     let submittedUsername = ''
     const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -202,11 +202,176 @@ describe('AuthentikHeadlessService (email-only + native Email OTP)', () => {
 
     const svc = new AuthentikHeadlessService(config, makeFakeAuth(), mockFetch)
     const reg = await svc.register({ email: 'NewUser@Example.com', password: 'StrongPass123', name: 'New' })
+    expect(reg.verificationMethod).toBe('link')
     expect(reg.requiresEmailVerification).toBe(true)
     expect(submittedUsername).toBe('newuser@example.com')
 
     const rec = await svc.forgotPassword('cone@example.com')
     expect(rec.ok).toBe(true)
+  })
+
+  it('supports in-app 6-digit Email OTP registration with automatic OIDC sign-in', async () => {
+    let step: 'prompt' | 'otp' | 'done' = 'prompt'
+    let submittedUsername = ''
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const method = init?.method ?? 'GET'
+      const headers = new Headers()
+
+      if (url === 'https://auth.gochopchop.com/api/v3/flows/executor/chopchop-enrollment/' && method === 'GET') {
+        if (step === 'prompt') {
+          headers.set('set-cookie', 'authentik_session=reg_sess; Path=/')
+          return new Response(JSON.stringify({ component: 'ak-stage-prompt' }), { status: 200, headers })
+        }
+        if (step === 'otp') {
+          return new Response(JSON.stringify({ component: 'ak-stage-authenticator-email', email_required: false }), { status: 200 })
+        }
+        headers.set('set-cookie', 'authentik_session=reg_authed; Path=/')
+        return new Response(JSON.stringify({ component: 'xak-flow-redirect', to: '/if/user/' }), { status: 200, headers })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/flows/executor/chopchop-enrollment/' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        if (body.component === 'ak-stage-prompt') {
+          submittedUsername = String(body.username)
+          step = 'otp'
+          headers.set('location', '/api/v3/flows/executor/chopchop-enrollment/')
+          return new Response(null, { status: 302, headers })
+        }
+        if (body.component === 'ak-stage-authenticator-email') {
+          if (body.code !== '654321') {
+            return new Response(JSON.stringify({
+              component: 'ak-stage-authenticator-email',
+              response_errors: { code: [{ string: 'Invalid code' }] }
+            }), { status: 200 })
+          }
+          step = 'done'
+          headers.set('location', '/api/v3/flows/executor/chopchop-enrollment/')
+          return new Response(null, { status: 302, headers })
+        }
+      }
+      if (url.startsWith('https://auth.gochopchop.com/application/o/authorize/?client_id=')) {
+        expect((init?.headers as Record<string, string>)?.Cookie).toContain('authentik_session=reg_authed')
+        headers.set('location', 'https://gochopchop.com/auth/callback?code=ak_code_999&state=st_123')
+        return new Response(null, { status: 302, headers })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    }) as unknown as typeof fetch
+
+    const svc = new AuthentikHeadlessService(config, makeFakeAuth(), mockFetch)
+    const reg = await svc.register({ email: 'Fresh@Example.com', password: 'StrongPass123', name: 'Fresh' })
+    expect(reg.verificationMethod).toBe('otp')
+    expect(reg.registerToken).toBeTruthy()
+    expect(submittedUsername).toBe('fresh@example.com')
+
+    // Cooldown prevents spamming register OTP
+    await expect(
+      svc.register({ email: 'fresh@example.com', password: 'StrongPass123' })
+    ).rejects.toThrow('验证码发送太频繁')
+
+    // Wrong 6-digit code fails without invalidating the session so user can retry
+    await expect(svc.verifyRegisterOtp(reg.registerToken!, '000000')).rejects.toThrow('验证码不正确')
+
+    // Valid 6-digit code completes enrollment and returns authenticated AuthUser
+    const user = await svc.verifyRegisterOtp(reg.registerToken!, '654321')
+    expect(user.id).toBe('sub_cone_1')
+  })
+
+  it('cleans up stale unverified ChopChop-only users on re-register and falls back to API activation + password login when flow lacks UserLoginStage', async () => {
+    const configWithToken = loadConfig({
+      APP_ORIGIN: 'https://gochopchop.com',
+      OIDC_ISSUER: 'https://auth.gochopchop.com/application/o/chopchop/',
+      OIDC_CLIENT_ID: 'chopchop-test',
+      OIDC_CLIENT_SECRET: 'secret',
+      OIDC_REDIRECT_URI: 'https://gochopchop.com/auth/callback',
+      AUTHENTIK_API_TOKEN: 'ak_service_token_123',
+      AUTHENTIK_APP_GROUP: 'chopchop-users'
+    })
+
+    let userExistsAsInactive = true
+    let activatedViaPatch = false
+    const calls: string[] = []
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const method = init?.method ?? 'GET'
+      const headers = new Headers()
+      calls.push(`${method} ${url}`)
+
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/?email=retry%40gochopchop.com' && method === 'GET') {
+        return new Response(JSON.stringify({
+          results: userExistsAsInactive
+            ? [{
+                pk: 99,
+                username: 'retry@gochopchop.com',
+                email: 'retry@gochopchop.com',
+                is_active: false,
+                last_login: null,
+                type: 'internal',
+                is_superuser: false,
+                groups_obj: [{ pk: 'grp-chopchop', name: 'chopchop-users', is_superuser: false }]
+              }]
+            : [{
+                pk: 100,
+                username: 'retry@gochopchop.com',
+                email: 'retry@gochopchop.com',
+                is_active: activatedViaPatch,
+                last_login: null,
+                type: 'internal',
+                is_superuser: false,
+                groups_obj: [{ pk: 'grp-chopchop', name: 'chopchop-users', is_superuser: false }]
+              }]
+        }), { status: 200 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/99/' && method === 'DELETE') {
+        userExistsAsInactive = false
+        return new Response(null, { status: 204 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/100/' && method === 'PATCH') {
+        expect(JSON.parse(String(init?.body))).toEqual({ is_active: true })
+        activatedViaPatch = true
+        return new Response(JSON.stringify({ pk: 100, is_active: true }), { status: 200 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/flows/executor/chopchop-enrollment/' && method === 'GET') {
+        headers.set('set-cookie', 'authentik_session=reg_nologin; Path=/')
+        return new Response(JSON.stringify({ component: 'ak-stage-prompt' }), { status: 200, headers })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/flows/executor/chopchop-enrollment/' && method === 'POST') {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        if (body.component === 'ak-stage-prompt') {
+          return new Response(JSON.stringify({ component: 'ak-stage-authenticator-email', email_required: false }), { status: 200 })
+        }
+        if (body.component === 'ak-stage-authenticator-email' && body.code === '112233') {
+          return new Response(JSON.stringify({ component: 'xak-flow-redirect', to: '/' }), { status: 200 })
+        }
+      }
+      if (url.startsWith('https://auth.gochopchop.com/application/o/authorize/?client_id=')) {
+        // Without UserLoginStage, reg_nologin session is not authenticated and redirects to login flow.
+        headers.set('set-cookie', 'authentik_session=login_sess; Path=/')
+        headers.set('location', '/if/flow/chopchop-authentication/?next=%2Fapplication%2Fo%2Fauthorize%2F%3Fdone%3D1')
+        return new Response(null, { status: 302, headers })
+      }
+      if (url.startsWith('https://auth.gochopchop.com/api/v3/flows/executor/chopchop-authentication/') && method === 'GET') {
+        return new Response(JSON.stringify({ component: 'ak-stage-identification', password_fields: true }), { status: 200 })
+      }
+      if (url.startsWith('https://auth.gochopchop.com/api/v3/flows/executor/chopchop-authentication/') && method === 'POST') {
+        expect(activatedViaPatch).toBe(true)
+        headers.set('set-cookie', 'authentik_session=login_authed; Path=/')
+        return new Response(JSON.stringify({ component: 'xak-flow-redirect', to: '/application/o/authorize/?done=1' }), { status: 200, headers })
+      }
+      if (url === 'https://auth.gochopchop.com/application/o/authorize/?done=1') {
+        headers.set('location', 'https://gochopchop.com/auth/callback?code=ak_code_999&state=st_123')
+        return new Response(null, { status: 302, headers })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    }) as unknown as typeof fetch
+
+    const svc = new AuthentikHeadlessService(configWithToken, makeFakeAuth(), mockFetch)
+    const reg = await svc.register({ email: 'retry@gochopchop.com', password: 'StrongPass123' })
+    expect(calls).toContain('DELETE https://auth.gochopchop.com/api/v3/core/users/99/')
+    expect(reg.verificationMethod).toBe('otp')
+
+    const user = await svc.verifyRegisterOtp(reg.registerToken!, '112233')
+    expect(activatedViaPatch).toBe(true)
+    expect(user.id).toBe('sub_cone_1')
   })
 
   it('permanently deletes ChopChop-only users from Authentik and protects shared/admin users', async () => {
