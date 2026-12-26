@@ -96,6 +96,23 @@ interface PendingOtpSession {
   expiresAt: number
 }
 
+interface AuthentikGroupSummary {
+  pk: string
+  name: string
+  is_superuser?: boolean
+}
+
+interface AuthentikUserRecord {
+  pk: number
+  username: string
+  email?: string
+  uid?: string
+  type?: string
+  is_superuser?: boolean
+  groups?: string[]
+  groups_obj?: AuthentikGroupSummary[]
+}
+
 export type HeadlessLoginResult =
   | { mfaRequired: false; user: AuthUser }
   | { mfaRequired: true; mfaToken: string; deviceClasses: string[] }
@@ -674,5 +691,87 @@ export class AuthentikHeadlessService {
       ok: true,
       message: '重置密码邮件已发送（如该邮箱已注册），请查收邮箱并点击邮件中的链接设置新密码。'
     }
+  }
+
+  /**
+   * Permanently deletes a ChopChop-only user from Authentik on `DELETE /api/account` (Apple Guideline 5.1.1(v)).
+   * Shared-IdP guardrail: if the account is a superuser, service account, or belongs to any other application group,
+   * the global Authentik user is NEVER deleted — only removed from the ChopChop user group to revoke ChopChop access.
+   */
+  async deleteOrRevokeAccount(user: AuthUser): Promise<'deleted' | 'revoked' | 'skipped' | 'not_found'> {
+    const apiToken = this.config.authentikApiToken
+    if (!apiToken || !this.auth.isOidcConfigured()) {
+      return 'skipped'
+    }
+
+    const apiOrigin = this.config.authentikApiBaseUrl || this.getAuthentikOrigin()
+    const apiHeaders = (hasJsonBody = false): Record<string, string> => ({
+      Accept: 'application/json',
+      Authorization: `Bearer ${apiToken}`,
+      ...(hasJsonBody ? { 'Content-Type': 'application/json' } : {})
+    })
+
+    const lookupParams = new URLSearchParams()
+    if (user.email?.trim()) {
+      lookupParams.set('email', user.email.trim().toLowerCase())
+    } else if (user.preferredUsername?.trim()) {
+      lookupParams.set('username', user.preferredUsername.trim())
+    } else {
+      return 'not_found'
+    }
+
+    const searchRes = await this.fetchImpl(`${apiOrigin}/api/v3/core/users/?${lookupParams.toString()}`, {
+      method: 'GET',
+      headers: apiHeaders(false),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    })
+    if (!searchRes.ok) {
+      throw new HeadlessAuthError(`无法查询认证账号状态（HTTP ${searchRes.status}），请稍后重试。`, 502)
+    }
+    const payload = (await searchRes.json()) as { results?: AuthentikUserRecord[] }
+    const candidates = Array.isArray(payload.results) ? payload.results : []
+    const emailLower = user.email?.trim().toLowerCase()
+    const target =
+      candidates.find(c => c.uid && c.uid === user.id) ??
+      (emailLower ? candidates.find(c => c.email?.trim().toLowerCase() === emailLower) : undefined) ??
+      candidates[0]
+
+    if (!target) {
+      return 'not_found'
+    }
+
+    const appGroupName = this.config.authentikAppGroup
+    const groupsObj = Array.isArray(target.groups_obj) ? target.groups_obj : []
+    const isProtectedType = target.type === 'service_account' || target.type === 'internal_service_account'
+    const hasSuperuserGroup = groupsObj.some(g => Boolean(g.is_superuser))
+    const hasOtherAppGroup = groupsObj.some(g => g.name !== appGroupName)
+    const unknownGroups = !Array.isArray(target.groups_obj) && Array.isArray(target.groups) && target.groups.length > 0
+
+    if (!target.is_superuser && !isProtectedType && !hasSuperuserGroup && !hasOtherAppGroup && !unknownGroups) {
+      const delRes = await this.fetchImpl(`${apiOrigin}/api/v3/core/users/${target.pk}/`, {
+        method: 'DELETE',
+        headers: apiHeaders(false),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      })
+      if (delRes.status === 404) return 'not_found'
+      if (!delRes.ok) {
+        throw new HeadlessAuthError(`永久删除认证账号失败（HTTP ${delRes.status}），请稍后重试。`, 502)
+      }
+      return 'deleted'
+    }
+
+    const appGroup = groupsObj.find(g => g.name === appGroupName)
+    if (appGroup) {
+      const revokeRes = await this.fetchImpl(`${apiOrigin}/api/v3/core/groups/${encodeURIComponent(appGroup.pk)}/remove_user/`, {
+        method: 'POST',
+        headers: apiHeaders(true),
+        body: JSON.stringify({ pk: target.pk }),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      })
+      if (!revokeRes.ok && revokeRes.status !== 404) {
+        throw new HeadlessAuthError(`移除应用访问权限失败（HTTP ${revokeRes.status}），请稍后重试。`, 502)
+      }
+    }
+    return 'revoked'
   }
 }

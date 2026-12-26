@@ -11,6 +11,9 @@ export interface ServerConfig {
   oidcClientId: string | null
   oidcClientSecret: string | null
   oidcRedirectUri: string | null
+  authentikApiToken: string | null
+  authentikApiBaseUrl: string | null
+  authentikAppGroup: string
   sessionSecret: string
   expoPushAccessToken: string | null
   defaultReminderIntervalMinutes: number
@@ -54,6 +57,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     oidcClientId: env.OIDC_CLIENT_ID?.trim() || null,
     oidcClientSecret: env.OIDC_CLIENT_SECRET?.trim() || null,
     oidcRedirectUri: env.OIDC_REDIRECT_URI?.trim() || null,
+    authentikApiToken: env.AUTHENTIK_API_TOKEN?.trim() || null,
+    authentikApiBaseUrl: env.AUTHENTIK_API_BASE_URL?.trim().replace(/\/+$/, '') || null,
+    authentikAppGroup: env.AUTHENTIK_APP_GROUP?.trim() || 'chopchop-users',
     sessionSecret: env.SESSION_SECRET || 'dev-insecure-session-secret-change-me',
     expoPushAccessToken: env.EXPO_PUSH_ACCESS_TOKEN?.trim() || null,
     defaultReminderIntervalMinutes,

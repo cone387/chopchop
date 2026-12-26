@@ -208,4 +208,94 @@ describe('AuthentikHeadlessService (email-only + native Email OTP)', () => {
     const rec = await svc.forgotPassword('cone@example.com')
     expect(rec.ok).toBe(true)
   })
+
+  it('permanently deletes ChopChop-only users from Authentik and protects shared/admin users', async () => {
+    const configWithToken = loadConfig({
+      APP_ORIGIN: 'https://gochopchop.com',
+      OIDC_ISSUER: 'https://auth.gochopchop.com/application/o/chopchop/',
+      OIDC_CLIENT_ID: 'chopchop-test',
+      OIDC_CLIENT_SECRET: 'secret',
+      OIDC_REDIRECT_URI: 'https://gochopchop.com/auth/callback',
+      AUTHENTIK_API_TOKEN: 'ak_service_token_123',
+      AUTHENTIK_APP_GROUP: 'chopchop-users'
+    })
+
+    const calls: string[] = []
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const method = init?.method ?? 'GET'
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer ak_service_token_123')
+      calls.push(`${method} ${url}`)
+
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/?email=delete%40gochopchop.com' && method === 'GET') {
+        return new Response(JSON.stringify({
+          results: [{
+            pk: 14,
+            username: 'delete@gochopchop.com',
+            email: 'delete@gochopchop.com',
+            uid: 'uid_delete_14',
+            type: 'internal',
+            is_superuser: false,
+            groups_obj: [{ pk: 'grp-chopchop', name: 'chopchop-users', is_superuser: false }]
+          }]
+        }), { status: 200 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/14/' && method === 'DELETE') {
+        return new Response(null, { status: 204 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/?email=multi%40example.com' && method === 'GET') {
+        return new Response(JSON.stringify({
+          results: [{
+            pk: 7,
+            username: 'multi@example.com',
+            email: 'multi@example.com',
+            uid: 'uid_multi_7',
+            type: 'internal',
+            is_superuser: false,
+            groups_obj: [
+              { pk: 'grp-chopchop', name: 'chopchop-users', is_superuser: false },
+              { pk: 'grp-other', name: 'serpent-users', is_superuser: false }
+            ]
+          }]
+        }), { status: 200 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/core/groups/grp-chopchop/remove_user/' && method === 'POST') {
+        expect(JSON.parse(String(init?.body))).toEqual({ pk: 7 })
+        return new Response(null, { status: 204 })
+      }
+      if (url === 'https://auth.gochopchop.com/api/v3/core/users/?email=admin%40example.com' && method === 'GET') {
+        return new Response(JSON.stringify({
+          results: [{
+            pk: 1,
+            username: 'admin',
+            email: 'admin@example.com',
+            uid: 'uid_admin_1',
+            type: 'internal',
+            is_superuser: true,
+            groups_obj: [{ pk: 'grp-admins', name: 'authentik Admins', is_superuser: true }]
+          }]
+        }), { status: 200 })
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`)
+    }) as unknown as typeof fetch
+
+    const svc = new AuthentikHeadlessService(configWithToken, makeFakeAuth(), mockFetch)
+
+    // Standard ChopChop-only user is permanently deleted in Authentik
+    expect(await svc.deleteOrRevokeAccount({ id: 'uid_delete_14', email: 'delete@gochopchop.com' })).toBe('deleted')
+    expect(calls).toContain('DELETE https://auth.gochopchop.com/api/v3/core/users/14/')
+
+    // Shared multi-app user is NOT deleted, only removed from chopchop-users
+    expect(await svc.deleteOrRevokeAccount({ id: 'uid_multi_7', email: 'multi@example.com' })).toBe('revoked')
+    expect(calls).toContain('POST https://auth.gochopchop.com/api/v3/core/groups/grp-chopchop/remove_user/')
+    expect(calls).not.toContain('DELETE https://auth.gochopchop.com/api/v3/core/users/7/')
+
+    // Superuser is NEVER deleted
+    expect(await svc.deleteOrRevokeAccount({ id: 'uid_admin_1', email: 'admin@example.com' })).toBe('revoked')
+    expect(calls).not.toContain('DELETE https://auth.gochopchop.com/api/v3/core/users/1/')
+
+    // Without API token configured, returns skipped cleanly
+    const svcNoToken = new AuthentikHeadlessService(config, makeFakeAuth(), mockFetch)
+    expect(await svcNoToken.deleteOrRevokeAccount({ id: 'uid_delete_14', email: 'delete@gochopchop.com' })).toBe('skipped')
+  })
 })

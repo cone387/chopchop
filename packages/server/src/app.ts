@@ -312,9 +312,10 @@ export async function createChopChopApp(options: {
       reply.code(400).send({ error: '请确认永久删除账号操作。' })
       return
     }
-    const userId = req.authUser!.id
-    await taskStore.deleteAllUserData(userId)
-    hub.disconnectUser(userId, 4401, 'Account deleted')
+    const authUser = req.authUser!
+    await headlessAuth.deleteOrRevokeAccount(authUser)
+    await taskStore.deleteAllUserData(authUser.id)
+    hub.disconnectUser(authUser.id, 4401, 'Account deleted')
     reply.clearCookie(auth.cookieName, { path: '/' })
     return { ok: true }
   })
