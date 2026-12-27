@@ -160,17 +160,32 @@ jobs:
           }
 
           aws configure set default.s3.addressing_style path
+          aws configure set default.s3.preferred_transfer_client classic
+          aws configure set default.s3.max_concurrent_requests 2
+          aws configure set default.s3.multipart_chunksize 5MB
+          aws configure set default.s3.multipart_threshold 8MB
+          aws configure set default.max_attempts 10
+          aws configure set default.retry_mode standard
           $dest = "s3://$($env:RELEASES_S3_BUCKET)/desktop"
 
-          # Atomic order: 1) versioned binaries + blockmap, 2) latest alias, 3) manifest LAST
-          aws s3 cp $installer "$dest/ChopChop-Setup-$ver.exe" --endpoint-url $env:RELEASES_S3_ENDPOINT --cache-control "public, max-age=2592000"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          aws s3 cp $blockmap "$dest/ChopChop-Setup-$ver.exe.blockmap" --endpoint-url $env:RELEASES_S3_ENDPOINT --cache-control "public, max-age=2592000"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          aws s3 cp $installer "$dest/ChopChop-Setup-latest.exe" --endpoint-url $env:RELEASES_S3_ENDPOINT --cache-control "public, max-age=300"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          aws s3 cp $manifest "$dest/latest.yml" --endpoint-url $env:RELEASES_S3_ENDPOINT --content-type "text/yaml; charset=utf-8" --cache-control "no-cache, no-store, must-revalidate"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          function Invoke-S3CopyWithRetry {
+            param([string[]]$AwsArgs)
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              & aws s3 cp @AwsArgs --endpoint-url $env:RELEASES_S3_ENDPOINT --cli-read-timeout 300 --cli-connect-timeout 60
+              if ($LASTEXITCODE -eq 0) { return }
+              if ($attempt -lt 3) {
+                Write-Warning "aws s3 cp failed (attempt $attempt/3, exit=$LASTEXITCODE); retrying in 10s..."
+                Start-Sleep -Seconds 10
+              }
+            }
+            exit 1
+          }
+
+          # Atomic order: 1) versioned binaries + blockmap, 2) server-side latest alias, 3) manifest LAST
+          Invoke-S3CopyWithRetry @($installer, "$dest/ChopChop-Setup-$ver.exe", "--cache-control", "public, max-age=2592000")
+          Invoke-S3CopyWithRetry @($blockmap, "$dest/ChopChop-Setup-$ver.exe.blockmap", "--cache-control", "public, max-age=2592000")
+          Invoke-S3CopyWithRetry @("$dest/ChopChop-Setup-$ver.exe", "$dest/ChopChop-Setup-latest.exe", "--metadata-directive", "REPLACE", "--content-type", "application/octet-stream", "--cache-control", "public, max-age=300")
+          Invoke-S3CopyWithRetry @($manifest, "$dest/latest.yml", "--content-type", "text/yaml; charset=utf-8", "--cache-control", "no-cache, no-store, must-revalidate")
       - name: Archive Windows Direct to private GitHub Release
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         env:
@@ -237,58 +252,7 @@ jobs:
       - name: Verify macOS update manifest and artifacts
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         run: node scripts/verify-desktop-update.cjs mac
-      - name: Publish macOS Direct atomically to official feed (gochopchop.com)
-        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASES_S3_ACCESS_KEY }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASES_S3_SECRET_KEY }}
-          AWS_DEFAULT_REGION: us-east-1
-          RELEASES_S3_ENDPOINT: ${{ secrets.RELEASES_S3_ENDPOINT || 'https://s3.cone387.top' }}
-          RELEASES_S3_BUCKET: ${{ secrets.RELEASES_S3_BUCKET || 'chopchop-releases' }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "${AWS_ACCESS_KEY_ID}" ] || [ -z "${AWS_SECRET_ACCESS_KEY}" ]; then
-            echo "ERROR: RELEASES_S3_ACCESS_KEY / RELEASES_S3_SECRET_KEY secrets must be configured."
-            exit 1
-          fi
-          VER=$(node -p "require('./packages/desktop/package.json').version")
-          DMG="packages/desktop/dist/ChopChop-${VER}-universal.dmg"
-          ZIP="packages/desktop/dist/ChopChop-${VER}-universal-mac.zip"
-          MANIFEST="packages/desktop/dist/latest-mac.yml"
-
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            LIVE_YML=$(curl -fsSL --max-time 15 "https://gochopchop.com/downloads/desktop/latest-mac.yml" || true)
-            if [ -n "$LIVE_YML" ]; then
-              node -e '
-                const live = process.argv[1];
-                const next = process.argv[2];
-                const m = /^version:\s*["'\'']?([^\s"'\'']+)["'\'']?\s*$/m.exec(live);
-                if (!m) process.exit(0);
-                const toNum = v => v.split(".").map(Number);
-                const [a1, a2, a3] = toNum(next);
-                const [b1, b2, b3] = toNum(m[1]);
-                const gt = a1 !== b1 ? a1 > b1 : a2 !== b2 ? a2 > b2 : a3 > b3;
-                if (!gt) {
-                  console.error(`Refusing to publish v${next} over live v${m[1]} (must strictly increase).`);
-                  process.exit(1);
-                }
-              ' "$LIVE_YML" "$VER"
-            fi
-          fi
-
-          aws configure set default.s3.addressing_style path
-          DEST="s3://${RELEASES_S3_BUCKET}/desktop"
-
-          # Atomic order: 1) versioned binaries + blockmaps, 2) latest alias, 3) manifest LAST
-          for f in "$DMG" "${DMG}.blockmap" "$ZIP" "${ZIP}.blockmap"; do
-            [ -f "$f" ] || { echo "Missing $f"; exit 1; }
-            aws s3 cp "$f" "${DEST}/$(basename "$f")" --endpoint-url "${RELEASES_S3_ENDPOINT}" --cache-control "public, max-age=2592000"
-          done
-          aws s3 cp "$DMG" "${DEST}/ChopChop-latest-universal.dmg" --endpoint-url "${RELEASES_S3_ENDPOINT}" --cache-control "public, max-age=300"
-          aws s3 cp "$MANIFEST" "${DEST}/latest-mac.yml" --endpoint-url "${RELEASES_S3_ENDPOINT}" --content-type "text/yaml; charset=utf-8" --cache-control "no-cache, no-store, must-revalidate"
-      - name: Archive macOS Direct to private GitHub Release
+      - name: Archive macOS Direct to GitHub Release
         if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -355,6 +319,77 @@ jobs:
             echo "Uploading $pkg"
             gh release upload "$STORE_TAG" "$pkg" --clobber
           done <<< "$PKGS"
+      - name: Publish macOS Direct atomically to official feed (gochopchop.com)
+        if: github.event_name == 'push' || inputs.distribution == 'direct' || inputs.distribution == 'all'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASES_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASES_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          RELEASES_S3_ENDPOINT: ${{ secrets.RELEASES_S3_ENDPOINT || 'https://s3.cone387.top' }}
+          RELEASES_S3_BUCKET: ${{ secrets.RELEASES_S3_BUCKET || 'chopchop-releases' }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${AWS_ACCESS_KEY_ID}" ] || [ -z "${AWS_SECRET_ACCESS_KEY}" ]; then
+            echo "ERROR: RELEASES_S3_ACCESS_KEY / RELEASES_S3_SECRET_KEY secrets must be configured."
+            exit 1
+          fi
+          VER=$(node -p "require('./packages/desktop/package.json').version")
+          DMG="packages/desktop/dist/ChopChop-${VER}-universal.dmg"
+          ZIP="packages/desktop/dist/ChopChop-${VER}-universal-mac.zip"
+          MANIFEST="packages/desktop/dist/latest-mac.yml"
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            LIVE_YML=$(curl -fsSL --max-time 15 "https://gochopchop.com/downloads/desktop/latest-mac.yml" || true)
+            if [ -n "$LIVE_YML" ]; then
+              node -e '
+                const live = process.argv[1];
+                const next = process.argv[2];
+                const m = /^version:\s*["'\'']?([^\s"'\'']+)["'\'']?\s*$/m.exec(live);
+                if (!m) process.exit(0);
+                const toNum = v => v.split(".").map(Number);
+                const [a1, a2, a3] = toNum(next);
+                const [b1, b2, b3] = toNum(m[1]);
+                const gt = a1 !== b1 ? a1 > b1 : a2 !== b2 ? a2 > b2 : a3 > b3;
+                if (!gt) {
+                  console.error(`Refusing to publish v${next} over live v${m[1]} (must strictly increase).`);
+                  process.exit(1);
+                }
+              ' "$LIVE_YML" "$VER"
+            fi
+          fi
+
+          aws configure set default.s3.addressing_style path
+          aws configure set default.s3.preferred_transfer_client classic
+          aws configure set default.s3.max_concurrent_requests 2
+          aws configure set default.s3.multipart_chunksize 5MB
+          aws configure set default.s3.multipart_threshold 8MB
+          aws configure set default.max_attempts 10
+          aws configure set default.retry_mode standard
+          DEST="s3://${RELEASES_S3_BUCKET}/desktop"
+
+          s3_cp_retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              if aws s3 cp "$@" --endpoint-url "${RELEASES_S3_ENDPOINT}" --cli-read-timeout 300 --cli-connect-timeout 60; then
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "aws s3 cp failed (attempt ${attempt}/3); retrying in 10s..." >&2
+                sleep 10
+              fi
+            done
+            return 1
+          }
+
+          # Atomic order: 1) versioned binaries + blockmaps, 2) server-side latest alias, 3) manifest LAST
+          for f in "$DMG" "${DMG}.blockmap" "$ZIP" "${ZIP}.blockmap"; do
+            [ -f "$f" ] || { echo "Missing $f"; exit 1; }
+            s3_cp_retry "$f" "${DEST}/$(basename "$f")" --cache-control "public, max-age=2592000"
+          done
+          s3_cp_retry "${DEST}/$(basename "$DMG")" "${DEST}/ChopChop-latest-universal.dmg" --metadata-directive REPLACE --content-type "application/octet-stream" --cache-control "public, max-age=300"
+          s3_cp_retry "$MANIFEST" "${DEST}/latest-mac.yml" --content-type "text/yaml; charset=utf-8" --cache-control "no-cache, no-store, must-revalidate"
 
   publish-github-release:
     needs: [prepare-direct-release, build-windows, build-macos]
